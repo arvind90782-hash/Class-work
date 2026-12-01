@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+.env.local
+.playwright-cli/
+.classwork_data/
+.classwork_storage/
+*.log

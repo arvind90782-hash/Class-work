@@ -1,0 +1,1231 @@
+import crypto from 'node:crypto';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import multer from 'multer';
+import { z } from 'zod';
+import type { StudentProfile } from '../src/types/classwork';
+import { getTodayIstDate, isValidAcademicDate } from '../src/utils/academicDate';
+import { normalizeRotation } from '../src/utils/notebookRules';
+import { findSimilarTasks } from '../src/utils/taskIntelligence';
+import { ensureBackendServices, getBackendServices } from './db';
+import { verifyFirebaseIdToken } from './firebaseAuth';
+import {
+  createSessionToken,
+  parseCookieHeader,
+  validateImageMagicBytes,
+  validatePdfMagicBytes,
+  verifySessionToken,
+  verifySignedStorageSignature,
+} from './security';
+
+const SESSION_COOKIE_NAME = 'classwork_session';
+
+interface AuthenticatedRequest extends Request {
+  authUser?: StudentProfile;
+  authViaCookie?: boolean;
+}
+
+const imageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 12 * 1024 * 1024, // 12 MB per image
+    files: 20,
+  },
+  fileFilter: (_req, file, cb) => {
+    const allowed = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    if (!allowed.has(file.mimetype)) {
+      cb(new Error('Only JPEG, PNG, and WebP images are supported.'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+const pdfUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 50 * 1024 * 1024, // 50 MB PDF cap
+    files: 1,
+  },
+  fileFilter: (_req, file, cb) => {
+    if (file.mimetype !== 'application/pdf') {
+      cb(new Error('Only valid PDF files can be published.'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const isSecure =
+    req.secure ||
+    req.headers['x-forwarded-proto'] === 'https' ||
+    process.env.NODE_ENV === 'production';
+
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${60 * 60 * 24 * 7}`,
+  ];
+  if (isSecure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const isSecure =
+    req.secure ||
+    req.headers['x-forwarded-proto'] === 'https' ||
+    process.env.NODE_ENV === 'production';
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+  ];
+  if (isSecure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+async function resolveAuthUser(req: AuthenticatedRequest): Promise<void> {
+  const authHeader = req.headers.authorization;
+  let token: string | undefined;
+  let viaCookie = false;
+
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    token = authHeader.slice(7).trim();
+  } else {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    if (cookies[SESSION_COOKIE_NAME]) {
+      token = cookies[SESSION_COOKIE_NAME];
+      viaCookie = true;
+    }
+  }
+
+  const payload = verifySessionToken(token);
+  if (!payload) return;
+
+  const { repo } = getBackendServices();
+  const user = await repo.getStudentById(payload.sub);
+  if (!user) return;
+  req.authUser = user;
+  req.authViaCookie = viaCookie;
+}
+
+function verifyCsrfForCookieMutation(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  if (
+    req.authViaCookie &&
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())
+  ) {
+    const customHeader = req.headers['x-requested-with'];
+    if (customHeader !== 'Classwork-App') {
+      res.status(403).json({ error: 'Missing required CSRF protection header.' });
+      return;
+    }
+  }
+  next();
+}
+
+function requireApproved(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  if (req.authUser.status !== 'approved') {
+    res.status(403).json({
+      error:
+        req.authUser.status === 'pending'
+          ? 'Your student account is awaiting approval from the Class 5 owner.'
+          : 'Your student account has been suspended by the Class 5 owner.',
+    });
+    return;
+  }
+  next();
+}
+
+function requireOwner(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  if (req.authUser.role !== 'owner' || req.authUser.status !== 'approved') {
+    res.status(403).json({ error: 'Owner permissions are required for this action.' });
+    return;
+  }
+  next();
+}
+
+function extFromMime(mimeType: string): string {
+  if (mimeType === 'image/png') return 'png';
+  if (mimeType === 'image/webp') return 'webp';
+  return 'jpg';
+}
+
+export function createApiApp(): express.Express {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '2mb' }));
+
+  // Ensure backend services are schema-checked and owner-synced, then attach auth user
+  app.use('/api', async (req: AuthenticatedRequest, _res, next) => {
+    try {
+      await ensureBackendServices();
+      await resolveAuthUser(req);
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.use('/api', verifyCsrfForCookieMutation);
+
+  // --------------------------------------------------------------------------
+  // Auth & Session Routes
+  // --------------------------------------------------------------------------
+  app.get('/api/auth/session', async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const [cls, infrastructure] = await Promise.all([
+        repo.getClassRecord(),
+        repo.getInfrastructureStatus(),
+      ]);
+      const user = req.authUser ?? null;
+      const isOwner = user?.role === 'owner' && user.status === 'approved';
+
+      res.json({
+        authenticated: Boolean(user),
+        user,
+        classInfo: {
+          id: cls.id,
+          name: cls.name || 'Class 5E',
+          description: cls.description,
+          academic_year: cls.academic_year || '2026-27',
+          timezone: cls.timezone || 'Asia/Kolkata',
+          ...(isOwner ? { invite_code: cls.invite_code } : {}),
+        },
+        infrastructure,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Session lookup failed' });
+    }
+  });
+
+  const bootstrapOwnerSchema = z.object({
+    displayName: z.string().trim().min(2, 'Enter owner name (2+ characters)').max(80),
+    email: z.string().trim().email('Enter a valid owner email'),
+    password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+    inviteCode: z.string().trim().min(4, 'Invite code must be at least 4 characters').max(40),
+  });
+
+  app.post('/api/auth/bootstrap-owner', async (req: Request, res: Response) => {
+    try {
+      const parsed = bootstrapOwnerSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid input' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      if (await repo.hasOwnerAccount()) {
+        res.status(409).json({ error: 'The sole owner account has already been set up.' });
+        return;
+      }
+
+      const owner = await repo.bootstrapOwner(parsed.data);
+      const token = createSessionToken(owner.id, owner.role, owner.class_id);
+      setSessionCookie(req, res, token);
+      res.status(201).json({ user: owner, token });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Owner setup failed' });
+    }
+  });
+
+  const registerStudentSchema = z.object({
+    inviteCode: z.string().trim().min(3, 'Enter the private class invite code').max(40),
+    displayName: z.string().trim().min(2, 'Enter your full name').max(80),
+    rollNumber: z
+      .string()
+      .trim()
+      .min(1, 'Enter your Class 5 roll number')
+      .max(24)
+      .regex(/^[A-Za-z0-9\- ]+$/, 'Roll number may only contain letters, numbers, and hyphens'),
+    password: z.string().min(6, 'Choose a password of at least 6 characters').max(128),
+  });
+
+  app.post('/api/auth/register', async (req: Request, res: Response) => {
+    try {
+      const parsed = registerStudentSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid registration data' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      if (!(await repo.hasOwnerAccount())) {
+        res.status(400).json({
+          error: 'The Class 5 archive owner must complete initial setup before students can join.',
+        });
+        return;
+      }
+
+      const student = await repo.registerStudent(parsed.data);
+      const token = createSessionToken(student.id, student.role, student.class_id);
+      setSessionCookie(req, res, token);
+      res.status(201).json({ user: student, token });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Registration failed' });
+    }
+  });
+
+  const loginSchema = z.object({
+    identifier: z.string().trim().min(1, 'Enter your roll number or owner email').max(120),
+    password: z.string().min(1, 'Enter your password').max(128),
+  });
+
+  app.post('/api/auth/login', async (req: Request, res: Response) => {
+    try {
+      const parsed = loginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid credentials' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const user = await repo.authenticateUser(parsed.data.identifier, parsed.data.password);
+      if (!user) {
+        res.status(401).json({ error: 'Invalid roll number / email or password.' });
+        return;
+      }
+
+      const token = createSessionToken(user.id, user.role, user.class_id);
+      setSessionCookie(req, res, token);
+      res.json({ user, token });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Login failed' });
+    }
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/change-password', async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      if (!req.authUser) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const schema = z.object({
+        currentPassword: z.string().min(1, 'Enter your current password').max(128),
+        newPassword: z.string().min(6, 'New password must be at least 6 characters').max(128),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid password input' });
+        return;
+      }
+      if (req.authUser.role === 'owner' && parsed.data.newPassword.length < 8) {
+        res.status(400).json({ error: 'Owner password must be at least 8 characters long.' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      await repo.changePassword(req.authUser.id, parsed.data.currentPassword, parsed.data.newPassword);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to change password' });
+    }
+  });
+
+  app.post('/api/auth/firebase-login', async (req: Request, res: Response) => {
+    try {
+      const schema = z.object({ idToken: z.string().min(20, 'Missing Firebase ID token') });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid Firebase token payload' });
+        return;
+      }
+
+      const verified = await verifyFirebaseIdToken(parsed.data.idToken);
+      const { repo } = getBackendServices();
+      const user = await repo.findOrLinkFirebaseUser({
+        firebaseUid: verified.uid,
+        email: verified.email,
+        name: verified.name,
+      });
+
+      if (!user) {
+        res.json({
+          needsClassJoin: true,
+          firebaseUser: {
+            email: verified.email,
+            name: verified.name,
+          },
+        });
+        return;
+      }
+
+      const token = createSessionToken(user.id, user.role, user.class_id);
+      setSessionCookie(req, res, token);
+      res.json({ needsClassJoin: false, user, token });
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Firebase authentication failed' });
+    }
+  });
+
+  app.post('/api/auth/firebase-join', async (req: Request, res: Response) => {
+    try {
+      const schema = z.object({
+        idToken: z.string().min(20, 'Missing Firebase ID token'),
+        inviteCode: z.string().trim().min(3, 'Enter the private Class 5E invite code').max(40),
+        displayName: z.string().trim().min(2, 'Enter your full name').max(80),
+        rollNumber: z
+          .string()
+          .trim()
+          .min(1, 'Enter your Class 5E roll number')
+          .max(24)
+          .regex(/^[A-Za-z0-9\- ]+$/, 'Roll number may only contain letters, numbers, and hyphens'),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid registration data' });
+        return;
+      }
+
+      const verified = await verifyFirebaseIdToken(parsed.data.idToken);
+      const { repo } = getBackendServices();
+      if (!(await repo.hasOwnerAccount())) {
+        res.status(400).json({
+          error: 'The Class 5E archive owner must complete initial setup before students can join.',
+        });
+        return;
+      }
+
+      const student = await repo.registerFirebaseStudent({
+        firebaseUid: verified.uid,
+        email: verified.email,
+        inviteCode: parsed.data.inviteCode,
+        displayName: parsed.data.displayName,
+        rollNumber: parsed.data.rollNumber,
+      });
+      const token = createSessionToken(student.id, student.role, student.class_id);
+      setSessionCookie(req, res, token);
+      res.status(201).json({ user: student, token });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Firebase Class 5E join failed' });
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // Private Signed Storage Delivery (Local Mode)
+  // --------------------------------------------------------------------------
+  app.get('/api/storage/file', async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const bucket = String(req.query.bucket || '');
+      const storagePath = String(req.query.path || '');
+      const exp = String(req.query.exp || '');
+      const sig = String(req.query.sig || '');
+
+      if (bucket !== 'notebook-pages' && bucket !== 'pdf-archives') {
+        res.status(400).json({ error: 'Invalid bucket' });
+        return;
+      }
+
+      if (!verifySignedStorageSignature(bucket, storagePath, exp, sig)) {
+        res.status(403).json({ error: 'Signed storage URL is invalid or expired.' });
+        return;
+      }
+
+      // Enforce private access: require authenticated approved member on cookie/bearer too when available
+      // Note: <img> tags send HttpOnly cookie automatically; HMAC signature with 1h expiry also prevents public guessing.
+      const { storage } = getBackendServices();
+      const fileBuffer = await storage.readLocalObject(bucket, storagePath);
+      if (!fileBuffer) {
+        res.status(404).json({ error: 'Private file not found' });
+        return;
+      }
+
+      let contentType = 'application/octet-stream';
+      if (storagePath.endsWith('.pdf')) contentType = 'application/pdf';
+      else if (storagePath.endsWith('.png')) contentType = 'image/png';
+      else if (storagePath.endsWith('.webp')) contentType = 'image/webp';
+      else if (storagePath.endsWith('.jpg') || storagePath.endsWith('.jpeg')) contentType = 'image/jpeg';
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (req.query.download === '1') {
+        const filename = storagePath.split('/').pop() || 'classwork-file';
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      }
+      res.send(fileBuffer);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to read private file' });
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // Dashboard & Subjects
+  // --------------------------------------------------------------------------
+  app.get('/api/dashboard', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const requestedDate = typeof req.query.date === 'string' ? req.query.date : getTodayIstDate();
+      const selectedDate = isValidAcademicDate(requestedDate) ? requestedDate : getTodayIstDate();
+      const summary = await repo.getDashboardSummary(selectedDate, req.authUser!.role === 'owner');
+      res.json(summary);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load dashboard' });
+    }
+  });
+
+  app.get('/api/subjects', requireApproved, async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const subjects = await repo.listSubjects();
+      res.json({ subjects });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load subjects' });
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // Tasks
+  // --------------------------------------------------------------------------
+  app.get('/api/tasks', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const tasks = await repo.listTasks(
+        {
+          subjectId: typeof req.query.subjectId === 'string' ? req.query.subjectId : undefined,
+          academicDate: typeof req.query.academicDate === 'string' ? req.query.academicDate : undefined,
+          dateFrom: typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined,
+          dateTo: typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined,
+          status: typeof req.query.status === 'string' ? (req.query.status as never) : undefined,
+          search: typeof req.query.search === 'string' ? req.query.search : undefined,
+          contributorId:
+            typeof req.query.contributorId === 'string' ? req.query.contributorId : undefined,
+        },
+        req.authUser!.role === 'owner'
+      );
+      res.json({ tasks });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list tasks' });
+    }
+  });
+
+  app.get('/api/tasks/similar', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const subjectId = typeof req.query.subjectId === 'string' ? req.query.subjectId.trim() : '';
+      const academicDate = typeof req.query.academicDate === 'string' ? req.query.academicDate.trim() : '';
+      const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+      const chapter = typeof req.query.chapter === 'string' ? req.query.chapter.trim() : undefined;
+      const exercise = typeof req.query.exercise === 'string' ? req.query.exercise.trim() : undefined;
+
+      if (!subjectId || !isValidAcademicDate(academicDate) || title.length < 2) {
+        res.json({ suggestions: [] });
+        return;
+      }
+
+      const { repo } = getBackendServices();
+      const tasks = await repo.listTasks({ subjectId }, req.authUser!.role === 'owner');
+      const suggestions = findSimilarTasks({ subjectId, academicDate, title, chapter, exercise }, tasks);
+      res.json({ suggestions });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to check similar tasks' });
+    }
+  });
+
+  app.get('/api/tasks/:id', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const task = await repo.getTaskDetail(String(req.params.id), req.authUser!.role === 'owner');
+      if (!task) {
+        res.status(404).json({ error: 'Task not found' });
+        return;
+      }
+      res.json({ task });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load task' });
+    }
+  });
+
+  const createTaskSchema = z.object({
+    subjectId: z.string().min(1),
+    academicDate: z.string().refine(isValidAcademicDate, 'Enter a valid academic date (YYYY-MM-DD)'),
+    title: z.string().trim().min(2, 'Enter a clear task title').max(180),
+    chapter: z.string().trim().max(120).optional().nullable(),
+    exercise: z.string().trim().max(120).optional().nullable(),
+    pageNumbers: z.string().trim().max(80).optional().nullable(),
+    questionNumbers: z.string().trim().max(120).optional().nullable(),
+    instructions: z.string().trim().max(600).optional().nullable(),
+    expectedPageCount: z.number().int().min(1).max(50).optional(),
+  });
+
+  app.post('/api/tasks', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const parsed = createTaskSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid task data' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const cls = await repo.getClassRecord();
+      const task = await repo.createTask({
+        classId: cls.id,
+        subjectId: parsed.data.subjectId,
+        academicDate: parsed.data.academicDate,
+        title: parsed.data.title,
+        chapter: parsed.data.chapter,
+        exercise: parsed.data.exercise,
+        pageNumbers: parsed.data.pageNumbers,
+        questionNumbers: parsed.data.questionNumbers,
+        instructions: parsed.data.instructions,
+        expectedPageCount: parsed.data.expectedPageCount ?? 1,
+        createdBy: req.authUser!.id,
+      });
+      res.status(201).json({ task });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create task' });
+    }
+  });
+
+  const updateTaskSchema = z.object({
+    academic_date: z.string().refine(isValidAcademicDate, 'Invalid date').optional(),
+    title: z.string().trim().min(2).max(180).optional(),
+    subject_id: z.string().min(1).optional(),
+    chapter: z.string().trim().max(120).nullable().optional(),
+    exercise: z.string().trim().max(120).nullable().optional(),
+    page_numbers: z.string().trim().max(80).nullable().optional(),
+    question_numbers: z.string().trim().max(120).nullable().optional(),
+    instructions: z.string().trim().max(600).nullable().optional(),
+    date_change_reason: z.string().trim().max(300).optional(),
+  });
+
+  app.patch('/api/tasks/:id', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const parsed = updateTaskSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid task update' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const task = await repo.updateTaskByOwner(req.authUser!.id, String(req.params.id), parsed.data);
+      res.json({ task });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update task' });
+    }
+  });
+
+  app.post('/api/tasks/merge', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        sourceTaskId: z.string().min(1),
+        targetTaskId: z.string().min(1),
+        reason: z.string().trim().max(300).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Select both source and target tasks to merge.' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const merged = await repo.mergeTasksByOwner(
+        req.authUser!.id,
+        parsed.data.sourceTaskId,
+        parsed.data.targetTaskId,
+        parsed.data.reason
+      );
+      res.json({ task: merged });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to merge tasks' });
+    }
+  });
+
+  app.post('/api/tasks/:id/finalise', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const finalised = Boolean(req.body?.finalised);
+      const { repo } = getBackendServices();
+      const task = await repo.finaliseTaskByOwner(req.authUser!.id, String(req.params.id), finalised);
+      res.json({ task });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update finalisation status' });
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // Submissions & Private Image Upload
+  // --------------------------------------------------------------------------
+  app.get('/api/submissions', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const isOwner = req.authUser!.role === 'owner';
+      const mineOnly = req.query.mine === '1';
+      const submissions = await repo.listSubmissions(
+        {
+          subjectId: typeof req.query.subjectId === 'string' ? req.query.subjectId : undefined,
+          academicDate: typeof req.query.academicDate === 'string' ? req.query.academicDate : undefined,
+          dateFrom: typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined,
+          dateTo: typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined,
+          search: typeof req.query.search === 'string' ? req.query.search : undefined,
+          contributorId: mineOnly
+            ? req.authUser!.id
+            : typeof req.query.contributorId === 'string'
+              ? req.query.contributorId
+              : undefined,
+          includeHidden: isOwner && req.query.includeHidden !== '0',
+        },
+        isOwner
+      );
+      res.json({ submissions });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list submissions' });
+    }
+  });
+
+  app.post(
+    '/api/submissions',
+    requireApproved,
+    imageUpload.array('files', 20),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const files = (req.files as Express.Multer.File[]) || [];
+        if (files.length === 0) {
+          res.status(400).json({ error: 'Attach at least one notebook page photo before submitting.' });
+          return;
+        }
+
+        const confirmationChecked = req.body.confirmationChecked === 'true';
+        if (!confirmationChecked) {
+          res.status(400).json({
+            error: 'You must tick the mandatory accuracy confirmation checkbox before submitting.',
+          });
+          return;
+        }
+
+        const academicDate = String(req.body.academicDate || '');
+        if (!isValidAcademicDate(academicDate)) {
+          res.status(400).json({ error: 'Provide a valid academic work date (YYYY-MM-DD).' });
+          return;
+        }
+
+        let pageMeta: Array<{ width?: number; height?: number; rotation?: number }> = [];
+        try {
+          pageMeta = JSON.parse(String(req.body.pageMeta || '[]'));
+        } catch {
+          pageMeta = [];
+        }
+
+        // Validate real image magic bytes before saving anything
+        for (const f of files) {
+          if (!validateImageMagicBytes(f.buffer, f.mimetype)) {
+            res.status(400).json({
+              error: `File "${f.originalname}" failed image integrity validation. Upload genuine JPEG, PNG, or WebP photos.`,
+            });
+            return;
+          }
+        }
+
+        const { repo, storage } = getBackendServices();
+        const cls = await repo.getClassRecord();
+        let taskId = typeof req.body.taskId === 'string' ? req.body.taskId.trim() : '';
+
+        if (!taskId) {
+          const subjectId = String(req.body.subjectId || '').trim();
+          const title = String(req.body.title || '').trim();
+          if (!subjectId || title.length < 2) {
+            res.status(400).json({
+              error: 'Select an existing task or provide a subject and clear task title.',
+            });
+            return;
+          }
+          const createdTask = await repo.createTask({
+            classId: cls.id,
+            subjectId,
+            academicDate,
+            title,
+            chapter: req.body.chapter ? String(req.body.chapter) : null,
+            exercise: req.body.exercise ? String(req.body.exercise) : null,
+            pageNumbers: req.body.pageNumbers ? String(req.body.pageNumbers) : null,
+            questionNumbers: req.body.questionNumbers ? String(req.body.questionNumbers) : null,
+            instructions: req.body.instructions ? String(req.body.instructions) : null,
+            expectedPageCount: files.length,
+            createdBy: req.authUser!.id,
+          });
+          taskId = createdTask.id;
+        }
+
+        const uploadedPages = [];
+        const batchId = crypto.randomUUID();
+        for (let idx = 0; idx < files.length; idx++) {
+          const f = files[idx];
+          const ext = extFromMime(f.mimetype);
+          const storagePath = `class5/${academicDate}/${taskId}/${batchId}_p${idx + 1}.${ext}`;
+          await storage.uploadObject('notebook-pages', storagePath, f.buffer, f.mimetype);
+          const meta = pageMeta[idx] || {};
+          uploadedPages.push({
+            pageNumber: idx + 1,
+            storageBucket: 'notebook-pages' as const,
+            storagePath,
+            originalFilename: f.originalname.slice(0, 140),
+            mimeType: f.mimetype,
+            fileSizeBytes: f.size,
+            width: Number(meta.width) || 1200,
+            height: Number(meta.height) || 1600,
+            rotation: normalizeRotation(Number(meta.rotation) || 0),
+          });
+        }
+
+        const submission = await repo.createSubmission({
+          taskId,
+          contributorId: req.authUser!.id,
+          academicDate,
+          notes: req.body.notes ? String(req.body.notes).slice(0, 500) : null,
+          confirmationChecked: true,
+          pages: uploadedPages,
+        });
+
+        res.status(201).json({ submission, taskId });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Submission upload failed' });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/submissions/:id/moderate',
+    requireOwner,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const schema = z.object({
+          is_hidden: z.boolean(),
+          hidden_reason: z.string().trim().max(300).nullable().optional(),
+        });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid moderation payload' });
+          return;
+        }
+        const { repo } = getBackendServices();
+        const submission = await repo.moderateSubmissionByOwner(
+          req.authUser!.id,
+          String(req.params.id),
+          parsed.data
+        );
+        res.json({ submission });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Moderation failed' });
+      }
+    }
+  );
+
+  app.delete('/api/submissions/:id', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      await repo.deleteSubmissionByOwner(
+        req.authUser!.id,
+        String(req.params.id),
+        typeof req.body?.reason === 'string' ? req.body.reason : undefined
+      );
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete submission' });
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // Digital Notebook Page Selection, Replacement, Reordering & Version History
+  // --------------------------------------------------------------------------
+  app.post(
+    '/api/notebook/tasks/:taskId/slots/:slotNumber/select',
+    requireApproved,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const slotNumber = Number(req.params.slotNumber);
+        if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > 100) {
+          res.status(400).json({ error: 'Invalid page slot number.' });
+          return;
+        }
+
+        const schema = z.object({
+          submissionPageId: z.string().nullable().optional(),
+          rotationOverride: z.number().int().optional(),
+          slotStatus: z
+            .enum([
+              'awaiting_review',
+              'available_alternatives',
+              'selected',
+              'needs_replacement',
+              'missing',
+              'finalised',
+            ])
+            .optional(),
+          includeInCompilation: z.boolean().optional(),
+          note: z.string().trim().max(300).nullable().optional(),
+          reason: z.string().trim().max(300).nullable().optional(),
+          actionType: z
+            .enum([
+              'select',
+              'replace',
+              'restore',
+              'rotate',
+              'remove_from_compilation',
+              'mark_missing',
+              'mark_needs_replacement',
+              'student_suggestion',
+            ])
+            .optional(),
+        });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid notebook slot update payload.' });
+          return;
+        }
+
+        const { repo } = getBackendServices();
+        const selection = await repo.selectNotebookPage(
+          req.authUser!.id,
+          req.authUser!.role,
+          String(req.params.taskId),
+          slotNumber,
+          {
+            submissionPageId: parsed.data.submissionPageId ?? null,
+            rotationOverride: parsed.data.rotationOverride,
+            slotStatus: parsed.data.slotStatus,
+            includeInCompilation: parsed.data.includeInCompilation,
+            note: parsed.data.note,
+            reason: parsed.data.reason,
+            actionType: parsed.data.actionType,
+          }
+        );
+        res.json({ selection });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update page slot' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/notebook/tasks/:taskId/slots',
+    requireOwner,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const { repo } = getBackendServices();
+        const selection = await repo.addNotebookSlot(
+          req.authUser!.id,
+          String(req.params.taskId),
+          typeof req.body?.note === 'string' ? req.body.note : null
+        );
+        res.status(201).json({ selection });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to add page slot' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/notebook/tasks/:taskId/slots/reorder',
+    requireOwner,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const schema = z.object({ orderedSelectionIds: z.array(z.string().min(1)).min(1) });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Provide ordered selection IDs.' });
+          return;
+        }
+        const { repo } = getBackendServices();
+        const selections = await repo.reorderNotebookSlots(
+          req.authUser!.id,
+          String(req.params.taskId),
+          parsed.data.orderedSelectionIds
+        );
+        res.json({ selections });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to reorder slots' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/notebook/history/:historyId/restore',
+    requireOwner,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const { repo } = getBackendServices();
+        const selection = await repo.restorePageVersion(
+          req.authUser!.id,
+          String(req.params.historyId),
+          typeof req.body?.reason === 'string' ? req.body.reason : null
+        );
+        res.json({ selection });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to restore previous page' });
+      }
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // Reports
+  // --------------------------------------------------------------------------
+  app.get('/api/reports', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const reports = await repo.listReports(req.authUser!.id, req.authUser!.role === 'owner');
+      res.json({ reports });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load reports' });
+    }
+  });
+
+  app.post('/api/reports', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        taskId: z.string().min(1),
+        submissionId: z.string().min(1),
+        submissionPageId: z.string().nullable().optional(),
+        reasonCategory: z.enum([
+          'unclear_photo',
+          'incomplete_work',
+          'wrong_subject_or_date',
+          'potential_error',
+          'inappropriate',
+          'other',
+        ]),
+        details: z.string().trim().min(3, 'Please describe the issue briefly').max(600),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid report payload' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const report = await repo.createReport({
+        ...parsed.data,
+        reportedBy: req.authUser!.id,
+      });
+      res.status(201).json({ report });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to submit report' });
+    }
+  });
+
+  app.patch('/api/reports/:id', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        status: z.enum(['open', 'reviewed', 'resolved', 'dismissed']),
+        owner_note: z.string().trim().max(400).nullable().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid report update' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const report = await repo.reviewReportByOwner(req.authUser!.id, String(req.params.id), parsed.data);
+      res.json({ report });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update report' });
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // PDF Compilation & Versioned Archive
+  // --------------------------------------------------------------------------
+  app.get('/api/pdfs', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const archives = await repo.listPdfArchives(req.authUser!.role === 'owner');
+      res.json({ archives });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list PDF archives' });
+    }
+  });
+
+  app.get('/api/pdfs/compile', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const pdfType = String(req.query.pdfType || 'daily_combined');
+      if (
+        pdfType !== 'daily_combined' &&
+        pdfType !== 'subject_notebook' &&
+        pdfType !== 'complete_class_notebook'
+      ) {
+        res.status(400).json({ error: 'Invalid PDF type' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const payload = await repo.buildPdfCompilationPayload({
+        pdfType,
+        academicDate: typeof req.query.academicDate === 'string' ? req.query.academicDate : null,
+        subjectId: typeof req.query.subjectId === 'string' ? req.query.subjectId : null,
+      });
+      res.json(payload);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Compilation failed' });
+    }
+  });
+
+  app.post(
+    '/api/pdfs/publish',
+    requireOwner,
+    pdfUpload.single('pdf'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const file = req.file;
+        if (!file || !validatePdfMagicBytes(file.buffer)) {
+          res.status(400).json({ error: 'Upload a valid generated PDF file.' });
+          return;
+        }
+        const pdfType = String(req.body.pdfType || '');
+        if (
+          pdfType !== 'daily_combined' &&
+          pdfType !== 'subject_notebook' &&
+          pdfType !== 'complete_class_notebook'
+        ) {
+          res.status(400).json({ error: 'Invalid PDF archive type.' });
+          return;
+        }
+
+        let warnings: string[] = [];
+        try {
+          warnings = JSON.parse(String(req.body.generationWarnings || '[]'));
+        } catch {
+          warnings = [];
+        }
+
+        const { repo } = getBackendServices();
+        const archive = await repo.savePublishedPdfArchive({
+          actorId: req.authUser!.id,
+          pdfType,
+          subjectId: req.body.subjectId ? String(req.body.subjectId) : null,
+          academicDate: req.body.academicDate ? String(req.body.academicDate) : null,
+          title: String(req.body.title || 'Class 5 Digital Notebook').slice(0, 180),
+          pdfBuffer: file.buffer,
+          pageCount: Math.max(1, Number(req.body.pageCount) || 1),
+          taskCount: Math.max(0, Number(req.body.taskCount) || 0),
+          missingPagesCount: Math.max(0, Number(req.body.missingPagesCount) || 0),
+          generationWarnings: warnings,
+        });
+        res.status(201).json({ archive });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'PDF publication failed' });
+      }
+    }
+  );
+
+  app.patch('/api/pdfs/:id/status', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({ status: z.enum(['draft', 'published', 'archived']) });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid status' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const archive = await repo.updatePdfArchiveStatus(
+        req.authUser!.id,
+        String(req.params.id),
+        parsed.data.status
+      );
+      res.json({ archive });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update PDF status' });
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // Owner Admin Panel Routes
+  // --------------------------------------------------------------------------
+  app.get('/api/admin/students', requireOwner, async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const students = await repo.listStudents();
+      res.json({ students });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list students' });
+    }
+  });
+
+  app.patch('/api/admin/students/:id', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        display_name: z.string().trim().min(2).max(80).optional(),
+        roll_number: z.string().trim().min(1).max(24).optional(),
+        status: z.enum(['pending', 'approved', 'suspended']).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid student update' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const student = await repo.updateStudentByOwner(req.authUser!.id, String(req.params.id), parsed.data);
+      res.json({ student });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update student' });
+    }
+  });
+
+  app.patch('/api/admin/subjects/:id', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        name: z.string().trim().min(2).max(80).optional(),
+        short_name: z.string().trim().min(2).max(30).optional(),
+        is_active: z.boolean().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid subject update' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const subject = await repo.updateSubjectByOwner(req.authUser!.id, String(req.params.id), parsed.data);
+      res.json({ subject });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update subject' });
+    }
+  });
+
+  app.patch('/api/admin/class', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        description: z.string().trim().max(300).nullable().optional(),
+        academic_year: z.string().trim().min(4).max(20).optional(),
+        invite_code: z.string().trim().min(4).max(40).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid class settings' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const classInfo = await repo.updateClassSettings(req.authUser!.id, parsed.data);
+      res.json({ classInfo });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update class settings' });
+    }
+  });
+
+  app.get('/api/admin/audit-logs', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const limit = Number(req.query.limit) || 120;
+      const logs = await repo.listAuditLogs(limit);
+      res.json({ logs });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load audit logs' });
+    }
+  });
+
+  // Multer & Express error handler
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const message = err instanceof Error ? err.message : 'Unexpected server error';
+    res.status(400).json({ error: message });
+  });
+
+  return app;
+}

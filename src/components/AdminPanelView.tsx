@@ -1,0 +1,801 @@
+import React, { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  FileDown,
+  GitMerge,
+  KeyRound,
+  ShieldAlert,
+  Trash2,
+  UserCheck,
+  UserX,
+} from 'lucide-react';
+import type {
+  AuditLogRecord,
+  ClassRecord,
+  ReportRecord,
+  StudentProfile,
+  SubjectRecord,
+  SubmissionRecord,
+  TaskRecord,
+} from '../types/classwork';
+import { api } from '../services/api';
+import { formatAcademicDate, formatIstTimestamp } from '../utils/academicDate';
+import { PdfStudioModal } from './PdfStudioModal';
+import { ConfirmDialog, TaskStatusText } from './ui/CommonUI';
+
+type AdminTab = 'students' | 'tasks' | 'moderation' | 'class_subjects' | 'audit';
+
+export function AdminPanelView({
+  user,
+  classInfo,
+  subjects,
+  onRefreshSession,
+  onRefreshSubjects,
+  onToast,
+}: {
+  user: StudentProfile;
+  classInfo: Pick<ClassRecord, 'id' | 'name' | 'description' | 'academic_year' | 'timezone'> & {
+    invite_code?: string;
+  };
+  subjects: SubjectRecord[];
+  onRefreshSession: () => Promise<void>;
+  onRefreshSubjects: () => Promise<void>;
+  onToast: (type: 'success' | 'error' | 'info', text: string) => void;
+}) {
+  const [tab, setTab] = useState<AdminTab>('students');
+  const [students, setStudents] = useState<StudentProfile[]>([]);
+  const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
+  const [reports, setReports] = useState<ReportRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Student inline edit
+  const [editingStudent, setEditingStudent] = useState<StudentProfile | null>(null);
+  const [editStudentName, setEditStudentName] = useState('');
+  const [editStudentRoll, setEditStudentRoll] = useState('');
+
+  // Merge duplicates
+  const [sourceTaskId, setSourceTaskId] = useState('');
+  const [targetTaskId, setTargetTaskId] = useState('');
+  const [mergeReason, setMergeReason] = useState('');
+
+  // Class settings
+  const [inviteCode, setInviteCode] = useState(classInfo.invite_code || '');
+  const [academicYear, setAcademicYear] = useState(classInfo.academic_year || '2026-27');
+  const [classDescription, setClassDescription] = useState(classInfo.description || '');
+  const [savingClass, setSavingClass] = useState(false);
+
+  // Confirmation dialog for destructive deletion
+  const [confirmDeleteSub, setConfirmDeleteSub] = useState<SubmissionRecord | null>(null);
+  const [deletingSub, setDeletingSub] = useState(false);
+  const [pdfStudioOpen, setPdfStudioOpen] = useState(false);
+
+  useEffect(() => {
+    setInviteCode(classInfo.invite_code || '');
+    setAcademicYear(classInfo.academic_year || '2026-27');
+    setClassDescription(classInfo.description || '');
+  }, [classInfo]);
+
+  async function loadAllAdminData() {
+    setLoading(true);
+    try {
+      const [stRes, tRes, subRes, repRes, logRes] = await Promise.all([
+        api.listStudents(),
+        api.listTasks({}),
+        api.listSubmissions({ includeHidden: '1' }),
+        api.listReports(),
+        api.listAuditLogs(120),
+      ]);
+      setStudents(stRes.students);
+      setTasks(tRes.tasks);
+      setSubmissions(subRes.submissions);
+      setReports(repRes.reports);
+      setAuditLogs(logRes.logs);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to load admin data');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadAllAdminData();
+  }, []);
+
+  async function handleStudentStatus(student: StudentProfile, status: 'approved' | 'suspended') {
+    try {
+      await api.updateStudent(student.id, { status });
+      onToast(
+        'success',
+        `${student.display_name} (Roll ${student.roll_number}) is now ${status}.`
+      );
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to update student status');
+    }
+  }
+
+  async function handleSaveStudentEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingStudent) return;
+    try {
+      await api.updateStudent(editingStudent.id, {
+        display_name: editStudentName,
+        roll_number: editStudentRoll,
+      });
+      onToast('success', 'Student name and roll number updated.');
+      setEditingStudent(null);
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Update failed');
+    }
+  }
+
+  async function handleMergeTasks(e: React.FormEvent) {
+    e.preventDefault();
+    if (!sourceTaskId || !targetTaskId) return;
+    try {
+      await api.mergeTasks({ sourceTaskId, targetTaskId, reason: mergeReason });
+      onToast('success', 'Merged duplicate task submissions into target task.');
+      setSourceTaskId('');
+      setTargetTaskId('');
+      setMergeReason('');
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Merge failed');
+    }
+  }
+
+  async function handleReviewReport(
+    report: ReportRecord,
+    status: 'reviewed' | 'resolved' | 'dismissed'
+  ) {
+    try {
+      await api.reviewReport(report.id, { status, owner_note: `Marked ${status} by owner` });
+      onToast('success', `Report marked ${status}.`);
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Report update failed');
+    }
+  }
+
+  async function handleToggleHideSubmission(sub: SubmissionRecord) {
+    try {
+      await api.moderateSubmission(sub.id, {
+        is_hidden: !sub.is_hidden,
+        hidden_reason: !sub.is_hidden ? 'Hidden by owner during moderation review' : null,
+      });
+      onToast('success', sub.is_hidden ? 'Submission restored to students.' : 'Submission hidden.');
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Moderation failed');
+    }
+  }
+
+  async function handleConfirmDeleteSubmission() {
+    if (!confirmDeleteSub) return;
+    setDeletingSub(true);
+    try {
+      await api.deleteSubmission(confirmDeleteSub.id, 'Permanently removed by owner');
+      onToast('success', 'Submission and its stored files permanently deleted.');
+      setConfirmDeleteSub(null);
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Deletion failed');
+    } finally {
+      setDeletingSub(false);
+    }
+  }
+
+  async function handleSaveClassSettings(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingClass(true);
+    try {
+      await api.updateClassSettings({
+        invite_code: inviteCode,
+        academic_year: academicYear,
+        description: classDescription,
+      });
+      onToast('success', 'Class 5E settings & invite code updated.');
+      await onRefreshSession();
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to update class settings');
+    } finally {
+      setSavingClass(false);
+    }
+  }
+
+  const pendingCount = students.filter((s) => s.status === 'pending').length;
+  const openReportsCount = reports.filter((r) => r.status === 'open').length;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
+        <div>
+          <p className="text-xs font-medium text-slate-500">
+            Sole Platform Owner Controls · All Actions Recorded in Audit History
+          </p>
+          <h1 className="mt-1 font-display text-2xl sm:text-3xl font-bold text-[#603132]">
+            Owner Admin Panel
+          </h1>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setPdfStudioOpen(true)}
+          className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-[#603132] px-4 py-2 text-sm font-medium text-white hover:bg-[#4A2526] whitespace-nowrap self-start md:self-auto"
+        >
+          <FileDown className="w-4 h-4" />
+          <span>Manage &amp; Publish PDFs</span>
+        </button>
+      </div>
+
+      {/* Admin Sub-Navigation */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-[#E8E0D5]">
+        {(
+          [
+            ['students', `Students (${pendingCount} pending)`],
+            ['tasks', `Tasks & Merge (${tasks.length})`],
+            ['moderation', `Reports & Moderation (${openReportsCount} open)`],
+            ['class_subjects', 'Class 5 & Subjects'],
+            ['audit', `Audit History (${auditLogs.length})`],
+          ] as const
+        ).map(([val, label]) => (
+          <button
+            key={val}
+            type="button"
+            onClick={() => setTab(val)}
+            className={`min-h-[40px] px-3.5 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+              tab === val
+                ? 'border-[#603132] text-[#603132]'
+                : 'border-transparent text-slate-600 hover:text-[#603132]'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {loading ? (
+        <div className="rounded-xl border border-[#E8E0D5] bg-white p-8 animate-pulse h-48" />
+      ) : null}
+
+      {/* TAB 1: STUDENTS & APPROVALS */}
+      {!loading && tab === 'students' ? (
+        <section className="space-y-4">
+          <div className="rounded-xl border border-[#E8E0D5] bg-white overflow-x-auto">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-[#E8E0D5] bg-slate-50/70 text-xs font-semibold text-slate-600">
+                  <th className="py-3 px-4">Roll</th>
+                  <th className="py-3 px-4">Display Name</th>
+                  <th className="py-3 px-4">Role</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4">Joined</th>
+                  <th className="py-3 px-4 text-right">Owner Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F2ECE3]">
+                {students.map((st) => (
+                  <tr key={st.id} className="hover:bg-slate-50/50">
+                    <td className="py-3 px-4 font-mono text-xs tabular-nums">{st.roll_number}</td>
+                    <td className="py-3 px-4 font-medium text-[#603132]">{st.display_name}</td>
+                    <td className="py-3 px-4 text-xs text-slate-600 capitalize">{st.role}</td>
+                    <td className="py-3 px-4 text-xs font-medium">
+                      <span
+                        className={
+                          st.status === 'approved'
+                            ? 'text-[#128807]'
+                            : st.status === 'pending'
+                              ? 'text-amber-700'
+                              : 'text-red-700'
+                        }
+                      >
+                        {st.status === 'approved'
+                          ? 'Approved'
+                          : st.status === 'pending'
+                            ? 'Pending approval'
+                            : 'Suspended'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                      {formatIstTimestamp(st.created_at)}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                      {st.role !== 'owner' ? (
+                        <>
+                          {st.status !== 'approved' ? (
+                            <button
+                              type="button"
+                              onClick={() => handleStudentStatus(st, 'approved')}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-[#128807] hover:bg-[#0E6E05] rounded-lg"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>Approve</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleStudentStatus(st, 'suspended')}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 border border-red-200 hover:bg-red-50 rounded-lg"
+                            >
+                              <UserX className="w-3.5 h-3.5" />
+                              <span>Suspend</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingStudent(st);
+                              setEditStudentName(st.display_name);
+                              setEditStudentRoll(st.roll_number);
+                            }}
+                            className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-slate-700 border border-[#E8E0D5] hover:bg-slate-50 rounded-lg"
+                          >
+                            Edit
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-xs text-slate-400">Sole Owner</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {editingStudent ? (
+            <form
+              onSubmit={handleSaveStudentEdit}
+              className="rounded-xl border border-[#E8E0D5] bg-white p-5 space-y-4 max-w-lg"
+            >
+              <h3 className="text-sm font-semibold text-[#603132]">
+                Edit Student Record — {editingStudent.display_name}
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="edit-st-name" className="block text-xs font-medium text-slate-700">
+                    Display Name
+                  </label>
+                  <input
+                    id="edit-st-name"
+                    type="text"
+                    required
+                    value={editStudentName}
+                    onChange={(e) => setEditStudentName(e.target.value)}
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-st-roll" className="block text-xs font-medium text-slate-700">
+                    Roll Number
+                  </label>
+                  <input
+                    id="edit-st-roll"
+                    type="text"
+                    required
+                    value={editStudentRoll}
+                    onChange={(e) => setEditStudentRoll(e.target.value)}
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3 text-sm font-mono"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  className="min-h-[38px] px-4 text-xs font-medium text-white bg-[#603132] rounded-lg"
+                >
+                  Save Changes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingStudent(null)}
+                  className="min-h-[38px] px-4 text-xs text-slate-600 border border-[#E8E0D5] rounded-lg"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* TAB 2: TASKS & MERGE DUPLICATES */}
+      {!loading && tab === 'tasks' ? (
+        <section className="space-y-6">
+          <form
+            onSubmit={handleMergeTasks}
+            className="rounded-xl border border-[#E8E0D5] bg-white p-5 space-y-4"
+          >
+            <div>
+              <h3 className="text-sm font-semibold text-[#603132] inline-flex items-center gap-2">
+                <GitMerge className="w-4 h-4 text-[#603132]" />
+                <span>Merge Duplicate Task Records</span>
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Moves all student submissions and reports from a duplicate task into the main task while preserving an audit record.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label htmlFor="merge-source" className="block text-xs font-medium text-slate-700">
+                  Duplicate Task (Source)
+                </label>
+                <select
+                  id="merge-source"
+                  value={sourceTaskId}
+                  onChange={(e) => setSourceTaskId(e.target.value)}
+                  className="mt-1 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] bg-white px-3 text-xs"
+                >
+                  <option value="">— Select duplicate task —</option>
+                  {tasks.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.subject_short_name} · {formatAcademicDate(t.academic_date)} · {t.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="merge-target" className="block text-xs font-medium text-slate-700">
+                  Keep Task (Target)
+                </label>
+                <select
+                  id="merge-target"
+                  value={targetTaskId}
+                  onChange={(e) => setTargetTaskId(e.target.value)}
+                  className="mt-1 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] bg-white px-3 text-xs"
+                >
+                  <option value="">— Select primary task —</option>
+                  {tasks
+                    .filter((t) => t.id !== sourceTaskId)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.subject_short_name} · {formatAcademicDate(t.academic_date)} · {t.title}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="merge-reason" className="block text-xs font-medium text-slate-700">
+                  Reason (optional)
+                </label>
+                <input
+                  id="merge-reason"
+                  type="text"
+                  value={mergeReason}
+                  onChange={(e) => setMergeReason(e.target.value)}
+                  placeholder="e.g. Same exercise uploaded twice"
+                  className="mt-1 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 text-xs"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={!sourceTaskId || !targetTaskId}
+              className="min-h-[40px] px-4 py-2 text-xs font-medium text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg disabled:opacity-45"
+            >
+              Merge Duplicate into Target
+            </button>
+          </form>
+
+          <div className="rounded-xl border border-[#E8E0D5] bg-white overflow-x-auto">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-[#E8E0D5] bg-slate-50/70 text-xs font-semibold text-slate-600">
+                  <th className="py-3 px-4">Academic Date</th>
+                  <th className="py-3 px-4">Subject</th>
+                  <th className="py-3 px-4">Task Title</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Uploads / Selected</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F2ECE3]">
+                {tasks.map((t) => (
+                  <tr key={t.id}>
+                    <td className="py-3 px-4 text-xs font-mono tabular-nums whitespace-nowrap">
+                      {formatAcademicDate(t.academic_date)}
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-600">{t.subject_short_name}</td>
+                    <td className="py-3 px-4 font-medium text-[#603132]">{t.title}</td>
+                    <td className="py-3 px-4">
+                      <TaskStatusText status={t.status} />
+                    </td>
+                    <td className="py-3 px-4 text-right text-xs text-slate-600 tabular-nums">
+                      {t.submission_count} uploads · {t.selected_pages_count} selected
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {/* TAB 3: REPORTS & SUBMISSION MODERATION */}
+      {!loading && tab === 'moderation' ? (
+        <section className="space-y-6">
+          <div className="rounded-xl border border-[#E8E0D5] bg-white overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#F2ECE3]">
+              <h3 className="text-sm font-semibold text-[#603132] inline-flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 text-amber-700" />
+                <span>Student Reports ({reports.length})</span>
+              </h3>
+            </div>
+            {reports.length === 0 ? (
+              <p className="p-6 text-sm text-slate-500">No student reports have been submitted.</p>
+            ) : (
+              <div className="divide-y divide-[#F2ECE3]">
+                {reports.map((rep) => (
+                  <div
+                    key={rep.id}
+                    className="p-4 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <p className="text-sm font-semibold text-[#603132]">
+                        {rep.subject_name} · {rep.task_title}
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        Reason: <span className="font-medium">{rep.reason_category.replace(/_/g, ' ')}</span> —{' '}
+                        {rep.details}
+                      </p>
+                      <p className="text-[11px] text-slate-400 tabular-nums">
+                        Reported by {rep.reported_by_name} · {formatIstTimestamp(rep.created_at)} · Status:{' '}
+                        <span className="font-medium text-slate-600">{rep.status}</span>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {rep.status !== 'resolved' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleReviewReport(rep, 'resolved')}
+                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-[#128807] hover:bg-[#0E6E05] rounded-lg"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Resolve</span>
+                        </button>
+                      ) : null}
+                      {rep.status === 'open' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleReviewReport(rep, 'dismissed')}
+                          className="min-h-[34px] px-2.5 py-1 text-xs text-slate-600 border border-[#E8E0D5] hover:bg-slate-50 rounded-lg"
+                        >
+                          Dismiss
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-[#E8E0D5] bg-white overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#F2ECE3]">
+              <h3 className="text-sm font-semibold text-[#603132]">
+                All Submissions Moderation ({submissions.length})
+              </h3>
+            </div>
+            {submissions.length === 0 ? (
+              <p className="p-6 text-sm text-slate-500">No submissions recorded yet.</p>
+            ) : (
+              <div className="divide-y divide-[#F2ECE3]">
+                {submissions.map((sub) => (
+                  <div
+                    key={sub.id}
+                    className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-[#603132]">
+                        {sub.subject_short_name} · {sub.task_title}
+                        {sub.is_hidden ? (
+                          <span className="ml-2 text-xs text-red-700 font-medium">(Hidden)</span>
+                        ) : null}
+                      </p>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        {sub.contributor_name} (Roll {sub.contributor_roll}) · {sub.pages.length} pages ·{' '}
+                        {formatIstTimestamp(sub.submitted_at)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleHideSubmission(sub)}
+                        className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 border border-[#E8E0D5] hover:bg-slate-50 rounded-lg"
+                      >
+                        {sub.is_hidden ? (
+                          <>
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Unhide</span>
+                          </>
+                        ) : (
+                          <>
+                            <EyeOff className="w-3.5 h-3.5" />
+                            <span>Hide</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteSub(sub)}
+                        className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-red-700 border border-red-200 hover:bg-red-50 rounded-lg"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Remove</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      ) : null}
+
+      {/* TAB 4: CLASS 5 SETTINGS & SUBJECTS */}
+      {!loading && tab === 'class_subjects' ? (
+        <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <form
+            onSubmit={handleSaveClassSettings}
+            className="rounded-xl border border-[#E8E0D5] bg-white p-5 space-y-4"
+          >
+            <h3 className="text-sm font-semibold text-[#603132] inline-flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#603132]" />
+              <span>Class 5E Invite Code &amp; Archive Settings</span>
+            </h3>
+
+            <div>
+              <label htmlFor="admin-invite-code" className="block text-xs font-medium text-slate-700">
+                Private Class 5E Invite Code
+              </label>
+              <input
+                id="admin-invite-code"
+                type="text"
+                required
+                minLength={4}
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.target.value)}
+                className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 text-sm font-mono"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="admin-academic-year" className="block text-xs font-medium text-slate-700">
+                Academic Year
+              </label>
+              <input
+                id="admin-academic-year"
+                type="text"
+                required
+                value={academicYear}
+                onChange={(e) => setAcademicYear(e.target.value)}
+                className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 text-sm"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="admin-class-desc" className="block text-xs font-medium text-slate-700">
+                Class Archive Description
+              </label>
+              <textarea
+                id="admin-class-desc"
+                rows={2}
+                value={classDescription}
+                onChange={(e) => setClassDescription(e.target.value)}
+                className="mt-1.5 w-full rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingClass}
+              className="min-h-[42px] px-4 py-2 text-sm font-medium text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg disabled:opacity-50"
+            >
+              {savingClass ? 'Saving...' : 'Save Class Settings'}
+            </button>
+          </form>
+
+          <div className="rounded-xl border border-[#E8E0D5] bg-white p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-[#603132]">
+              Configured Class 5E Subjects ({subjects.length})
+            </h3>
+            <p className="text-xs text-slate-500">
+              Class 5 maintains these six core subjects for daily work and notebook compilation.
+            </p>
+            <div className="divide-y divide-[#F2ECE3] border-t border-[#F2ECE3]">
+              {subjects.map((s) => (
+                <div key={s.id} className="py-3 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-medium text-[#603132]">{s.name}</p>
+                    <p className="text-xs text-slate-500 font-mono">{s.code} · {s.short_name}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await api.updateSubject(s.id, { is_active: !s.is_active });
+                      await onRefreshSubjects();
+                      onToast('success', `${s.short_name} updated.`);
+                    }}
+                    className="min-h-[34px] px-2.5 text-xs font-medium text-slate-600 border border-[#E8E0D5] rounded-lg hover:bg-slate-50"
+                  >
+                    {s.is_active ? 'Active' : 'Inactive'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {/* TAB 5: AUDIT HISTORY */}
+      {!loading && tab === 'audit' ? (
+        <section className="rounded-xl border border-[#E8E0D5] bg-white overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#F2ECE3]">
+            <h3 className="text-sm font-semibold text-[#603132]">
+              Owner Audit Trail (Asia/Kolkata)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Chronological record of student approvals, academic date edits, page selections, merges, and PDF publications.
+            </p>
+          </div>
+          {auditLogs.length === 0 ? (
+            <p className="p-6 text-sm text-slate-500">No audit entries recorded yet.</p>
+          ) : (
+            <div className="divide-y divide-[#F2ECE3]">
+              {auditLogs.map((log) => (
+                <div key={log.id} className="px-5 py-3.5 text-xs space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[#603132]">
+                      {log.action.replace(/_/g, ' ')}
+                    </span>
+                    <span className="text-slate-400 tabular-nums">
+                      {formatIstTimestamp(log.created_at)}
+                    </span>
+                  </div>
+                  <p className="text-slate-600">
+                    By {log.actor_name} · Entity: <span className="font-mono">{log.entity_type}</span>
+                    {log.note ? ` · ${log.note}` : ''}
+                  </p>
+                  {log.previous_value || log.new_value ? (
+                    <p className="font-mono text-[11px] text-slate-500 break-all">
+                      {log.previous_value ? `Before: ${JSON.stringify(log.previous_value)}` : ''}{' '}
+                      {log.new_value ? `→ After: ${JSON.stringify(log.new_value)}` : ''}
+                    </p>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteSub)}
+        title="Permanently remove submission?"
+        message={
+          confirmDeleteSub
+            ? `This will permanently delete ${confirmDeleteSub.contributor_name}'s submission (${confirmDeleteSub.pages.length} page photos) from storage and record this removal in the audit log.`
+            : ''
+        }
+        confirmLabel="Permanently Delete"
+        destructive={true}
+        busy={deletingSub}
+        onConfirm={handleConfirmDeleteSubmission}
+        onCancel={() => setConfirmDeleteSub(null)}
+      />
+
+      <PdfStudioModal
+        open={pdfStudioOpen}
+        user={user}
+        subjects={subjects}
+        onClose={() => setPdfStudioOpen(false)}
+        onToast={onToast}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,236 @@
+import type {
+  AccountStatus,
+  AuditLogRecord,
+  ClassRecord,
+  DashboardSummary,
+  InfrastructureStatus,
+  NotebookPageSelectionRecord,
+  PageSlotStatus,
+  PdfArchiveRecord,
+  PdfArchiveStatus,
+  PdfArchiveType,
+  PdfCompilationPayload,
+  ReportCategory,
+  ReportRecord,
+  ReportStatus,
+  StudentProfile,
+  SubjectRecord,
+  SubmissionRecord,
+  TaskRecord,
+  TaskStatus,
+} from '../../src/types/classwork';
+
+export interface StoredAuthUser extends StudentProfile {
+  password_hash?: string | null;
+}
+
+export interface CreateTaskInput {
+  classId: string;
+  subjectId: string;
+  academicDate: string;
+  title: string;
+  chapter?: string | null;
+  exercise?: string | null;
+  pageNumbers?: string | null;
+  questionNumbers?: string | null;
+  instructions?: string | null;
+  expectedPageCount: number;
+  createdBy: string;
+}
+
+export interface CreateSubmissionPageInput {
+  pageNumber: number;
+  storageBucket: 'notebook-pages';
+  storagePath: string;
+  originalFilename: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  width: number;
+  height: number;
+  rotation: number;
+}
+
+export interface CreateSubmissionInput {
+  taskId: string;
+  contributorId: string;
+  academicDate: string;
+  notes?: string | null;
+  confirmationChecked: boolean;
+  pages: CreateSubmissionPageInput[];
+}
+
+export interface TaskFilterOptions {
+  subjectId?: string;
+  academicDate?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  status?: TaskStatus;
+  search?: string;
+  contributorId?: string;
+  includeMerged?: boolean;
+}
+
+export interface SubmissionFilterOptions {
+  subjectId?: string;
+  academicDate?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  search?: string;
+  contributorId?: string;
+  includeHidden?: boolean;
+}
+
+export interface ClassworkRepository {
+  getInfrastructureStatus(): Promise<InfrastructureStatus>;
+  getClassRecord(): Promise<ClassRecord>;
+  updateClassSettings(
+    actorId: string,
+    updates: { name?: string; description?: string | null; academic_year?: string; invite_code?: string }
+  ): Promise<ClassRecord>;
+
+  // Auth & Students
+  hasOwnerAccount(): Promise<boolean>;
+  bootstrapOwner(input: {
+    displayName: string;
+    email: string;
+    password: string;
+    inviteCode: string;
+  }): Promise<StudentProfile>;
+  registerStudent(input: {
+    inviteCode: string;
+    displayName: string;
+    rollNumber: string;
+    password: string;
+  }): Promise<StudentProfile>;
+  authenticateUser(identifier: string, password: string): Promise<StudentProfile | null>;
+  changePassword(userId: string, currentPassword: string, newPassword: string): Promise<void>;
+  findOrLinkFirebaseUser(input: {
+    firebaseUid: string;
+    email: string | null;
+    name: string | null;
+  }): Promise<StudentProfile | null>;
+  registerFirebaseStudent(input: {
+    firebaseUid: string;
+    email: string | null;
+    inviteCode: string;
+    displayName: string;
+    rollNumber: string;
+  }): Promise<StudentProfile>;
+  getStudentById(id: string): Promise<StudentProfile | null>;
+  listStudents(): Promise<StudentProfile[]>;
+  updateStudentByOwner(
+    actorId: string,
+    studentId: string,
+    updates: { display_name?: string; roll_number?: string; status?: AccountStatus }
+  ): Promise<StudentProfile>;
+
+  // Subjects
+  listSubjects(): Promise<SubjectRecord[]>;
+  updateSubjectByOwner(
+    actorId: string,
+    subjectId: string,
+    updates: { name?: string; short_name?: string; is_active?: boolean }
+  ): Promise<SubjectRecord>;
+
+  // Dashboard
+  getDashboardSummary(selectedDate: string, isOwner: boolean): Promise<DashboardSummary>;
+
+  // Tasks & Submissions
+  listTasks(filters: TaskFilterOptions, isOwner: boolean): Promise<TaskRecord[]>;
+  getTaskDetail(taskId: string, isOwner: boolean): Promise<TaskRecord | null>;
+  createTask(input: CreateTaskInput): Promise<TaskRecord>;
+  updateTaskByOwner(
+    actorId: string,
+    taskId: string,
+    updates: {
+      academic_date?: string;
+      title?: string;
+      chapter?: string | null;
+      exercise?: string | null;
+      page_numbers?: string | null;
+      question_numbers?: string | null;
+      instructions?: string | null;
+      subject_id?: string;
+      date_change_reason?: string;
+    }
+  ): Promise<TaskRecord>;
+  mergeTasksByOwner(actorId: string, sourceTaskId: string, targetTaskId: string, reason?: string): Promise<TaskRecord>;
+  finaliseTaskByOwner(actorId: string, taskId: string, finalised: boolean): Promise<TaskRecord>;
+
+  createSubmission(input: CreateSubmissionInput): Promise<SubmissionRecord>;
+  listSubmissions(filters: SubmissionFilterOptions, isOwner: boolean): Promise<SubmissionRecord[]>;
+  moderateSubmissionByOwner(
+    actorId: string,
+    submissionId: string,
+    updates: { is_hidden: boolean; hidden_reason?: string | null }
+  ): Promise<SubmissionRecord>;
+  deleteSubmissionByOwner(actorId: string, submissionId: string, reason?: string): Promise<void>;
+
+  // Digital Notebook Curation
+  selectNotebookPage(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    taskId: string,
+    slotNumber: number,
+    input: {
+      submissionPageId: string | null;
+      rotationOverride?: number;
+      slotStatus?: PageSlotStatus;
+      includeInCompilation?: boolean;
+      note?: string | null;
+      reason?: string | null;
+      actionType?:
+        | 'select'
+        | 'replace'
+        | 'restore'
+        | 'rotate'
+        | 'remove_from_compilation'
+        | 'mark_missing'
+        | 'mark_needs_replacement'
+        | 'student_suggestion';
+    }
+  ): Promise<NotebookPageSelectionRecord>;
+  addNotebookSlot(actorId: string, taskId: string, note?: string | null): Promise<NotebookPageSelectionRecord>;
+  reorderNotebookSlots(actorId: string, taskId: string, orderedSelectionIds: string[]): Promise<NotebookPageSelectionRecord[]>;
+  restorePageVersion(actorId: string, versionHistoryId: string, reason?: string | null): Promise<NotebookPageSelectionRecord>;
+
+  // Reports
+  createReport(input: {
+    taskId: string;
+    submissionId: string;
+    submissionPageId?: string | null;
+    reportedBy: string;
+    reasonCategory: ReportCategory;
+    details: string;
+  }): Promise<ReportRecord>;
+  listReports(requesterId: string, isOwner: boolean): Promise<ReportRecord[]>;
+  reviewReportByOwner(
+    actorId: string,
+    reportId: string,
+    updates: { status: ReportStatus; owner_note?: string | null }
+  ): Promise<ReportRecord>;
+
+  // PDF Archives
+  buildPdfCompilationPayload(params: {
+    pdfType: PdfArchiveType;
+    academicDate?: string | null;
+    subjectId?: string | null;
+  }): Promise<PdfCompilationPayload>;
+  savePublishedPdfArchive(input: {
+    actorId: string;
+    pdfType: PdfArchiveType;
+    subjectId?: string | null;
+    academicDate?: string | null;
+    title: string;
+    pdfBuffer: Buffer;
+    pageCount: number;
+    taskCount: number;
+    missingPagesCount: number;
+    generationWarnings: string[];
+  }): Promise<PdfArchiveRecord>;
+  listPdfArchives(isOwner: boolean): Promise<PdfArchiveRecord[]>;
+  updatePdfArchiveStatus(actorId: string, archiveId: string, status: PdfArchiveStatus): Promise<PdfArchiveRecord>;
+
+  // Audit Logs
+  listAuditLogs(limit?: number): Promise<AuditLogRecord[]>;
+}

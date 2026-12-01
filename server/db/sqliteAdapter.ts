@@ -1,0 +1,2375 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  AccountStatus,
+  AuditLogRecord,
+  ClassRecord,
+  DashboardSummary,
+  InfrastructureStatus,
+  NotebookPageSelectionRecord,
+  PageSlotStatus,
+  PageVersionHistoryRecord,
+  PdfArchiveRecord,
+  PdfArchiveStatus,
+  PdfArchiveType,
+  PdfCompilationPayload,
+  PdfCompilationTaskEntry,
+  ReportCategory,
+  ReportRecord,
+  ReportStatus,
+  StudentProfile,
+  SubjectRecord,
+  SubmissionPageRecord,
+  SubmissionRecord,
+  TaskRecord,
+  TaskStatus,
+} from '../../src/types/classwork';
+import { formatIstTimestamp, getTodayIstDate } from '../../src/utils/academicDate';
+import {
+  checkTaskFinalisationEligibility,
+  deriveEffectiveSlotStatus,
+  normalizeRotation,
+} from '../../src/utils/notebookRules';
+import { getConfiguredFirebaseProjectId } from '../firebaseAuth';
+import { hashPassword, verifyPassword } from '../security';
+import type { PrivateStorageService } from '../storage';
+import type {
+  ClassworkRepository,
+  CreateSubmissionInput,
+  CreateTaskInput,
+  SubmissionFilterOptions,
+  TaskFilterOptions,
+} from './types';
+
+const DEFAULT_SUBJECTS = [
+  { name: 'English', short_name: 'English', code: 'ENG', sort_order: 1 },
+  {
+    name: 'EVS / TWAU — The World Around Us',
+    short_name: 'EVS / TWAU',
+    code: 'EVS',
+    sort_order: 2,
+  },
+  { name: 'Hindi', short_name: 'Hindi', code: 'HIN', sort_order: 3 },
+  { name: 'Mathematics', short_name: 'Mathematics', code: 'MAT', sort_order: 4 },
+  { name: 'Computer', short_name: 'Computer', code: 'CMP', sort_order: 5 },
+  { name: 'Music', short_name: 'Music', code: 'MUS', sort_order: 6 },
+] as const;
+
+export class SqliteClassworkRepository implements ClassworkRepository {
+  private readonly db: DatabaseSync;
+  private readonly storage: PrivateStorageService;
+  private readonly missingEnvVars: string[];
+  private readonly supabaseSchemaPending: boolean;
+  private readonly supabaseSchemaMessage: string | null;
+
+  constructor(
+    storage: PrivateStorageService,
+    missingEnvVars: string[],
+    dbFilePath: string = path.resolve(process.cwd(), '.classwork_data', 'classwork.db'),
+    options?: { supabaseSchemaPending?: boolean; supabaseSchemaMessage?: string | null }
+  ) {
+    this.storage = storage;
+    this.missingEnvVars = missingEnvVars;
+    this.supabaseSchemaPending = Boolean(options?.supabaseSchemaPending);
+    this.supabaseSchemaMessage = options?.supabaseSchemaMessage ?? null;
+    fs.mkdirSync(path.dirname(dbFilePath), { recursive: true });
+    this.db = new DatabaseSync(dbFilePath);
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.initializeSchema();
+    this.ensureSeedStructure();
+    this.syncEnvOwnerIfConfigured();
+  }
+
+  private initializeSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS classes (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        description TEXT,
+        invite_code TEXT NOT NULL,
+        academic_year TEXT NOT NULL DEFAULT '2026-27',
+        timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS students (
+        id TEXT PRIMARY KEY,
+        firebase_uid TEXT UNIQUE,
+        class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        display_name TEXT NOT NULL,
+        roll_number TEXT NOT NULL,
+        email TEXT UNIQUE,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'student' CHECK (role IN ('owner', 'student')),
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'suspended')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (class_id, roll_number)
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_students_single_owner
+        ON students (role) WHERE role = 'owner';
+
+      CREATE TABLE IF NOT EXISTS subjects (
+        id TEXT PRIMARY KEY,
+        class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        short_name TEXT NOT NULL,
+        code TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        UNIQUE (class_id, code)
+      );
+
+      CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY,
+        class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE RESTRICT,
+        academic_date TEXT NOT NULL,
+        title TEXT NOT NULL,
+        chapter TEXT,
+        exercise TEXT,
+        page_numbers TEXT,
+        question_numbers TEXT,
+        instructions TEXT,
+        status TEXT NOT NULL DEFAULT 'awaiting_review'
+          CHECK (status IN ('awaiting_review', 'in_progress', 'needs_attention', 'finalised')),
+        expected_page_count INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
+        finalised_by TEXT REFERENCES students(id) ON DELETE SET NULL,
+        finalised_at TEXT,
+        merged_into_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_tasks_date ON tasks (academic_date DESC);
+      CREATE INDEX IF NOT EXISTS idx_tasks_subject ON tasks (subject_id, academic_date DESC);
+
+      CREATE TABLE IF NOT EXISTS submissions (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        contributor_id TEXT NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
+        academic_date TEXT NOT NULL,
+        notes TEXT,
+        confirmation_checked INTEGER NOT NULL DEFAULT 1 CHECK (confirmation_checked = 1),
+        is_hidden INTEGER NOT NULL DEFAULT 0,
+        hidden_reason TEXT,
+        submitted_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_submissions_task ON submissions (task_id, submitted_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_submissions_contributor ON submissions (contributor_id, submitted_at DESC);
+
+      CREATE TABLE IF NOT EXISTS submission_pages (
+        id TEXT PRIMARY KEY,
+        submission_id TEXT NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+        page_number INTEGER NOT NULL,
+        storage_bucket TEXT NOT NULL DEFAULT 'notebook-pages',
+        storage_path TEXT NOT NULL UNIQUE,
+        original_filename TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        file_size_bytes INTEGER NOT NULL,
+        width INTEGER NOT NULL DEFAULT 0,
+        height INTEGER NOT NULL DEFAULT 0,
+        rotation INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        UNIQUE (submission_id, page_number)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_submission_pages_sub ON submission_pages (submission_id, page_number);
+
+      CREATE TABLE IF NOT EXISTS notebook_page_selections (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        slot_number INTEGER NOT NULL,
+        selected_submission_page_id TEXT REFERENCES submission_pages(id) ON DELETE SET NULL,
+        rotation_override INTEGER NOT NULL DEFAULT 0,
+        slot_status TEXT NOT NULL DEFAULT 'awaiting_review'
+          CHECK (slot_status IN ('awaiting_review', 'available_alternatives', 'selected', 'needs_replacement', 'missing', 'finalised')),
+        include_in_compilation INTEGER NOT NULL DEFAULT 1,
+        selected_by TEXT REFERENCES students(id) ON DELETE SET NULL,
+        note TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE (task_id, slot_number)
+      );
+
+      CREATE TABLE IF NOT EXISTS page_version_history (
+        id TEXT PRIMARY KEY,
+        selection_id TEXT NOT NULL REFERENCES notebook_page_selections(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        slot_number INTEGER NOT NULL,
+        previous_submission_page_id TEXT REFERENCES submission_pages(id) ON DELETE SET NULL,
+        new_submission_page_id TEXT REFERENCES submission_pages(id) ON DELETE SET NULL,
+        previous_rotation INTEGER NOT NULL DEFAULT 0,
+        new_rotation INTEGER NOT NULL DEFAULT 0,
+        action_type TEXT NOT NULL,
+        changed_by TEXT NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
+        reason TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS reports (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        submission_id TEXT NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+        submission_page_id TEXT REFERENCES submission_pages(id) ON DELETE SET NULL,
+        reported_by TEXT NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
+        reason_category TEXT NOT NULL,
+        details TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open'
+          CHECK (status IN ('open', 'reviewed', 'resolved', 'dismissed')),
+        owner_note TEXT,
+        reviewed_by TEXT REFERENCES students(id) ON DELETE SET NULL,
+        reviewed_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS daily_pdf_archives (
+        id TEXT PRIMARY KEY,
+        class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        pdf_type TEXT NOT NULL CHECK (pdf_type IN ('daily_combined', 'subject_notebook', 'complete_class_notebook')),
+        subject_id TEXT REFERENCES subjects(id) ON DELETE SET NULL,
+        academic_date TEXT,
+        title TEXT NOT NULL,
+        version_number INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('draft', 'published', 'archived')),
+        storage_bucket TEXT NOT NULL DEFAULT 'pdf-archives',
+        storage_path TEXT NOT NULL UNIQUE,
+        file_size_bytes INTEGER NOT NULL DEFAULT 0,
+        page_count INTEGER NOT NULL DEFAULT 0,
+        task_count INTEGER NOT NULL DEFAULT 0,
+        missing_pages_count INTEGER NOT NULL DEFAULT 0,
+        generation_warnings TEXT NOT NULL DEFAULT '[]',
+        generated_by TEXT NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
+        published_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id TEXT PRIMARY KEY,
+        actor_id TEXT NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
+        action TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT,
+        previous_value TEXT,
+        new_value TEXT,
+        note TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS app_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+
+    // Safe migration for existing local DB files created before firebase_uid existed
+    const cols = this.db.prepare('PRAGMA table_info(students)').all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'firebase_uid')) {
+      this.db.exec('ALTER TABLE students ADD COLUMN firebase_uid TEXT;');
+      this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_students_firebase_uid ON students (firebase_uid);');
+    }
+  }
+
+  private ensureSeedStructure(): void {
+    const now = new Date().toISOString();
+    let cls = this.db.prepare('SELECT id FROM classes LIMIT 1').get() as
+      | { id: string }
+      | undefined;
+
+    if (!cls) {
+      const classId = crypto.randomUUID();
+      const inviteCode = process.env.CLASS_INVITE_CODE?.trim() || 'KVS5E-NX26';
+      this.db
+        .prepare(
+          `INSERT INTO classes (id, name, description, invite_code, academic_year, timezone, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          classId,
+          'Class 5E',
+          'KV New Cantt, Prayagraj (1st Shift) — Student-Made Class 5E Digital Notebook Archive (Not an official KVS portal)',
+          inviteCode,
+          '2026-27',
+          'Asia/Kolkata',
+          now,
+          now
+        );
+      cls = { id: classId };
+    }
+
+    const insertSubject = this.db.prepare(
+      `INSERT OR IGNORE INTO subjects (id, class_id, name, short_name, code, sort_order, is_active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
+    );
+    for (const s of DEFAULT_SUBJECTS) {
+      insertSubject.run(crypto.randomUUID(), cls.id, s.name, s.short_name, s.code, s.sort_order, now);
+    }
+  }
+
+  private getMeta(key: string): string | null {
+    const row = this.db.prepare('SELECT value FROM app_meta WHERE key = ?').get(key) as
+      | { value: string }
+      | undefined;
+    return row ? String(row.value) : null;
+  }
+
+  private setMeta(key: string, value: string): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO app_meta (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+      )
+      .run(key, value, now);
+  }
+
+  private syncEnvOwnerIfConfigured(): void {
+    const now = new Date().toISOString();
+    const cls = this.db.prepare('SELECT id, name, invite_code FROM classes LIMIT 1').get() as
+      | { id: string; name: string; invite_code: string }
+      | undefined;
+    if (!cls) return;
+
+    const configuredInvite = process.env.CLASS_INVITE_CODE?.trim() || 'KVS5E-NX26';
+    if (cls.name !== 'Class 5E' || (process.env.CLASS_INVITE_CODE?.trim() && cls.invite_code !== configuredInvite)) {
+      this.db
+        .prepare('UPDATE classes SET name = ?, invite_code = ?, updated_at = ? WHERE id = ?')
+        .run('Class 5E', configuredInvite, now, cls.id);
+    }
+
+    const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim();
+    if (!ownerPassword) return;
+
+    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || 'classwork.admin@gmail.com').toLowerCase();
+    const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || 'Nishant singh';
+    const envDigest = crypto
+      .createHash('sha256')
+      .update(`${ownerEmail}:${ownerPassword}`)
+      .digest('hex');
+    const savedDigest = this.getMeta('owner_env_secret_digest');
+
+    const existingOwner = this.db
+      .prepare("SELECT id, email, display_name FROM students WHERE role = 'owner' LIMIT 1")
+      .get() as { id: string; email: string | null; display_name: string } | undefined;
+
+    if (!existingOwner) {
+      // If a stale non-owner row holds the owner email, promote it cleanly instead of throwing UNIQUE errors
+      const existingByEmail = this.db
+        .prepare("SELECT id FROM students WHERE LOWER(COALESCE(email, '')) = ? LIMIT 1")
+        .get(ownerEmail) as { id: string } | undefined;
+
+      if (existingByEmail) {
+        this.db
+          .prepare(
+            `UPDATE students
+             SET display_name = ?, roll_number = 'OWNER', email = ?, password_hash = ?, role = 'owner', status = 'approved', updated_at = ?
+             WHERE id = ?`
+          )
+          .run(displayName, ownerEmail, hashPassword(ownerPassword), now, existingByEmail.id);
+      } else {
+        const ownerId = crypto.randomUUID();
+        this.db
+          .prepare(
+            `INSERT INTO students (id, class_id, display_name, roll_number, email, password_hash, role, status, created_at, updated_at)
+             VALUES (?, ?, ?, 'OWNER', ?, ?, 'owner', 'approved', ?, ?)`
+          )
+          .run(ownerId, cls.id, displayName, ownerEmail, hashPassword(ownerPassword), now, now);
+      }
+      this.setMeta('owner_env_secret_digest', envDigest);
+      return;
+    }
+
+    // Owner already exists: keep email/display_name synced, and reset password if env secret rotated or email changed
+    const emailChanged = (existingOwner.email || '').toLowerCase() !== ownerEmail;
+    if (emailChanged) {
+      // Clear conflicting email on any non-owner account first
+      this.db
+        .prepare("UPDATE students SET email = NULL, updated_at = ? WHERE LOWER(COALESCE(email, '')) = ? AND id <> ?")
+        .run(now, ownerEmail, existingOwner.id);
+    }
+
+    if (savedDigest !== envDigest || emailChanged) {
+      this.db
+        .prepare(
+          `UPDATE students
+           SET display_name = ?, email = ?, roll_number = 'OWNER', status = 'approved', password_hash = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(displayName, ownerEmail, hashPassword(ownerPassword), now, existingOwner.id);
+      this.setMeta('owner_env_secret_digest', envDigest);
+    } else if (existingOwner.display_name !== displayName) {
+      this.db
+        .prepare('UPDATE students SET display_name = ?, updated_at = ? WHERE id = ?')
+        .run(displayName, now, existingOwner.id);
+    }
+  }
+
+  private logAudit(
+    actorId: string,
+    action: string,
+    entityType: string,
+    entityId: string | null,
+    previousValue: Record<string, unknown> | null,
+    newValue: Record<string, unknown> | null,
+    note?: string | null
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO audit_logs (id, actor_id, action, entity_type, entity_id, previous_value, new_value, note, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        crypto.randomUUID(),
+        actorId,
+        action,
+        entityType,
+        entityId,
+        previousValue ? JSON.stringify(previousValue) : null,
+        newValue ? JSON.stringify(newValue) : null,
+        note ?? null,
+        new Date().toISOString()
+      );
+  }
+
+  private mapStudent(row: Record<string, unknown>): StudentProfile {
+    return {
+      id: String(row.id),
+      class_id: String(row.class_id),
+      display_name: String(row.display_name),
+      roll_number: String(row.roll_number),
+      email: row.email ? String(row.email) : null,
+      role: row.role as 'owner' | 'student',
+      status: row.status as AccountStatus,
+      created_at: String(row.created_at),
+      updated_at: String(row.updated_at),
+    };
+  }
+
+  async getInfrastructureStatus(): Promise<InfrastructureStatus> {
+    const firebaseProjectId = getConfiguredFirebaseProjectId();
+    return {
+      mode: 'local_sqlite',
+      supabaseConfigured: false,
+      supabaseSchemaPending: this.supabaseSchemaPending,
+      supabaseSchemaMessage: this.supabaseSchemaMessage,
+      firebaseConfigured: Boolean(firebaseProjectId),
+      firebaseProjectId,
+      missingEnvVars: this.missingEnvVars,
+      ownerBootstrapped: await this.hasOwnerAccount(),
+      timezone: 'Asia/Kolkata',
+    };
+  }
+
+  async getClassRecord(): Promise<ClassRecord> {
+    const row = this.db.prepare('SELECT * FROM classes LIMIT 1').get() as Record<
+      string,
+      unknown
+    >;
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      description: row.description ? String(row.description) : null,
+      invite_code: String(row.invite_code),
+      academic_year: String(row.academic_year),
+      timezone: String(row.timezone),
+      created_at: String(row.created_at),
+      updated_at: String(row.updated_at),
+    };
+  }
+
+  async updateClassSettings(
+    actorId: string,
+    updates: { name?: string; description?: string | null; academic_year?: string; invite_code?: string }
+  ): Promise<ClassRecord> {
+    const prev = await this.getClassRecord();
+    const now = new Date().toISOString();
+    const nextDescription =
+      updates.description !== undefined ? updates.description : prev.description;
+    const nextYear = updates.academic_year?.trim() || prev.academic_year;
+    const nextInvite = updates.invite_code?.trim() || prev.invite_code;
+
+    this.db
+      .prepare(
+        `UPDATE classes SET description = ?, academic_year = ?, invite_code = ?, updated_at = ? WHERE id = ?`
+      )
+      .run(nextDescription, nextYear, nextInvite, now, prev.id);
+
+    const updated = await this.getClassRecord();
+    this.logAudit(
+      actorId,
+      'class_settings_updated',
+      'classes',
+      prev.id,
+      {
+        description: prev.description,
+        academic_year: prev.academic_year,
+        invite_code_changed: prev.invite_code !== updated.invite_code,
+      },
+      {
+        description: updated.description,
+        academic_year: updated.academic_year,
+        invite_code_changed: prev.invite_code !== updated.invite_code,
+      }
+    );
+    return updated;
+  }
+
+  async hasOwnerAccount(): Promise<boolean> {
+    const row = this.db.prepare("SELECT id FROM students WHERE role = 'owner' LIMIT 1").get();
+    return Boolean(row);
+  }
+
+  async bootstrapOwner(input: {
+    displayName: string;
+    email: string;
+    password: string;
+    inviteCode: string;
+  }): Promise<StudentProfile> {
+    if (await this.hasOwnerAccount()) {
+      throw new Error('Platform owner account is already configured. Please sign in with your owner email and password.');
+    }
+    const cls = await this.getClassRecord();
+    const now = new Date().toISOString();
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const normalizedInvite = input.inviteCode.trim() || 'KVS5E-NX26';
+    const displayName = input.displayName.trim() || 'Nishant singh';
+
+    this.db.prepare('UPDATE classes SET name = ?, invite_code = ?, updated_at = ? WHERE id = ?').run(
+      'Class 5E',
+      normalizedInvite,
+      now,
+      cls.id
+    );
+
+    const existingByEmail = this.db
+      .prepare("SELECT id FROM students WHERE LOWER(COALESCE(email, '')) = ? LIMIT 1")
+      .get(normalizedEmail) as { id: string } | undefined;
+
+    let ownerId: string;
+    if (existingByEmail) {
+      ownerId = existingByEmail.id;
+      this.db
+        .prepare(
+          `UPDATE students
+           SET display_name = ?, roll_number = 'OWNER', email = ?, password_hash = ?, role = 'owner', status = 'approved', updated_at = ?
+           WHERE id = ?`
+        )
+        .run(displayName, normalizedEmail, hashPassword(input.password), now, ownerId);
+    } else {
+      ownerId = crypto.randomUUID();
+      this.db
+        .prepare(
+          `INSERT INTO students (id, class_id, display_name, roll_number, email, password_hash, role, status, created_at, updated_at)
+           VALUES (?, ?, ?, 'OWNER', ?, ?, 'owner', 'approved', ?, ?)`
+        )
+        .run(ownerId, cls.id, displayName, normalizedEmail, hashPassword(input.password), now, now);
+    }
+
+    this.logAudit(ownerId, 'owner_bootstrapped', 'students', ownerId, null, {
+      display_name: displayName,
+      email: normalizedEmail,
+    });
+
+    const created = await this.getStudentById(ownerId);
+    if (!created) throw new Error('Failed to retrieve bootstrapped owner');
+    return created;
+  }
+
+  async registerStudent(input: {
+    inviteCode: string;
+    displayName: string;
+    rollNumber: string;
+    password: string;
+  }): Promise<StudentProfile> {
+    const cls = await this.getClassRecord();
+    if (cls.invite_code.trim().toUpperCase() !== input.inviteCode.trim().toUpperCase()) {
+      throw new Error('Invalid class invite code. Ask the Class 5 archive owner for the current code.');
+    }
+
+    const normalizedRoll = input.rollNumber.trim().toUpperCase();
+    if (normalizedRoll === 'OWNER') {
+      throw new Error('Roll number "OWNER" is reserved.');
+    }
+
+    const existingRoll = this.db
+      .prepare('SELECT id FROM students WHERE class_id = ? AND UPPER(roll_number) = ?')
+      .get(cls.id, normalizedRoll);
+    if (existingRoll) {
+      throw new Error(`Roll number "${normalizedRoll}" is already registered in Class 5.`);
+    }
+
+    const now = new Date().toISOString();
+    const studentId = crypto.randomUUID();
+    this.db
+      .prepare(
+        `INSERT INTO students (id, class_id, display_name, roll_number, email, password_hash, role, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, NULL, ?, 'student', 'pending', ?, ?)`
+      )
+      .run(
+        studentId,
+        cls.id,
+        input.displayName.trim(),
+        normalizedRoll,
+        hashPassword(input.password),
+        now,
+        now
+      );
+
+    const created = await this.getStudentById(studentId);
+    if (!created) throw new Error('Failed to create student account');
+    return created;
+  }
+
+  async authenticateUser(identifier: string, password: string): Promise<StudentProfile | null> {
+    const trimmed = identifier.trim();
+    const lower = trimmed.toLowerCase();
+    const upper = trimmed.toUpperCase();
+
+    const row = this.db
+      .prepare(
+        `SELECT * FROM students
+         WHERE LOWER(COALESCE(email, '')) = ? OR UPPER(roll_number) = ?
+         LIMIT 1`
+      )
+      .get(lower, upper) as (Record<string, unknown> & { password_hash: string }) | undefined;
+
+    if (!row) return null;
+
+    if (!verifyPassword(password, row.password_hash)) {
+      return null;
+    }
+
+    return this.mapStudent(row);
+  }
+
+  async changePassword(userId: string, currentPassword: string, newPassword: string): Promise<void> {
+    const row = this.db
+      .prepare('SELECT id, role, password_hash FROM students WHERE id = ? LIMIT 1')
+      .get(userId) as { id: string; role: 'owner' | 'student'; password_hash: string } | undefined;
+    if (!row) throw new Error('Account not found.');
+
+    if (!verifyPassword(currentPassword, row.password_hash)) {
+      throw new Error('Current password is incorrect.');
+    }
+
+    const minLength = row.role === 'owner' ? 8 : 6;
+    if (newPassword.length < minLength) {
+      throw new Error(`New password must be at least ${minLength} characters long.`);
+    }
+
+    this.db
+      .prepare('UPDATE students SET password_hash = ?, updated_at = ? WHERE id = ?')
+      .run(hashPassword(newPassword), new Date().toISOString(), userId);
+
+    this.logAudit(userId, 'password_changed', 'students', userId, null, { role: row.role });
+  }
+
+  async findOrLinkFirebaseUser(input: {
+    firebaseUid: string;
+    email: string | null;
+    name: string | null;
+  }): Promise<StudentProfile | null> {
+    const byUid = this.db
+      .prepare('SELECT * FROM students WHERE firebase_uid = ? LIMIT 1')
+      .get(input.firebaseUid) as Record<string, unknown> | undefined;
+    if (byUid) return this.mapStudent(byUid);
+
+    const normalizedEmail = input.email?.trim().toLowerCase() || null;
+    if (normalizedEmail) {
+      const byEmail = this.db
+        .prepare("SELECT * FROM students WHERE LOWER(COALESCE(email, '')) = ? LIMIT 1")
+        .get(normalizedEmail) as Record<string, unknown> | undefined;
+      if (byEmail) {
+        this.db
+          .prepare('UPDATE students SET firebase_uid = ?, updated_at = ? WHERE id = ?')
+          .run(input.firebaseUid, new Date().toISOString(), String(byEmail.id));
+        return this.mapStudent(byEmail);
+      }
+
+      // If this Firebase email matches configured OWNER_EMAIL and no owner exists yet, auto-bootstrap owner!
+      const envOwnerEmail = process.env.OWNER_EMAIL?.trim().toLowerCase();
+      if (envOwnerEmail && normalizedEmail === envOwnerEmail && !(await this.hasOwnerAccount())) {
+        const cls = await this.getClassRecord();
+        const now = new Date().toISOString();
+        const ownerId = crypto.randomUUID();
+        const ownerName =
+          process.env.OWNER_DISPLAY_NAME?.trim() || input.name?.trim() || 'Sangrah Owner';
+        this.db
+          .prepare(
+            `INSERT INTO students (id, firebase_uid, class_id, display_name, roll_number, email, password_hash, role, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'OWNER', ?, ?, 'owner', 'approved', ?, ?)`
+          )
+          .run(
+            ownerId,
+            input.firebaseUid,
+            cls.id,
+            ownerName,
+            normalizedEmail,
+            hashPassword(crypto.randomBytes(24).toString('hex')),
+            now,
+            now
+          );
+        this.logAudit(ownerId, 'owner_bootstrapped_firebase', 'students', ownerId, null, {
+          email: normalizedEmail,
+          display_name: ownerName,
+        });
+        return this.getStudentById(ownerId);
+      }
+    }
+
+    return null;
+  }
+
+  async registerFirebaseStudent(input: {
+    firebaseUid: string;
+    email: string | null;
+    inviteCode: string;
+    displayName: string;
+    rollNumber: string;
+  }): Promise<StudentProfile> {
+    const cls = await this.getClassRecord();
+    if (cls.invite_code.trim().toUpperCase() !== input.inviteCode.trim().toUpperCase()) {
+      throw new Error('Invalid Class 5E invite code. Ask the Sangrah owner for the current code.');
+    }
+
+    const normalizedRoll = input.rollNumber.trim().toUpperCase();
+    if (normalizedRoll === 'OWNER') throw new Error('Roll number "OWNER" is reserved.');
+
+    const existingRoll = this.db
+      .prepare('SELECT id FROM students WHERE class_id = ? AND UPPER(roll_number) = ?')
+      .get(cls.id, normalizedRoll);
+    if (existingRoll) {
+      throw new Error(`Roll number "${normalizedRoll}" is already registered in Class 5E.`);
+    }
+
+    const now = new Date().toISOString();
+    const studentId = crypto.randomUUID();
+    this.db
+      .prepare(
+        `INSERT INTO students (id, firebase_uid, class_id, display_name, roll_number, email, password_hash, role, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'student', 'pending', ?, ?)`
+      )
+      .run(
+        studentId,
+        input.firebaseUid,
+        cls.id,
+        input.displayName.trim(),
+        normalizedRoll,
+        input.email?.trim().toLowerCase() || null,
+        hashPassword(crypto.randomBytes(24).toString('hex')),
+        now,
+        now
+      );
+
+    const created = await this.getStudentById(studentId);
+    if (!created) throw new Error('Failed to create Firebase student record');
+    return created;
+  }
+
+  async getStudentById(id: string): Promise<StudentProfile | null> {
+    const row = this.db.prepare('SELECT * FROM students WHERE id = ? LIMIT 1').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapStudent(row) : null;
+  }
+
+  async listStudents(): Promise<StudentProfile[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM students
+         ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END,
+                  CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+                  roll_number ASC`
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapStudent(r));
+  }
+
+  async updateStudentByOwner(
+    actorId: string,
+    studentId: string,
+    updates: { display_name?: string; roll_number?: string; status?: AccountStatus }
+  ): Promise<StudentProfile> {
+    const prev = await this.getStudentById(studentId);
+    if (!prev) throw new Error('Student not found');
+    if (prev.role === 'owner' && updates.status && updates.status !== 'approved') {
+      throw new Error('The sole owner account cannot be suspended.');
+    }
+
+    const nextName = updates.display_name?.trim() || prev.display_name;
+    const nextRoll = updates.roll_number?.trim().toUpperCase() || prev.roll_number;
+    const nextStatus = prev.role === 'owner' ? 'approved' : updates.status || prev.status;
+
+    if (nextRoll !== prev.roll_number) {
+      const dup = this.db
+        .prepare('SELECT id FROM students WHERE class_id = ? AND UPPER(roll_number) = ? AND id <> ?')
+        .get(prev.class_id, nextRoll, studentId);
+      if (dup) {
+        throw new Error(`Roll number "${nextRoll}" is already assigned to another student.`);
+      }
+    }
+
+    this.db
+      .prepare('UPDATE students SET display_name = ?, roll_number = ?, status = ?, updated_at = ? WHERE id = ?')
+      .run(nextName, nextRoll, nextStatus, new Date().toISOString(), studentId);
+
+    const updated = (await this.getStudentById(studentId))!;
+    this.logAudit(
+      actorId,
+      prev.status !== updated.status ? `student_${updated.status}` : 'student_updated',
+      'students',
+      studentId,
+      { display_name: prev.display_name, roll_number: prev.roll_number, status: prev.status },
+      { display_name: updated.display_name, roll_number: updated.roll_number, status: updated.status }
+    );
+    return updated;
+  }
+
+  async listSubjects(): Promise<SubjectRecord[]> {
+    const rows = this.db
+      .prepare('SELECT * FROM subjects ORDER BY sort_order ASC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      class_id: String(r.class_id),
+      name: String(r.name),
+      short_name: String(r.short_name),
+      code: String(r.code),
+      sort_order: Number(r.sort_order),
+      is_active: Boolean(r.is_active),
+    }));
+  }
+
+  async updateSubjectByOwner(
+    actorId: string,
+    subjectId: string,
+    updates: { name?: string; short_name?: string; is_active?: boolean }
+  ): Promise<SubjectRecord> {
+    const row = this.db.prepare('SELECT * FROM subjects WHERE id = ?').get(subjectId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) throw new Error('Subject not found');
+
+    const nextName = updates.name?.trim() || String(row.name);
+    const nextShort = updates.short_name?.trim() || String(row.short_name);
+    const nextActive = updates.is_active !== undefined ? (updates.is_active ? 1 : 0) : Number(row.is_active);
+
+    this.db
+      .prepare('UPDATE subjects SET name = ?, short_name = ?, is_active = ? WHERE id = ?')
+      .run(nextName, nextShort, nextActive, subjectId);
+
+    this.logAudit(
+      actorId,
+      'subject_updated',
+      'subjects',
+      subjectId,
+      { name: row.name, short_name: row.short_name, is_active: Boolean(row.is_active) },
+      { name: nextName, short_name: nextShort, is_active: Boolean(nextActive) }
+    );
+
+    return {
+      id: String(row.id),
+      class_id: String(row.class_id),
+      name: nextName,
+      short_name: nextShort,
+      code: String(row.code),
+      sort_order: Number(row.sort_order),
+      is_active: Boolean(nextActive),
+    };
+  }
+
+  async getDashboardSummary(selectedDate: string, isOwner: boolean): Promise<DashboardSummary> {
+    const todayIst = getTodayIstDate();
+    const subjects = await this.listSubjects();
+
+    const subjectStats = subjects.map((subj) => {
+      const dateCount = this.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM tasks
+           WHERE subject_id = ? AND academic_date = ? AND merged_into_task_id IS NULL`
+        )
+        .get(subj.id, selectedDate) as { cnt: number };
+
+      const totalCount = this.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM tasks
+           WHERE subject_id = ? AND merged_into_task_id IS NULL`
+        )
+        .get(subj.id) as { cnt: number };
+
+      const finalisedCount = this.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM tasks
+           WHERE subject_id = ? AND status = 'finalised' AND merged_into_task_id IS NULL`
+        )
+        .get(subj.id) as { cnt: number };
+
+      const missingCount = this.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM notebook_page_selections nps
+           JOIN tasks t ON t.id = nps.task_id
+           WHERE t.subject_id = ? AND t.merged_into_task_id IS NULL
+             AND nps.include_in_compilation = 1
+             AND (nps.slot_status = 'missing' OR nps.slot_status = 'needs_replacement' OR nps.selected_submission_page_id IS NULL)`
+        )
+        .get(subj.id) as { cnt: number };
+
+      return {
+        ...subj,
+        dateTaskCount: Number(dateCount.cnt),
+        totalTaskCount: Number(totalCount.cnt),
+        finalisedTaskCount: Number(finalisedCount.cnt),
+        missingPagesCount: Number(missingCount.cnt),
+      };
+    });
+
+    const todayTasks = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM tasks WHERE academic_date = ? AND merged_into_task_id IS NULL`
+      )
+      .get(selectedDate) as { cnt: number };
+
+    const pendingReview = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM tasks WHERE status <> 'finalised' AND merged_into_task_id IS NULL`
+      )
+      .get() as { cnt: number };
+
+    const missingPages = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM notebook_page_selections nps
+         JOIN tasks t ON t.id = nps.task_id
+         WHERE t.merged_into_task_id IS NULL
+           AND nps.include_in_compilation = 1
+           AND (nps.slot_status = 'missing' OR nps.slot_status = 'needs_replacement' OR nps.selected_submission_page_id IS NULL)`
+      )
+      .get() as { cnt: number };
+
+    const openReports = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM reports WHERE status = 'open'`)
+      .get() as { cnt: number };
+
+    const pendingStudents = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM students WHERE status = 'pending'`)
+      .get() as { cnt: number };
+
+    const latestSubmissions = (await this.listSubmissions({ includeHidden: isOwner }, isOwner)).slice(0, 6);
+    const recentPdfs = (await this.listPdfArchives(isOwner)).slice(0, 5);
+
+    const recentDateRows = this.db
+      .prepare(
+        `SELECT t.academic_date,
+                COUNT(DISTINCT t.id) AS task_count,
+                COUNT(DISTINCT CASE WHEN s.is_hidden = 0 THEN s.id END) AS submission_count
+         FROM tasks t
+         LEFT JOIN submissions s ON s.task_id = t.id
+         WHERE t.merged_into_task_id IS NULL
+         GROUP BY t.academic_date
+         ORDER BY t.academic_date DESC
+         LIMIT 10`
+      )
+      .all() as Array<{ academic_date: string; task_count: number; submission_count: number }>;
+
+    return {
+      selectedDate,
+      todayIst,
+      subjects: subjectStats,
+      todayTaskCount: Number(todayTasks.cnt),
+      pendingReviewCount: Number(pendingReview.cnt),
+      missingNotebookPagesCount: Number(missingPages.cnt),
+      openReportsCount: Number(openReports.cnt),
+      pendingStudentsCount: Number(pendingStudents.cnt),
+      latestSubmissions,
+      recentPdfs,
+      recentDates: recentDateRows.map((r) => ({
+        academic_date: String(r.academic_date),
+        task_count: Number(r.task_count),
+        submission_count: Number(r.submission_count),
+      })),
+    };
+  }
+
+  private async attachSignedUrlsToPages(pages: SubmissionPageRecord[]): Promise<SubmissionPageRecord[]> {
+    return Promise.all(
+      pages.map(async (p) => ({
+        ...p,
+        signed_url: await this.storage.getSignedUrl('notebook-pages', p.storage_path, 3600),
+      }))
+    );
+  }
+
+  private mapTaskSummaryRow(row: Record<string, unknown>): TaskRecord {
+    return {
+      id: String(row.id),
+      class_id: String(row.class_id),
+      subject_id: String(row.subject_id),
+      subject_name: String(row.subject_name),
+      subject_short_name: String(row.subject_short_name),
+      subject_code: String(row.subject_code),
+      academic_date: String(row.academic_date),
+      title: String(row.title),
+      chapter: row.chapter ? String(row.chapter) : null,
+      exercise: row.exercise ? String(row.exercise) : null,
+      page_numbers: row.page_numbers ? String(row.page_numbers) : null,
+      question_numbers: row.question_numbers ? String(row.question_numbers) : null,
+      instructions: row.instructions ? String(row.instructions) : null,
+      status: row.status as TaskStatus,
+      expected_page_count: Number(row.expected_page_count),
+      created_by: String(row.created_by),
+      created_by_name: String(row.created_by_name),
+      finalised_by: row.finalised_by ? String(row.finalised_by) : null,
+      finalised_at: row.finalised_at ? String(row.finalised_at) : null,
+      merged_into_task_id: row.merged_into_task_id ? String(row.merged_into_task_id) : null,
+      created_at: String(row.created_at),
+      updated_at: String(row.updated_at),
+      submission_count: Number(row.submission_count ?? 0),
+      total_pages_uploaded: Number(row.total_pages_uploaded ?? 0),
+      selected_pages_count: Number(row.selected_pages_count ?? 0),
+      missing_pages_count: Number(row.missing_pages_count ?? 0),
+    };
+  }
+
+  async listTasks(filters: TaskFilterOptions, isOwner: boolean): Promise<TaskRecord[]> {
+    const where: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (!filters.includeMerged) {
+      where.push('t.merged_into_task_id IS NULL');
+    }
+    if (filters.subjectId) {
+      where.push('t.subject_id = ?');
+      params.push(filters.subjectId);
+    }
+    if (filters.academicDate) {
+      where.push('t.academic_date = ?');
+      params.push(filters.academicDate);
+    }
+    if (filters.dateFrom) {
+      where.push('t.academic_date >= ?');
+      params.push(filters.dateFrom);
+    }
+    if (filters.dateTo) {
+      where.push('t.academic_date <= ?');
+      params.push(filters.dateTo);
+    }
+    if (filters.status) {
+      where.push('t.status = ?');
+      params.push(filters.status);
+    }
+    if (filters.contributorId) {
+      where.push(
+        `EXISTS (SELECT 1 FROM submissions subf WHERE subf.task_id = t.id AND subf.contributor_id = ? ${
+          isOwner ? '' : 'AND subf.is_hidden = 0'
+        })`
+      );
+      params.push(filters.contributorId);
+    }
+    if (filters.search && filters.search.trim()) {
+      const q = `%${filters.search.trim().toLowerCase()}%`;
+      where.push(
+        `(LOWER(t.title) LIKE ? OR LOWER(COALESCE(t.chapter, '')) LIKE ? OR LOWER(COALESCE(t.exercise, '')) LIKE ? OR LOWER(COALESCE(t.question_numbers, '')) LIKE ? OR LOWER(subj.name) LIKE ? OR t.academic_date LIKE ? OR EXISTS (
+          SELECT 1 FROM submissions sq JOIN students stq ON stq.id = sq.contributor_id
+          WHERE sq.task_id = t.id AND LOWER(stq.display_name) LIKE ?
+        ))`
+      );
+      params.push(q, q, q, q, q, q, q);
+    }
+
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const hiddenFilter = isOwner ? '' : 'AND sub.is_hidden = 0';
+
+    const rows = this.db
+      .prepare(
+        `SELECT t.*,
+                subj.name AS subject_name,
+                subj.short_name AS subject_short_name,
+                subj.code AS subject_code,
+                creator.display_name AS created_by_name,
+                (SELECT COUNT(*) FROM submissions sub WHERE sub.task_id = t.id ${hiddenFilter}) AS submission_count,
+                (SELECT COUNT(*) FROM submission_pages sp JOIN submissions sub ON sub.id = sp.submission_id WHERE sub.task_id = t.id ${hiddenFilter}) AS total_pages_uploaded,
+                (SELECT COUNT(*) FROM notebook_page_selections nps WHERE nps.task_id = t.id AND nps.include_in_compilation = 1 AND nps.selected_submission_page_id IS NOT NULL) AS selected_pages_count,
+                (SELECT COUNT(*) FROM notebook_page_selections nps WHERE nps.task_id = t.id AND nps.include_in_compilation = 1 AND (nps.slot_status = 'missing' OR nps.slot_status = 'needs_replacement' OR nps.selected_submission_page_id IS NULL)) AS missing_pages_count
+         FROM tasks t
+         JOIN subjects subj ON subj.id = t.subject_id
+         JOIN students creator ON creator.id = t.created_by
+         ${whereSql}
+         ORDER BY t.academic_date DESC, subj.sort_order ASC, t.created_at DESC`
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => this.mapTaskSummaryRow(r));
+  }
+
+  private ensureTaskSlots(taskId: string, minSlots: number): void {
+    const now = new Date().toISOString();
+    const existing = this.db
+      .prepare('SELECT MAX(slot_number) AS max_slot FROM notebook_page_selections WHERE task_id = ?')
+      .get(taskId) as { max_slot: number | null };
+    const currentMax = Number(existing.max_slot ?? 0);
+    if (minSlots <= currentMax) return;
+
+    const insertSlot = this.db.prepare(
+      `INSERT OR IGNORE INTO notebook_page_selections
+       (id, task_id, slot_number, selected_submission_page_id, rotation_override, slot_status, include_in_compilation, selected_by, note, updated_at)
+       VALUES (?, ?, ?, NULL, 0, 'awaiting_review', 1, NULL, NULL, ?)`
+    );
+    for (let slot = currentMax + 1; slot <= minSlots; slot++) {
+      insertSlot.run(crypto.randomUUID(), taskId, slot, now);
+    }
+  }
+
+  private recomputeTaskStatus(taskId: string): void {
+    const task = this.db.prepare('SELECT status FROM tasks WHERE id = ?').get(taskId) as
+      | { status: TaskStatus }
+      | undefined;
+    if (!task || task.status === 'finalised') return;
+
+    const slots = this.db
+      .prepare(
+        'SELECT slot_status, selected_submission_page_id, include_in_compilation FROM notebook_page_selections WHERE task_id = ?'
+      )
+      .all(taskId) as Array<{
+      slot_status: PageSlotStatus;
+      selected_submission_page_id: string | null;
+      include_in_compilation: number;
+    }>;
+
+    const included = slots.filter((s) => Boolean(s.include_in_compilation));
+    const hasNeedsAttention = included.some(
+      (s) => s.slot_status === 'missing' || s.slot_status === 'needs_replacement'
+    );
+    const hasSelected = included.some((s) => Boolean(s.selected_submission_page_id));
+
+    let nextStatus: TaskStatus = 'awaiting_review';
+    if (hasNeedsAttention) {
+      nextStatus = 'needs_attention';
+    } else if (hasSelected) {
+      nextStatus = 'in_progress';
+    }
+
+    this.db
+      .prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?')
+      .run(nextStatus, new Date().toISOString(), taskId);
+  }
+
+  async getTaskDetail(taskId: string, isOwner: boolean): Promise<TaskRecord | null> {
+    const hiddenFilter = isOwner ? '' : 'AND sub.is_hidden = 0';
+    const row = this.db
+      .prepare(
+        `SELECT t.*,
+                subj.name AS subject_name,
+                subj.short_name AS subject_short_name,
+                subj.code AS subject_code,
+                creator.display_name AS created_by_name,
+                (SELECT COUNT(*) FROM submissions sub WHERE sub.task_id = t.id ${hiddenFilter}) AS submission_count,
+                (SELECT COUNT(*) FROM submission_pages sp JOIN submissions sub ON sub.id = sp.submission_id WHERE sub.task_id = t.id ${hiddenFilter}) AS total_pages_uploaded,
+                (SELECT COUNT(*) FROM notebook_page_selections nps WHERE nps.task_id = t.id AND nps.include_in_compilation = 1 AND nps.selected_submission_page_id IS NOT NULL) AS selected_pages_count,
+                (SELECT COUNT(*) FROM notebook_page_selections nps WHERE nps.task_id = t.id AND nps.include_in_compilation = 1 AND (nps.slot_status = 'missing' OR nps.slot_status = 'needs_replacement' OR nps.selected_submission_page_id IS NULL)) AS missing_pages_count
+         FROM tasks t
+         JOIN subjects subj ON subj.id = t.subject_id
+         JOIN students creator ON creator.id = t.created_by
+         WHERE t.id = ?
+         LIMIT 1`
+      )
+      .get(taskId) as Record<string, unknown> | undefined;
+
+    if (!row) return null;
+
+    const task = this.mapTaskSummaryRow(row);
+    const submissions = await this.getSubmissionsForTask(taskId, isOwner);
+    const maxPagesInSub = submissions.reduce((acc, s) => Math.max(acc, s.pages.length), 0);
+    this.ensureTaskSlots(taskId, Math.max(task.expected_page_count, maxPagesInSub, 1));
+
+    const pageById = new Map<string, SubmissionPageRecord>();
+    for (const sub of submissions) {
+      if (sub.is_hidden && !isOwner) continue;
+      for (const pg of sub.pages) {
+        pageById.set(pg.id, pg);
+      }
+    }
+
+    const selectionRows = this.db
+      .prepare(
+        `SELECT nps.*, st.display_name AS selected_by_name
+         FROM notebook_page_selections nps
+         LEFT JOIN students st ON st.id = nps.selected_by
+         WHERE nps.task_id = ?
+         ORDER BY nps.slot_number ASC`
+      )
+      .all(taskId) as Array<Record<string, unknown>>;
+
+    const historyRows = this.db
+      .prepare(
+        `SELECT pvh.*, st.display_name AS changed_by_name
+         FROM page_version_history pvh
+         JOIN students st ON st.id = pvh.changed_by
+         WHERE pvh.task_id = ?
+         ORDER BY pvh.created_at DESC`
+      )
+      .all(taskId) as Array<Record<string, unknown>>;
+
+    const historyBySelection = new Map<string, PageVersionHistoryRecord[]>();
+    for (const h of historyRows) {
+      const selId = String(h.selection_id);
+      const list = historyBySelection.get(selId) ?? [];
+      list.push({
+        id: String(h.id),
+        selection_id: selId,
+        task_id: String(h.task_id),
+        slot_number: Number(h.slot_number),
+        previous_submission_page_id: h.previous_submission_page_id
+          ? String(h.previous_submission_page_id)
+          : null,
+        new_submission_page_id: h.new_submission_page_id ? String(h.new_submission_page_id) : null,
+        previous_rotation: Number(h.previous_rotation),
+        new_rotation: Number(h.new_rotation),
+        action_type: h.action_type as PageVersionHistoryRecord['action_type'],
+        changed_by: String(h.changed_by),
+        changed_by_name: String(h.changed_by_name),
+        reason: h.reason ? String(h.reason) : null,
+        created_at: String(h.created_at),
+      });
+      historyBySelection.set(selId, list);
+    }
+
+    const selections: NotebookPageSelectionRecord[] = selectionRows.map((s) => {
+      const slotNum = Number(s.slot_number);
+      const selectedId = s.selected_submission_page_id ? String(s.selected_submission_page_id) : null;
+      const selectedPage = selectedId ? pageById.get(selectedId) ?? null : null;
+
+      // Candidate pages matching this slot number first, plus any other uploaded pages in this task for flexible cross-slot curation
+      const slotMatchingPages: SubmissionPageRecord[] = [];
+      const otherPages: SubmissionPageRecord[] = [];
+      for (const sub of submissions) {
+        if (sub.is_hidden) continue;
+        for (const pg of sub.pages) {
+          if (pg.page_number === slotNum) {
+            slotMatchingPages.push(pg);
+          } else {
+            otherPages.push(pg);
+          }
+        }
+      }
+
+      const alternatives = [...slotMatchingPages, ...otherPages];
+      const effectiveStatus = deriveEffectiveSlotStatus({
+        selectedPageId: selectedId,
+        alternativesCount: slotMatchingPages.length > 0 ? slotMatchingPages.length : alternatives.length,
+        currentStatus: s.slot_status as PageSlotStatus,
+        includeInCompilation: Boolean(s.include_in_compilation),
+        taskFinalised: task.status === 'finalised',
+      });
+
+      return {
+        id: String(s.id),
+        task_id: taskId,
+        slot_number: slotNum,
+        selected_submission_page_id: selectedId,
+        rotation_override: Number(s.rotation_override),
+        slot_status: effectiveStatus,
+        include_in_compilation: Boolean(s.include_in_compilation),
+        selected_by: s.selected_by ? String(s.selected_by) : null,
+        selected_by_name: s.selected_by_name ? String(s.selected_by_name) : null,
+        note: s.note ? String(s.note) : null,
+        updated_at: String(s.updated_at),
+        selected_page: selectedPage,
+        alternatives,
+        version_history: historyBySelection.get(String(s.id)) ?? [],
+      };
+    });
+
+    return {
+      ...task,
+      submissions,
+      selections,
+    };
+  }
+
+  private async getSubmissionsForTask(taskId: string, isOwner: boolean): Promise<SubmissionRecord[]> {
+    const subRows = this.db
+      .prepare(
+        `SELECT s.*, st.display_name AS contributor_name, st.roll_number AS contributor_roll,
+                t.title AS task_title, t.subject_id, subj.name AS subject_name, subj.short_name AS subject_short_name
+         FROM submissions s
+         JOIN students st ON st.id = s.contributor_id
+         JOIN tasks t ON t.id = s.task_id
+         JOIN subjects subj ON subj.id = t.subject_id
+         WHERE s.task_id = ? ${isOwner ? '' : 'AND s.is_hidden = 0'}
+         ORDER BY s.submitted_at DESC`
+      )
+      .all(taskId) as Array<Record<string, unknown>>;
+
+    return this.hydrateSubmissionRows(subRows);
+  }
+
+  private async hydrateSubmissionRows(subRows: Array<Record<string, unknown>>): Promise<SubmissionRecord[]> {
+    const results: SubmissionRecord[] = [];
+    for (const s of subRows) {
+      const pageRows = this.db
+        .prepare('SELECT * FROM submission_pages WHERE submission_id = ? ORDER BY page_number ASC')
+        .all(String(s.id)) as Array<Record<string, unknown>>;
+
+      const rawPages: SubmissionPageRecord[] = pageRows.map((p) => ({
+        id: String(p.id),
+        submission_id: String(p.submission_id),
+        page_number: Number(p.page_number),
+        storage_bucket: String(p.storage_bucket),
+        storage_path: String(p.storage_path),
+        original_filename: String(p.original_filename),
+        mime_type: String(p.mime_type),
+        file_size_bytes: Number(p.file_size_bytes),
+        width: Number(p.width),
+        height: Number(p.height),
+        rotation: Number(p.rotation),
+        created_at: String(p.created_at),
+        contributor_id: String(s.contributor_id),
+        contributor_name: String(s.contributor_name),
+        contributor_roll: String(s.contributor_roll),
+        submitted_at: String(s.submitted_at),
+      }));
+
+      const pages = await this.attachSignedUrlsToPages(rawPages);
+
+      results.push({
+        id: String(s.id),
+        task_id: String(s.task_id),
+        contributor_id: String(s.contributor_id),
+        contributor_name: String(s.contributor_name),
+        contributor_roll: String(s.contributor_roll),
+        academic_date: String(s.academic_date),
+        notes: s.notes ? String(s.notes) : null,
+        confirmation_checked: Boolean(s.confirmation_checked),
+        is_hidden: Boolean(s.is_hidden),
+        hidden_reason: s.hidden_reason ? String(s.hidden_reason) : null,
+        submitted_at: String(s.submitted_at),
+        pages,
+        task_title: s.task_title ? String(s.task_title) : undefined,
+        subject_id: s.subject_id ? String(s.subject_id) : undefined,
+        subject_name: s.subject_name ? String(s.subject_name) : undefined,
+        subject_short_name: s.subject_short_name ? String(s.subject_short_name) : undefined,
+      });
+    }
+    return results;
+  }
+
+  async createTask(input: CreateTaskInput): Promise<TaskRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const expectedPages = Math.max(1, Math.min(50, input.expectedPageCount || 1));
+
+    this.db
+      .prepare(
+        `INSERT INTO tasks
+         (id, class_id, subject_id, academic_date, title, chapter, exercise, page_numbers, question_numbers, instructions, status, expected_page_count, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_review', ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.classId,
+        input.subjectId,
+        input.academicDate,
+        input.title.trim(),
+        input.chapter?.trim() || null,
+        input.exercise?.trim() || null,
+        input.pageNumbers?.trim() || null,
+        input.questionNumbers?.trim() || null,
+        input.instructions?.trim() || null,
+        expectedPages,
+        input.createdBy,
+        now,
+        now
+      );
+
+    this.ensureTaskSlots(id, expectedPages);
+    const created = await this.getTaskDetail(id, true);
+    if (!created) throw new Error('Failed to load created task');
+    return created;
+  }
+
+  async updateTaskByOwner(
+    actorId: string,
+    taskId: string,
+    updates: {
+      academic_date?: string;
+      title?: string;
+      chapter?: string | null;
+      exercise?: string | null;
+      page_numbers?: string | null;
+      question_numbers?: string | null;
+      instructions?: string | null;
+      subject_id?: string;
+      date_change_reason?: string;
+    }
+  ): Promise<TaskRecord> {
+    const prev = await this.getTaskDetail(taskId, true);
+    if (!prev) throw new Error('Task not found');
+
+    const nextDate = updates.academic_date || prev.academic_date;
+    const nextTitle = updates.title?.trim() || prev.title;
+    const nextSubjectId = updates.subject_id || prev.subject_id;
+    const nextChapter = updates.chapter !== undefined ? updates.chapter : prev.chapter;
+    const nextExercise = updates.exercise !== undefined ? updates.exercise : prev.exercise;
+    const nextPages = updates.page_numbers !== undefined ? updates.page_numbers : prev.page_numbers;
+    const nextQuestions =
+      updates.question_numbers !== undefined ? updates.question_numbers : prev.question_numbers;
+    const nextInstructions =
+      updates.instructions !== undefined ? updates.instructions : prev.instructions;
+
+    this.db
+      .prepare(
+        `UPDATE tasks
+         SET academic_date = ?, title = ?, subject_id = ?, chapter = ?, exercise = ?,
+             page_numbers = ?, question_numbers = ?, instructions = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        nextDate,
+        nextTitle,
+        nextSubjectId,
+        nextChapter,
+        nextExercise,
+        nextPages,
+        nextQuestions,
+        nextInstructions,
+        new Date().toISOString(),
+        taskId
+      );
+
+    if (nextDate !== prev.academic_date) {
+      this.logAudit(
+        actorId,
+        'task_academic_date_changed',
+        'tasks',
+        taskId,
+        { academic_date: prev.academic_date, title: prev.title },
+        { academic_date: nextDate, title: nextTitle },
+        updates.date_change_reason?.trim() || 'Academic date updated by owner'
+      );
+    } else {
+      this.logAudit(
+        actorId,
+        'task_updated',
+        'tasks',
+        taskId,
+        { title: prev.title, subject_id: prev.subject_id },
+        { title: nextTitle, subject_id: nextSubjectId }
+      );
+    }
+
+    return (await this.getTaskDetail(taskId, true))!;
+  }
+
+  async mergeTasksByOwner(
+    actorId: string,
+    sourceTaskId: string,
+    targetTaskId: string,
+    reason?: string
+  ): Promise<TaskRecord> {
+    if (sourceTaskId === targetTaskId) {
+      throw new Error('Cannot merge a task into itself.');
+    }
+    const source = await this.getTaskDetail(sourceTaskId, true);
+    const target = await this.getTaskDetail(targetTaskId, true);
+    if (!source || !target) throw new Error('Source or target task not found');
+
+    this.db.prepare('UPDATE submissions SET task_id = ? WHERE task_id = ?').run(targetTaskId, sourceTaskId);
+    this.db.prepare('UPDATE reports SET task_id = ? WHERE task_id = ?').run(targetTaskId, sourceTaskId);
+    this.db
+      .prepare('UPDATE tasks SET merged_into_task_id = ?, updated_at = ? WHERE id = ?')
+      .run(targetTaskId, new Date().toISOString(), sourceTaskId);
+
+    this.logAudit(
+      actorId,
+      'tasks_merged',
+      'tasks',
+      targetTaskId,
+      { source_task_id: sourceTaskId, source_title: source.title },
+      { target_task_id: targetTaskId, target_title: target.title },
+      reason?.trim() || `Merged "${source.title}" into "${target.title}"`
+    );
+
+    return (await this.getTaskDetail(targetTaskId, true))!;
+  }
+
+  async finaliseTaskByOwner(actorId: string, taskId: string, finalised: boolean): Promise<TaskRecord> {
+    const task = await this.getTaskDetail(taskId, true);
+    if (!task) throw new Error('Task not found');
+
+    const now = new Date().toISOString();
+    if (finalised) {
+      const check = checkTaskFinalisationEligibility(task.selections ?? []);
+      if (!check.canFinalise) {
+        throw new Error(check.reason ?? 'Task is not eligible for finalisation.');
+      }
+      this.db
+        .prepare(
+          `UPDATE tasks SET status = 'finalised', finalised_by = ?, finalised_at = ?, updated_at = ? WHERE id = ?`
+        )
+        .run(actorId, now, now, taskId);
+
+      this.db
+        .prepare(
+          `UPDATE notebook_page_selections
+           SET slot_status = 'finalised', updated_at = ?
+           WHERE task_id = ? AND include_in_compilation = 1 AND selected_submission_page_id IS NOT NULL`
+        )
+        .run(now, taskId);
+
+      this.logAudit(actorId, 'task_finalised', 'tasks', taskId, { status: task.status }, { status: 'finalised' });
+    } else {
+      this.db
+        .prepare(
+          `UPDATE tasks SET status = 'in_progress', finalised_by = NULL, finalised_at = NULL, updated_at = ? WHERE id = ?`
+        )
+        .run(now, taskId);
+
+      this.db
+        .prepare(
+          `UPDATE notebook_page_selections
+           SET slot_status = 'selected', updated_at = ?
+           WHERE task_id = ? AND slot_status = 'finalised'`
+        )
+        .run(now, taskId);
+
+      this.recomputeTaskStatus(taskId);
+      this.logAudit(
+        actorId,
+        'task_reopened',
+        'tasks',
+        taskId,
+        { status: 'finalised' },
+        { status: 'in_progress' }
+      );
+    }
+
+    return (await this.getTaskDetail(taskId, true))!;
+  }
+
+  async createSubmission(input: CreateSubmissionInput): Promise<SubmissionRecord> {
+    if (!input.confirmationChecked) {
+      throw new Error('Mandatory accuracy confirmation must be checked before submission.');
+    }
+    if (!input.pages.length) {
+      throw new Error('At least one notebook page image is required.');
+    }
+
+    const taskExists = this.db.prepare('SELECT id, expected_page_count FROM tasks WHERE id = ?').get(input.taskId) as
+      | { id: string; expected_page_count: number }
+      | undefined;
+    if (!taskExists) throw new Error('Selected task does not exist.');
+
+    const submissionId = crypto.randomUUID();
+    const now = new Date().toISOString();
+
+    this.db
+      .prepare(
+        `INSERT INTO submissions (id, task_id, contributor_id, academic_date, notes, confirmation_checked, is_hidden, submitted_at)
+         VALUES (?, ?, ?, ?, ?, 1, 0, ?)`
+      )
+      .run(
+        submissionId,
+        input.taskId,
+        input.contributorId,
+        input.academicDate,
+        input.notes?.trim() || null,
+        now
+      );
+
+    const insertPage = this.db.prepare(
+      `INSERT INTO submission_pages
+       (id, submission_id, page_number, storage_bucket, storage_path, original_filename, mime_type, file_size_bytes, width, height, rotation, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+
+    for (const p of input.pages) {
+      insertPage.run(
+        crypto.randomUUID(),
+        submissionId,
+        p.pageNumber,
+        p.storageBucket,
+        p.storagePath,
+        p.originalFilename,
+        p.mimeType,
+        p.fileSizeBytes,
+        p.width,
+        p.height,
+        normalizeRotation(p.rotation),
+        now
+      );
+    }
+
+    const nextExpected = Math.max(taskExists.expected_page_count, input.pages.length);
+    if (nextExpected > taskExists.expected_page_count) {
+      this.db
+        .prepare('UPDATE tasks SET expected_page_count = ?, updated_at = ? WHERE id = ?')
+        .run(nextExpected, now, input.taskId);
+    }
+    this.ensureTaskSlots(input.taskId, nextExpected);
+
+    const hydrated = await this.listSubmissions({ includeHidden: true }, true);
+    const created = hydrated.find((s) => s.id === submissionId);
+    if (!created) throw new Error('Failed to retrieve created submission');
+    return created;
+  }
+
+  async listSubmissions(filters: SubmissionFilterOptions, isOwner: boolean): Promise<SubmissionRecord[]> {
+    const where: string[] = ['t.merged_into_task_id IS NULL'];
+    const params: Array<string | number> = [];
+
+    if (!isOwner || !filters.includeHidden) {
+      where.push('s.is_hidden = 0');
+    }
+    if (filters.subjectId) {
+      where.push('t.subject_id = ?');
+      params.push(filters.subjectId);
+    }
+    if (filters.academicDate) {
+      where.push('t.academic_date = ?');
+      params.push(filters.academicDate);
+    }
+    if (filters.dateFrom) {
+      where.push('t.academic_date >= ?');
+      params.push(filters.dateFrom);
+    }
+    if (filters.dateTo) {
+      where.push('t.academic_date <= ?');
+      params.push(filters.dateTo);
+    }
+    if (filters.contributorId) {
+      where.push('s.contributor_id = ?');
+      params.push(filters.contributorId);
+    }
+    if (filters.search && filters.search.trim()) {
+      const q = `%${filters.search.trim().toLowerCase()}%`;
+      where.push(
+        `(LOWER(t.title) LIKE ? OR LOWER(COALESCE(t.chapter, '')) LIKE ? OR LOWER(COALESCE(t.exercise, '')) LIKE ? OR LOWER(subj.name) LIKE ? OR LOWER(st.display_name) LIKE ? OR t.academic_date LIKE ?)`
+      );
+      params.push(q, q, q, q, q, q);
+    }
+
+    const subRows = this.db
+      .prepare(
+        `SELECT s.*, st.display_name AS contributor_name, st.roll_number AS contributor_roll,
+                t.title AS task_title, t.subject_id, subj.name AS subject_name, subj.short_name AS subject_short_name
+         FROM submissions s
+         JOIN students st ON st.id = s.contributor_id
+         JOIN tasks t ON t.id = s.task_id
+         JOIN subjects subj ON subj.id = t.subject_id
+         WHERE ${where.join(' AND ')}
+         ORDER BY s.submitted_at DESC`
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+
+    return this.hydrateSubmissionRows(subRows);
+  }
+
+  async moderateSubmissionByOwner(
+    actorId: string,
+    submissionId: string,
+    updates: { is_hidden: boolean; hidden_reason?: string | null }
+  ): Promise<SubmissionRecord> {
+    const existing = this.db.prepare('SELECT * FROM submissions WHERE id = ?').get(submissionId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) throw new Error('Submission not found');
+
+    this.db
+      .prepare('UPDATE submissions SET is_hidden = ?, hidden_reason = ? WHERE id = ?')
+      .run(updates.is_hidden ? 1 : 0, updates.hidden_reason?.trim() || null, submissionId);
+
+    this.logAudit(
+      actorId,
+      updates.is_hidden ? 'submission_hidden' : 'submission_restored',
+      'submissions',
+      submissionId,
+      { is_hidden: Boolean(existing.is_hidden) },
+      { is_hidden: updates.is_hidden, hidden_reason: updates.hidden_reason ?? null }
+    );
+
+    const all = await this.listSubmissions({ includeHidden: true }, true);
+    const updated = all.find((s) => s.id === submissionId);
+    if (!updated) throw new Error('Submission not found after update');
+    return updated;
+  }
+
+  async deleteSubmissionByOwner(actorId: string, submissionId: string, reason?: string): Promise<void> {
+    const existing = this.db.prepare('SELECT * FROM submissions WHERE id = ?').get(submissionId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) throw new Error('Submission not found');
+
+    const pages = this.db
+      .prepare('SELECT storage_path FROM submission_pages WHERE submission_id = ?')
+      .all(submissionId) as Array<{ storage_path: string }>;
+
+    this.db.prepare('DELETE FROM submissions WHERE id = ?').run(submissionId);
+
+    for (const p of pages) {
+      await this.storage.deleteObject('notebook-pages', p.storage_path).catch(() => {});
+    }
+
+    this.logAudit(
+      actorId,
+      'submission_deleted',
+      'submissions',
+      submissionId,
+      { task_id: existing.task_id, contributor_id: existing.contributor_id },
+      null,
+      reason?.trim() || 'Removed by owner'
+    );
+  }
+
+  async selectNotebookPage(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    taskId: string,
+    slotNumber: number,
+    input: {
+      submissionPageId: string | null;
+      rotationOverride?: number;
+      slotStatus?: PageSlotStatus;
+      includeInCompilation?: boolean;
+      note?: string | null;
+      reason?: string | null;
+      actionType?:
+        | 'select'
+        | 'replace'
+        | 'restore'
+        | 'rotate'
+        | 'remove_from_compilation'
+        | 'mark_missing'
+        | 'mark_needs_replacement'
+        | 'student_suggestion';
+    }
+  ): Promise<NotebookPageSelectionRecord> {
+    this.ensureTaskSlots(taskId, slotNumber);
+
+    const current = this.db
+      .prepare('SELECT * FROM notebook_page_selections WHERE task_id = ? AND slot_number = ?')
+      .get(taskId, slotNumber) as Record<string, unknown>;
+
+    const selectionId = String(current.id);
+    const prevPageId = current.selected_submission_page_id
+      ? String(current.selected_submission_page_id)
+      : null;
+    const prevRotation = Number(current.rotation_override);
+
+    // Students may record an explicit page replacement suggestion into version history,
+    // while only the owner mutates the compiled selection.
+    if (actorRole !== 'owner') {
+      if (!input.submissionPageId) {
+        throw new Error('Select a replacement page to suggest.');
+      }
+      this.db
+        .prepare(
+          `INSERT INTO page_version_history
+           (id, selection_id, task_id, slot_number, previous_submission_page_id, new_submission_page_id, previous_rotation, new_rotation, action_type, changed_by, reason, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'student_suggestion', ?, ?, ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          selectionId,
+          taskId,
+          slotNumber,
+          prevPageId,
+          input.submissionPageId,
+          prevRotation,
+          prevRotation,
+          actorId,
+          input.reason?.trim() || 'Suggested clearer alternative page for review',
+          new Date().toISOString()
+        );
+
+      const detail = await this.getTaskDetail(taskId, false);
+      const slot = detail?.selections?.find((s) => s.slot_number === slotNumber);
+      if (!slot) throw new Error('Slot not found');
+      return slot;
+    }
+
+    const now = new Date().toISOString();
+    const nextPageId =
+      input.submissionPageId !== undefined ? input.submissionPageId : prevPageId;
+    const nextRotation =
+      input.rotationOverride !== undefined
+        ? normalizeRotation(input.rotationOverride)
+        : prevRotation;
+    const nextInclude =
+      input.includeInCompilation !== undefined
+        ? input.includeInCompilation
+          ? 1
+          : 0
+        : Number(current.include_in_compilation);
+
+    let nextStatus: PageSlotStatus = input.slotStatus ?? (current.slot_status as PageSlotStatus);
+    if (!input.slotStatus) {
+      if (!nextInclude) {
+        nextStatus = 'awaiting_review';
+      } else if (nextPageId) {
+        nextStatus = 'selected';
+      } else {
+        nextStatus = 'missing';
+      }
+    }
+
+    const nextNote = input.note !== undefined ? input.note : (current.note ? String(current.note) : null);
+
+    this.db
+      .prepare(
+        `UPDATE notebook_page_selections
+         SET selected_submission_page_id = ?, rotation_override = ?, slot_status = ?,
+             include_in_compilation = ?, selected_by = ?, note = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(nextPageId, nextRotation, nextStatus, nextInclude, actorId, nextNote, now, selectionId);
+
+    const actionType =
+      input.actionType ??
+      (nextStatus === 'missing'
+        ? 'mark_missing'
+        : nextStatus === 'needs_replacement'
+          ? 'mark_needs_replacement'
+          : !nextInclude
+            ? 'remove_from_compilation'
+            : prevPageId && nextPageId && prevPageId !== nextPageId
+              ? 'replace'
+              : prevRotation !== nextRotation && prevPageId === nextPageId
+                ? 'rotate'
+                : 'select');
+
+    this.db
+      .prepare(
+        `INSERT INTO page_version_history
+         (id, selection_id, task_id, slot_number, previous_submission_page_id, new_submission_page_id, previous_rotation, new_rotation, action_type, changed_by, reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        crypto.randomUUID(),
+        selectionId,
+        taskId,
+        slotNumber,
+        prevPageId,
+        nextPageId,
+        prevRotation,
+        nextRotation,
+        actionType,
+        actorId,
+        input.reason?.trim() || null,
+        now
+      );
+
+    this.recomputeTaskStatus(taskId);
+
+    this.logAudit(
+      actorId,
+      `notebook_page_${actionType}`,
+      'notebook_page_selections',
+      selectionId,
+      {
+        slot_number: slotNumber,
+        selected_submission_page_id: prevPageId,
+        rotation_override: prevRotation,
+      },
+      {
+        slot_number: slotNumber,
+        selected_submission_page_id: nextPageId,
+        rotation_override: nextRotation,
+        slot_status: nextStatus,
+        include_in_compilation: Boolean(nextInclude),
+      },
+      input.reason ?? null
+    );
+
+    const detail = await this.getTaskDetail(taskId, true);
+    const slot = detail?.selections?.find((s) => s.slot_number === slotNumber);
+    if (!slot) throw new Error('Slot not found after update');
+    return slot;
+  }
+
+  async addNotebookSlot(
+    actorId: string,
+    taskId: string,
+    note?: string | null
+  ): Promise<NotebookPageSelectionRecord> {
+    const row = this.db
+      .prepare('SELECT MAX(slot_number) AS max_slot FROM notebook_page_selections WHERE task_id = ?')
+      .get(taskId) as { max_slot: number | null };
+    const nextSlot = Number(row.max_slot ?? 0) + 1;
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+
+    this.db
+      .prepare(
+        `INSERT INTO notebook_page_selections
+         (id, task_id, slot_number, selected_submission_page_id, rotation_override, slot_status, include_in_compilation, selected_by, note, updated_at)
+         VALUES (?, ?, ?, NULL, 0, 'missing', 1, ?, ?, ?)`
+      )
+      .run(id, taskId, nextSlot, actorId, note?.trim() || 'Missing page slot added by owner', now);
+
+    this.db
+      .prepare('UPDATE tasks SET expected_page_count = ?, updated_at = ? WHERE id = ?')
+      .run(nextSlot, now, taskId);
+
+    this.recomputeTaskStatus(taskId);
+    this.logAudit(actorId, 'notebook_slot_added', 'notebook_page_selections', id, null, {
+      task_id: taskId,
+      slot_number: nextSlot,
+    });
+
+    const detail = await this.getTaskDetail(taskId, true);
+    return detail!.selections!.find((s) => s.slot_number === nextSlot)!;
+  }
+
+  async reorderNotebookSlots(
+    actorId: string,
+    taskId: string,
+    orderedSelectionIds: string[]
+  ): Promise<NotebookPageSelectionRecord[]> {
+    const now = new Date().toISOString();
+    // Two-pass shift to satisfy UNIQUE(task_id, slot_number)
+    orderedSelectionIds.forEach((selId, idx) => {
+      this.db
+        .prepare('UPDATE notebook_page_selections SET slot_number = ? WHERE id = ? AND task_id = ?')
+        .run(1000 + idx + 1, selId, taskId);
+    });
+    orderedSelectionIds.forEach((selId, idx) => {
+      this.db
+        .prepare('UPDATE notebook_page_selections SET slot_number = ?, updated_at = ? WHERE id = ? AND task_id = ?')
+        .run(idx + 1, now, selId, taskId);
+    });
+
+    this.logAudit(actorId, 'notebook_slots_reordered', 'tasks', taskId, null, {
+      ordered_selection_ids: orderedSelectionIds,
+    });
+
+    const detail = await this.getTaskDetail(taskId, true);
+    return detail?.selections ?? [];
+  }
+
+  async restorePageVersion(
+    actorId: string,
+    versionHistoryId: string,
+    reason?: string | null
+  ): Promise<NotebookPageSelectionRecord> {
+    const hist = this.db
+      .prepare('SELECT * FROM page_version_history WHERE id = ?')
+      .get(versionHistoryId) as Record<string, unknown> | undefined;
+    if (!hist) throw new Error('Version history record not found');
+
+    const targetPageId = hist.previous_submission_page_id
+      ? String(hist.previous_submission_page_id)
+      : null;
+
+    return this.selectNotebookPage(
+      actorId,
+      'owner',
+      String(hist.task_id),
+      Number(hist.slot_number),
+      {
+        submissionPageId: targetPageId,
+        rotationOverride: Number(hist.previous_rotation),
+        slotStatus: targetPageId ? 'selected' : 'missing',
+        includeInCompilation: true,
+        actionType: 'restore',
+        reason: reason?.trim() || 'Restored previous page from version history',
+      }
+    );
+  }
+
+  async createReport(input: {
+    taskId: string;
+    submissionId: string;
+    submissionPageId?: string | null;
+    reportedBy: string;
+    reasonCategory: ReportCategory;
+    details: string;
+  }): Promise<ReportRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO reports (id, task_id, submission_id, submission_page_id, reported_by, reason_category, details, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?)`
+      )
+      .run(
+        id,
+        input.taskId,
+        input.submissionId,
+        input.submissionPageId ?? null,
+        input.reportedBy,
+        input.reasonCategory,
+        input.details.trim(),
+        now
+      );
+
+    const list = await this.listReports(input.reportedBy, true);
+    return list.find((r) => r.id === id)!;
+  }
+
+  async listReports(requesterId: string, isOwner: boolean): Promise<ReportRecord[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT r.*, t.title AS task_title, subj.name AS subject_name, st.display_name AS reported_by_name
+         FROM reports r
+         JOIN tasks t ON t.id = r.task_id
+         JOIN subjects subj ON subj.id = t.subject_id
+         JOIN students st ON st.id = r.reported_by
+         ${isOwner ? '' : 'WHERE r.reported_by = ?'}
+         ORDER BY CASE r.status WHEN 'open' THEN 0 ELSE 1 END, r.created_at DESC`
+      )
+      .all(...(isOwner ? [] : [requesterId])) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      task_id: String(r.task_id),
+      task_title: String(r.task_title),
+      subject_name: String(r.subject_name),
+      submission_id: String(r.submission_id),
+      submission_page_id: r.submission_page_id ? String(r.submission_page_id) : null,
+      reported_by: String(r.reported_by),
+      reported_by_name: String(r.reported_by_name),
+      reason_category: r.reason_category as ReportCategory,
+      details: String(r.details),
+      status: r.status as ReportStatus,
+      owner_note: r.owner_note ? String(r.owner_note) : null,
+      reviewed_by: r.reviewed_by ? String(r.reviewed_by) : null,
+      reviewed_at: r.reviewed_at ? String(r.reviewed_at) : null,
+      created_at: String(r.created_at),
+    }));
+  }
+
+  async reviewReportByOwner(
+    actorId: string,
+    reportId: string,
+    updates: { status: ReportStatus; owner_note?: string | null }
+  ): Promise<ReportRecord> {
+    const existing = this.db.prepare('SELECT * FROM reports WHERE id = ?').get(reportId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) throw new Error('Report not found');
+
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE reports SET status = ?, owner_note = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?`
+      )
+      .run(updates.status, updates.owner_note?.trim() || null, actorId, now, reportId);
+
+    this.logAudit(
+      actorId,
+      'report_reviewed',
+      'reports',
+      reportId,
+      { status: existing.status },
+      { status: updates.status, owner_note: updates.owner_note ?? null }
+    );
+
+    const list = await this.listReports(actorId, true);
+    return list.find((r) => r.id === reportId)!;
+  }
+
+  async buildPdfCompilationPayload(params: {
+    pdfType: PdfArchiveType;
+    academicDate?: string | null;
+    subjectId?: string | null;
+  }): Promise<PdfCompilationPayload> {
+    const cls = await this.getClassRecord();
+    const subjects = await this.listSubjects();
+    const subjectMap = new Map(subjects.map((s) => [s.id, s]));
+
+    let tasks: TaskRecord[] = [];
+    let title = '';
+    let subjectName: string | null = null;
+    let academicDate: string | null = null;
+
+    if (params.pdfType === 'daily_combined') {
+      academicDate = params.academicDate || getTodayIstDate();
+      tasks = await this.listTasks({ academicDate }, true);
+      title = `Class 5 Daily Work — ${academicDate}`;
+    } else if (params.pdfType === 'subject_notebook') {
+      if (!params.subjectId) throw new Error('Subject is required for Subject Notebook PDF.');
+      const subj = subjectMap.get(params.subjectId);
+      if (!subj) throw new Error('Subject not found.');
+      subjectName = subj.name;
+      tasks = await this.listTasks({ subjectId: params.subjectId }, true);
+      tasks.sort((a, b) => a.academic_date.localeCompare(b.academic_date));
+      title = `Class 5 ${subj.short_name} Digital Notebook`;
+    } else {
+      tasks = await this.listTasks({}, true);
+      tasks.sort((a, b) => {
+        const sA = subjectMap.get(a.subject_id)?.sort_order ?? 99;
+        const sB = subjectMap.get(b.subject_id)?.sort_order ?? 99;
+        if (sA !== sB) return sA - sB;
+        return a.academic_date.localeCompare(b.academic_date);
+      });
+      title = 'Complete Class 5 Digital Notebook';
+    }
+
+    const versionRow = this.db
+      .prepare(
+        `SELECT MAX(version_number) AS max_ver FROM daily_pdf_archives
+         WHERE pdf_type = ?
+           AND COALESCE(academic_date, '') = COALESCE(?, '')
+           AND COALESCE(subject_id, '') = COALESCE(?, '')`
+      )
+      .get(params.pdfType, academicDate, params.subjectId ?? null) as { max_ver: number | null };
+
+    const nextVersionNumber = Number(versionRow.max_ver ?? 0) + 1;
+
+    const entries: PdfCompilationTaskEntry[] = [];
+    const warnings: string[] = [];
+    let totalSelectedPages = 0;
+    let totalMissingPages = 0;
+
+    for (const summaryTask of tasks) {
+      const detail = await this.getTaskDetail(summaryTask.id, true);
+      if (!detail || !detail.selections) continue;
+
+      const selectedPages: PdfCompilationTaskEntry['pages'] = [];
+      const missingSlots: number[] = [];
+
+      for (const slot of detail.selections) {
+        if (!slot.include_in_compilation) continue;
+        if (!slot.selected_page || slot.slot_status === 'missing') {
+          missingSlots.push(slot.slot_number);
+          totalMissingPages += 1;
+          continue;
+        }
+        if (slot.slot_status === 'needs_replacement') {
+          warnings.push(
+            `${detail.subject_short_name} · "${detail.title}" (Page ${slot.slot_number}) is marked "Needs replacement".`
+          );
+        }
+        selectedPages.push({
+          slot_number: slot.slot_number,
+          slot_status: slot.slot_status,
+          rotation: normalizeRotation(slot.rotation_override || slot.selected_page.rotation),
+          width: slot.selected_page.width || 1200,
+          height: slot.selected_page.height || 1600,
+          contributor_name: slot.selected_page.contributor_name || 'Student',
+          contributor_roll: slot.selected_page.contributor_roll || '',
+          submitted_at: slot.selected_page.submitted_at || detail.created_at,
+          signed_url: slot.selected_page.signed_url || '',
+          mime_type: slot.selected_page.mime_type,
+        });
+        totalSelectedPages += 1;
+      }
+
+      if (missingSlots.length > 0) {
+        warnings.push(
+          `${detail.subject_short_name} · "${detail.title}" (${detail.academic_date}) has ${missingSlots.length} missing page slot(s): Page ${missingSlots.join(', ')}.`
+        );
+      }
+
+      if (selectedPages.length > 0) {
+        entries.push({
+          task: detail,
+          pages: selectedPages,
+          missingSlots,
+        });
+      }
+    }
+
+    if (entries.length === 0) {
+      warnings.push(
+        'No explicitly selected notebook pages were found for this compilation scope. Select pages in the Digital Notebook before publishing.'
+      );
+    }
+
+    return {
+      pdfType: params.pdfType,
+      title,
+      className: cls.name,
+      academicDate,
+      subjectName,
+      nextVersionNumber,
+      generatedAtIst: formatIstTimestamp(new Date().toISOString()),
+      entries,
+      warnings,
+      totalSelectedPages,
+      totalMissingPages,
+    };
+  }
+
+  async savePublishedPdfArchive(input: {
+    actorId: string;
+    pdfType: PdfArchiveType;
+    subjectId?: string | null;
+    academicDate?: string | null;
+    title: string;
+    pdfBuffer: Buffer;
+    pageCount: number;
+    taskCount: number;
+    missingPagesCount: number;
+    generationWarnings: string[];
+  }): Promise<PdfArchiveRecord> {
+    const cls = await this.getClassRecord();
+    const versionRow = this.db
+      .prepare(
+        `SELECT MAX(version_number) AS max_ver FROM daily_pdf_archives
+         WHERE pdf_type = ?
+           AND COALESCE(academic_date, '') = COALESCE(?, '')
+           AND COALESCE(subject_id, '') = COALESCE(?, '')`
+      )
+      .get(input.pdfType, input.academicDate ?? null, input.subjectId ?? null) as { max_ver: number | null };
+
+    const versionNumber = Number(versionRow.max_ver ?? 0) + 1;
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const safeSlug = `${input.pdfType}_v${versionNumber}_${id.slice(0, 8)}.pdf`;
+    const storagePath = `class5/${safeSlug}`;
+
+    await this.storage.uploadObject('pdf-archives', storagePath, input.pdfBuffer, 'application/pdf');
+
+    // Keep previous versions accessible in archive status
+    this.db
+      .prepare(
+        `UPDATE daily_pdf_archives
+         SET status = 'archived'
+         WHERE pdf_type = ?
+           AND COALESCE(academic_date, '') = COALESCE(?, '')
+           AND COALESCE(subject_id, '') = COALESCE(?, '')
+           AND status = 'published'`
+      )
+      .run(input.pdfType, input.academicDate ?? null, input.subjectId ?? null);
+
+    this.db
+      .prepare(
+        `INSERT INTO daily_pdf_archives
+         (id, class_id, pdf_type, subject_id, academic_date, title, version_number, status, storage_bucket, storage_path, file_size_bytes, page_count, task_count, missing_pages_count, generation_warnings, generated_by, published_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'published', 'pdf-archives', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        cls.id,
+        input.pdfType,
+        input.subjectId ?? null,
+        input.academicDate ?? null,
+        input.title.trim(),
+        versionNumber,
+        storagePath,
+        input.pdfBuffer.length,
+        input.pageCount,
+        input.taskCount,
+        input.missingPagesCount,
+        JSON.stringify(input.generationWarnings),
+        input.actorId,
+        now,
+        now
+      );
+
+    this.logAudit(input.actorId, 'pdf_published', 'daily_pdf_archives', id, null, {
+      title: input.title,
+      pdf_type: input.pdfType,
+      version_number: versionNumber,
+      page_count: input.pageCount,
+    });
+
+    const list = await this.listPdfArchives(true);
+    return list.find((a) => a.id === id)!;
+  }
+
+  async listPdfArchives(isOwner: boolean): Promise<PdfArchiveRecord[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT a.*, subj.name AS subject_name, st.display_name AS generated_by_name
+         FROM daily_pdf_archives a
+         LEFT JOIN subjects subj ON subj.id = a.subject_id
+         JOIN students st ON st.id = a.generated_by
+         ${isOwner ? '' : "WHERE a.status IN ('published', 'archived')"}
+         ORDER BY a.published_at DESC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    return Promise.all(
+      rows.map(async (r) => {
+        let warnings: string[] = [];
+        try {
+          warnings = JSON.parse(String(r.generation_warnings || '[]'));
+        } catch {
+          warnings = [];
+        }
+        return {
+          id: String(r.id),
+          class_id: String(r.class_id),
+          pdf_type: r.pdf_type as PdfArchiveType,
+          subject_id: r.subject_id ? String(r.subject_id) : null,
+          subject_name: r.subject_name ? String(r.subject_name) : null,
+          academic_date: r.academic_date ? String(r.academic_date) : null,
+          title: String(r.title),
+          version_number: Number(r.version_number),
+          status: r.status as PdfArchiveStatus,
+          storage_bucket: String(r.storage_bucket),
+          storage_path: String(r.storage_path),
+          file_size_bytes: Number(r.file_size_bytes),
+          page_count: Number(r.page_count),
+          task_count: Number(r.task_count),
+          missing_pages_count: Number(r.missing_pages_count),
+          generation_warnings: warnings,
+          generated_by: String(r.generated_by),
+          generated_by_name: String(r.generated_by_name),
+          published_at: String(r.published_at),
+          created_at: String(r.created_at),
+          signed_url: await this.storage.getSignedUrl('pdf-archives', String(r.storage_path), 3600),
+        };
+      })
+    );
+  }
+
+  async updatePdfArchiveStatus(
+    actorId: string,
+    archiveId: string,
+    status: PdfArchiveStatus
+  ): Promise<PdfArchiveRecord> {
+    const existing = this.db.prepare('SELECT * FROM daily_pdf_archives WHERE id = ?').get(archiveId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) throw new Error('PDF archive not found');
+
+    this.db.prepare('UPDATE daily_pdf_archives SET status = ? WHERE id = ?').run(status, archiveId);
+    this.logAudit(
+      actorId,
+      'pdf_status_updated',
+      'daily_pdf_archives',
+      archiveId,
+      { status: existing.status },
+      { status }
+    );
+
+    const list = await this.listPdfArchives(true);
+    return list.find((a) => a.id === archiveId)!;
+  }
+
+  async listAuditLogs(limit: number = 100): Promise<AuditLogRecord[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT l.*, st.display_name AS actor_name, st.role AS actor_role
+         FROM audit_logs l
+         JOIN students st ON st.id = l.actor_id
+         ORDER BY l.created_at DESC
+         LIMIT ?`
+      )
+      .all(Math.max(1, Math.min(300, limit))) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      actor_id: String(r.actor_id),
+      actor_name: String(r.actor_name),
+      actor_role: r.actor_role as 'owner' | 'student',
+      action: String(r.action),
+      entity_type: String(r.entity_type),
+      entity_id: r.entity_id ? String(r.entity_id) : null,
+      previous_value: r.previous_value ? JSON.parse(String(r.previous_value)) : null,
+      new_value: r.new_value ? JSON.parse(String(r.new_value)) : null,
+      note: r.note ? String(r.note) : null,
+      created_at: String(r.created_at),
+    }));
+  }
+}

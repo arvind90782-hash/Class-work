@@ -1,0 +1,787 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Camera,
+  CheckCircle2,
+  Eye,
+  GitMerge,
+  RotateCw,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import type { SimilarTaskSuggestion, SubjectRecord, TaskRecord } from '../types/classwork';
+import studentNotebookDesk from '../assets/images/student_notebook_desk_1796037650764.jpg';
+import { api } from '../services/api';
+import { formatAcademicDate, getTodayIstDate } from '../utils/academicDate';
+import {
+  prepareNotebookImage,
+  type PreparedNotebookImage,
+} from '../utils/imageCompressor';
+import {
+  formatBytes,
+  MANDATORY_UPLOAD_CHECKBOX_LABEL,
+  MANDATORY_UPLOAD_WARNING,
+} from '../utils/notebookRules';
+import { ImageLightbox } from './ui/CommonUI';
+
+export function UploadWorkView({
+  subjects,
+  initialSubjectId,
+  initialTaskId,
+  initialDate,
+  onToast,
+  onUploadComplete,
+}: {
+  subjects: SubjectRecord[];
+  initialSubjectId?: string;
+  initialTaskId?: string;
+  initialDate?: string;
+  onToast: (type: 'success' | 'error' | 'info', text: string) => void;
+  onUploadComplete: (taskId: string, academicDate: string) => void;
+}) {
+  const [subjectId, setSubjectId] = useState(initialSubjectId || subjects[0]?.id || '');
+  const [taskMode, setTaskMode] = useState<'new' | 'existing'>(
+    initialTaskId ? 'existing' : 'new'
+  );
+  const [existingTasks, setExistingTasks] = useState<TaskRecord[]>([]);
+  const [selectedTaskId, setSelectedTaskId] = useState(initialTaskId || '');
+
+  const [academicDate, setAcademicDate] = useState(initialDate || getTodayIstDate());
+  const [title, setTitle] = useState('');
+  const [chapter, setChapter] = useState('');
+  const [exercise, setExercise] = useState('');
+  const [pageNumbers, setPageNumbers] = useState('');
+  const [questionNumbers, setQuestionNumbers] = useState('');
+  const [instructions, setInstructions] = useState('');
+  const [notes, setNotes] = useState('');
+
+  // Smart duplicate-task suggestions (gentle helper — never auto-merges)
+  const [similarSuggestions, setSimilarSuggestions] = useState<SimilarTaskSuggestion[]>([]);
+
+  const [images, setImages] = useState<PreparedNotebookImage[]>([]);
+  const [processingImages, setProcessingImages] = useState(false);
+  const [confirmationChecked, setConfirmationChecked] = useState(false);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [previewImg, setPreviewImg] = useState<PreparedNotebookImage | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const submitLockRef = useRef(false);
+
+  useEffect(() => {
+    if (!subjectId && subjects[0]?.id) {
+      setSubjectId(subjects[0].id);
+    }
+  }, [subjects, subjectId]);
+
+  useEffect(() => {
+    if (initialSubjectId) setSubjectId(initialSubjectId);
+  }, [initialSubjectId]);
+
+  useEffect(() => {
+    if (initialTaskId) {
+      setTaskMode('existing');
+      setSelectedTaskId(initialTaskId);
+    }
+  }, [initialTaskId]);
+
+  // Load existing tasks for selected subject so students can attach alternative versions cleanly
+  useEffect(() => {
+    if (!subjectId) return;
+    let active = true;
+    api
+      .listTasks({ subjectId })
+      .then((res) => {
+        if (!active) return;
+        setExistingTasks(res.tasks);
+        if (initialTaskId && res.tasks.some((t) => t.id === initialTaskId)) {
+          const found = res.tasks.find((t) => t.id === initialTaskId);
+          if (found) setAcademicDate(found.academic_date);
+        }
+      })
+      .catch(() => {
+        if (active) setExistingTasks([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [subjectId, initialTaskId]);
+
+  // Debounced smart check for similar existing tasks when typing a new task
+  useEffect(() => {
+    if (taskMode !== 'new' || !subjectId || title.trim().length < 3) {
+      setSimilarSuggestions([]);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      api
+        .findSimilarTasks({
+          subjectId,
+          academicDate,
+          title: title.trim(),
+          chapter: chapter.trim() || undefined,
+          exercise: exercise.trim() || undefined,
+        })
+        .then((res) => {
+          if (active) setSimilarSuggestions(res.suggestions);
+        })
+        .catch(() => {
+          if (active) setSimilarSuggestions([]);
+        });
+    }, 320);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [taskMode, subjectId, academicDate, title, chapter, exercise]);
+
+  const activeExistingTask = existingTasks.find((t) => t.id === selectedTaskId) || null;
+
+  async function handleFileSelect(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    setFormError(null);
+    setProcessingImages(true);
+    const added: PreparedNotebookImage[] = [];
+    const errors: string[] = [];
+
+    try {
+      const remainingSlots = Math.max(0, 20 - images.length);
+      const filesToProcess = Array.from(fileList).slice(0, remainingSlots);
+      if (fileList.length > remainingSlots) {
+        errors.push('Maximum 20 notebook pages allowed per submission.');
+      }
+
+      for (const file of filesToProcess) {
+        try {
+          const prepared = await prepareNotebookImage(file);
+          added.push(prepared);
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : `Failed to process ${file.name}`);
+        }
+      }
+
+      if (added.length > 0) {
+        setImages((prev) => [...prev, ...added]);
+      }
+      if (errors.length > 0) {
+        setFormError(errors.join(' '));
+      }
+    } finally {
+      setProcessingImages(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  }
+
+  function rotateImage(id: string) {
+    setImages((prev) =>
+      prev.map((img) =>
+        img.id === id
+          ? { ...img, rotation: ((img.rotation + 90) % 360) as 0 | 90 | 180 | 270 }
+          : img
+      )
+    );
+  }
+
+  function moveImage(index: number, delta: -1 | 1) {
+    setImages((prev) => {
+      const nextIndex = index + delta;
+      if (nextIndex < 0 || nextIndex >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(index, 1);
+      copy.splice(nextIndex, 0, item);
+      return copy;
+    });
+  }
+
+  function removeImage(id: string) {
+    setImages((prev) => {
+      const target = prev.find((i) => i.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((i) => i.id !== id);
+    });
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (submitLockRef.current || submitting) return;
+    setFormError(null);
+
+    if (!subjectId) {
+      setFormError('Please select a Class 5E subject.');
+      return;
+    }
+    if (taskMode === 'existing' && !selectedTaskId) {
+      setFormError('Select an existing task or switch to "Create New Task".');
+      return;
+    }
+    if (taskMode === 'new' && title.trim().length < 2) {
+      setFormError('Please enter a clear task title.');
+      return;
+    }
+    if (images.length === 0) {
+      setFormError('Attach at least one clear notebook photograph.');
+      return;
+    }
+    if (!confirmationChecked) {
+      setFormError('You must check the confirmation box before submitting.');
+      return;
+    }
+
+    submitLockRef.current = true;
+    setSubmitting(true);
+    setUploadProgress(5);
+
+    try {
+      const fd = new FormData();
+      const effectiveDate =
+        taskMode === 'existing' && activeExistingTask
+          ? activeExistingTask.academic_date
+          : academicDate;
+
+      fd.append('subjectId', subjectId);
+      fd.append('academicDate', effectiveDate);
+      fd.append('confirmationChecked', 'true');
+      if (notes.trim()) fd.append('notes', notes.trim());
+
+      if (taskMode === 'existing') {
+        fd.append('taskId', selectedTaskId);
+      } else {
+        fd.append('title', title.trim());
+        if (chapter.trim()) fd.append('chapter', chapter.trim());
+        if (exercise.trim()) fd.append('exercise', exercise.trim());
+        if (pageNumbers.trim()) fd.append('pageNumbers', pageNumbers.trim());
+        if (questionNumbers.trim()) fd.append('questionNumbers', questionNumbers.trim());
+        if (instructions.trim()) fd.append('instructions', instructions.trim());
+      }
+
+      const pageMeta = images.map((img) => ({
+        width: img.width,
+        height: img.height,
+        rotation: img.rotation,
+      }));
+      fd.append('pageMeta', JSON.stringify(pageMeta));
+
+      for (const img of images) {
+        fd.append('files', img.file, img.file.name);
+      }
+
+      const result = await api.uploadSubmissionWithProgress(fd, (pct) => {
+        setUploadProgress(pct);
+      });
+
+      const uploadedCount = images.length;
+      images.forEach((img) => URL.revokeObjectURL(img.previewUrl));
+      setImages([]);
+      setConfirmationChecked(false);
+      setNotes('');
+      onToast(
+        'success',
+        `Uploaded ${uploadedCount} notebook ${uploadedCount === 1 ? 'page' : 'pages'} successfully.`
+      );
+      onUploadComplete(result.taskId, effectiveDate);
+    } catch (err) {
+      // Preserve ALL form data and attached images after recoverable errors!
+      const msg = err instanceof Error ? err.message : 'Upload failed. Your form inputs were kept.';
+      setFormError(msg);
+      onToast('error', msg);
+    } finally {
+      submitLockRef.current = false;
+      setSubmitting(false);
+      setUploadProgress(0);
+    }
+  }
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-6">
+      {/* Header banner with sunlit student notebook desk illustration */}
+      <div className="rounded-2xl border border-[#E8E0D5] bg-white overflow-hidden grid grid-cols-1 md:grid-cols-12">
+        <div className="md:col-span-8 p-5 sm:p-6 flex flex-col justify-center">
+          <p className="text-xs font-semibold text-[#B45309]">
+            संग्रह · Class 5E Fast Notebook Capture
+          </p>
+          <h1 className="mt-1 font-display text-2xl sm:text-3xl font-bold text-[#603132]">
+            Upload Schoolwork
+          </h1>
+          <p className="mt-1.5 text-sm text-[#6B5E58] leading-relaxed">
+            Photograph clear notebook pages in order. Your student identity and upload timestamp are recorded automatically in Asia/Kolkata time.
+          </p>
+        </div>
+        <div className="hidden md:block md:col-span-4 border-l border-[#E8E0D5]">
+          <img
+            src={studentNotebookDesk}
+            alt="Open Class 5E notebook neatly arranged on a sunlit study desk"
+            className="h-full w-full object-cover max-h-40"
+          />
+        </div>
+      </div>
+
+      <form onSubmit={handleSubmit} className="space-y-6">
+        {formError ? (
+          <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+            {formError}
+          </div>
+        ) : null}
+
+        {/* Step 1: Subject & Task Choice */}
+        <section className="rounded-xl border border-[#E8E0D5] bg-white p-5 sm:p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-[#603132]">1. Subject &amp; Task Details</h2>
+              <p className="text-xs text-[#6B5E58]">
+                Attach your photos to an existing task if a classmate already created it, or start a new task.
+              </p>
+            </div>
+            <div className="inline-flex items-center gap-1 p-1 bg-[#F5EFE6] rounded-lg self-start">
+              <button
+                type="button"
+                onClick={() => {
+                  setTaskMode('new');
+                  setSelectedTaskId('');
+                }}
+                className={`min-h-[36px] px-3 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                  taskMode === 'new'
+                    ? 'bg-white text-[#603132] shadow-xs'
+                    : 'text-[#6B5E58] hover:text-[#603132]'
+                }`}
+              >
+                Create New Task
+              </button>
+              <button
+                type="button"
+                onClick={() => setTaskMode('existing')}
+                className={`min-h-[36px] px-3 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                  taskMode === 'existing'
+                    ? 'bg-white text-[#603132] shadow-xs'
+                    : 'text-[#6B5E58] hover:text-[#603132]'
+                }`}
+              >
+                Add to Existing Task
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="upload-subject" className="block text-xs font-medium text-[#4A3E3A]">
+                Subject
+              </label>
+              <select
+                id="upload-subject"
+                value={subjectId}
+                onChange={(e) => {
+                  setSubjectId(e.target.value);
+                  setSelectedTaskId('');
+                }}
+                className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] bg-white px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+              >
+                {subjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="upload-date" className="block text-xs font-medium text-[#4A3E3A]">
+                Academic Work Date (Asia/Kolkata)
+              </label>
+              <input
+                id="upload-date"
+                type="date"
+                required
+                disabled={taskMode === 'existing' && Boolean(activeExistingTask)}
+                value={
+                  taskMode === 'existing' && activeExistingTask
+                    ? activeExistingTask.academic_date
+                    : academicDate
+                }
+                onChange={(e) => setAcademicDate(e.target.value)}
+                className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] bg-white px-3 py-2 text-sm text-[#2C1B1B] tabular-nums disabled:bg-[#FAF8F5] disabled:text-[#8C7B73] focus:border-[#603132] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {taskMode === 'existing' ? (
+            <div>
+              <label htmlFor="existing-task-select" className="block text-xs font-medium text-[#4A3E3A]">
+                Select Existing Task in This Subject
+              </label>
+              {existingTasks.length === 0 ? (
+                <p className="mt-2 text-xs text-[#6B5E58]">
+                  No tasks have been created in this subject yet. Switch to &ldquo;Create New Task&rdquo; above.
+                </p>
+              ) : (
+                <select
+                  id="existing-task-select"
+                  value={selectedTaskId}
+                  onChange={(e) => {
+                    setSelectedTaskId(e.target.value);
+                    const found = existingTasks.find((t) => t.id === e.target.value);
+                    if (found) setAcademicDate(found.academic_date);
+                  }}
+                  className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] bg-white px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                >
+                  <option value="">— Choose an existing task —</option>
+                  {existingTasks.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {formatAcademicDate(t.academic_date)} · {t.title} ({t.submission_count} existing)
+                    </option>
+                  ))}
+                </select>
+              )}
+              {activeExistingTask ? (
+                <p className="mt-2 text-xs text-[#6B5E58]">
+                  Adding an alternative submission to <strong className="text-[#603132]">{activeExistingTask.title}</strong>
+                  {activeExistingTask.chapter ? ` · ${activeExistingTask.chapter}` : ''}
+                  {activeExistingTask.exercise ? ` · ${activeExistingTask.exercise}` : ''}.
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div>
+                <label htmlFor="task-title" className="block text-xs font-medium text-[#4A3E3A]">
+                  Task Title <span className="text-red-600">*</span>
+                </label>
+                <input
+                  id="task-title"
+                  type="text"
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="e.g. Fractions Exercise 4.2 — Word Problems"
+                  className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                />
+              </div>
+
+              {/* Smart Duplicate-Task Suggestion Helper (Non-destructive, never auto-merges) */}
+              {similarSuggestions.length > 0 ? (
+                <div className="rounded-xl border border-[#D7B56D] bg-[#FFFBEB] p-4 space-y-2.5">
+                  <div className="flex items-start gap-2.5">
+                    <GitMerge className="w-4 h-4 text-[#B45309] shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#603132]">
+                        Similar Class 5E task already exists — avoid duplicates?
+                      </p>
+                      <p className="text-xs text-[#6B5E58]">
+                        If this is the same homework or classwork, attach your pages directly so classmates can compare both versions side by side.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    {similarSuggestions.map((s) => (
+                      <div
+                        key={s.task.id}
+                        className="rounded-lg border border-[#E8E0D5] bg-white px-3 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#2C1B1B] truncate">
+                            {s.task.title}
+                          </p>
+                          <p className="text-[11px] text-[#6B5E58]">
+                            {formatAcademicDate(s.task.academic_date)} · {s.task.submission_count} uploads · {s.matchReasons.join(' · ')}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTaskMode('existing');
+                            setSelectedTaskId(s.task.id);
+                            setAcademicDate(s.task.academic_date);
+                            setSimilarSuggestions([]);
+                          }}
+                          className="min-h-[34px] px-3 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg whitespace-nowrap shrink-0"
+                        >
+                          Attach to this task
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label htmlFor="task-chapter" className="block text-xs font-medium text-[#4A3E3A]">
+                    Chapter (optional)
+                  </label>
+                  <input
+                    id="task-chapter"
+                    type="text"
+                    value={chapter}
+                    onChange={(e) => setChapter(e.target.value)}
+                    placeholder="e.g. Ch 4 Fractions"
+                    className="mt-1 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="task-exercise" className="block text-xs font-medium text-[#4A3E3A]">
+                    Exercise (optional)
+                  </label>
+                  <input
+                    id="task-exercise"
+                    type="text"
+                    value={exercise}
+                    onChange={(e) => setExercise(e.target.value)}
+                    placeholder="e.g. Ex 4.2"
+                    className="mt-1 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="task-pages" className="block text-xs font-medium text-[#4A3E3A]">
+                    Textbook Pages (optional)
+                  </label>
+                  <input
+                    id="task-pages"
+                    type="text"
+                    value={pageNumbers}
+                    onChange={(e) => setPageNumbers(e.target.value)}
+                    placeholder="e.g. 54-56"
+                    className="mt-1 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="task-questions" className="block text-xs font-medium text-[#4A3E3A]">
+                    Questions (optional)
+                  </label>
+                  <input
+                    id="task-questions"
+                    type="text"
+                    value={questionNumbers}
+                    onChange={(e) => setQuestionNumbers(e.target.value)}
+                    placeholder="e.g. Q1 to Q6"
+                    className="mt-1 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="task-instructions" className="block text-xs font-medium text-[#4A3E3A]">
+                  Teacher Instructions (optional)
+                </label>
+                <textarea
+                  id="task-instructions"
+                  rows={2}
+                  value={instructions}
+                  onChange={(e) => setInstructions(e.target.value)}
+                  placeholder="e.g. Draw diagrams neatly with pencil and submit notebook tomorrow."
+                  className="mt-1.5 w-full rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="submission-notes" className="block text-xs font-medium text-[#4A3E3A]">
+              Submission Note for Classmates (optional)
+            </label>
+            <input
+              id="submission-notes"
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="e.g. Includes Q4 diagram from blackboard"
+              className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+            />
+          </div>
+        </section>
+
+        {/* Step 2: Multi-Page Notebook Capture & Reordering */}
+        <section className="rounded-xl border border-[#E8E0D5] bg-white p-5 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-[#603132]">2. Notebook Page Photos</h2>
+              <p className="text-xs text-[#6B5E58]">
+                Select or photograph multiple pages (JPEG, PNG, WebP). Rotate sideways photos and verify page order before uploading.
+              </p>
+            </div>
+            <div>
+              <input
+                ref={fileInputRef}
+                id="notebook-file-input"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                onChange={(e) => handleFileSelect(e.target.files)}
+                className="sr-only"
+              />
+              <label
+                htmlFor="notebook-file-input"
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-lg bg-[#603132] px-4 py-2 text-sm font-semibold text-white hover:bg-[#4A2526] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Camera className="w-4 h-4" />
+                <span>{processingImages ? 'Optimising photos...' : 'Capture / Select Photos'}</span>
+              </label>
+            </div>
+          </div>
+
+          {images.length === 0 ? (
+            <label
+              htmlFor="notebook-file-input"
+              className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#D7B56D] bg-[#FAF8F5] px-6 py-10 text-center cursor-pointer hover:border-[#603132] hover:bg-[#F5EFE6]/60 transition-colors"
+            >
+              <Upload className="w-7 h-7 text-[#603132]" />
+              <p className="mt-3 text-sm font-semibold text-[#603132]">
+                Tap to take notebook photographs or choose from gallery
+              </p>
+              <p className="mt-1 text-xs text-[#6B5E58]">
+                Up to 20 pages · Automatic gentle compression keeps handwriting crisp
+              </p>
+            </label>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {images.map((img, idx) => (
+                <div
+                  key={img.id}
+                  className="rounded-xl border border-[#E8E0D5] bg-[#FAF8F5] p-3 flex flex-col gap-3"
+                >
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-[#603132] tabular-nums">
+                      Page {idx + 1}
+                    </span>
+                    <span className="text-[#6B5E58] font-mono tabular-nums">
+                      {formatBytes(img.compressedSize)}
+                    </span>
+                  </div>
+
+                  <div className="relative aspect-[3/4] rounded-lg bg-white border border-[#E8E0D5] overflow-hidden flex items-center justify-center">
+                    <img
+                      src={img.previewUrl}
+                      alt={`Notebook page ${idx + 1}`}
+                      style={{ transform: `rotate(${img.rotation}deg)` }}
+                      className="max-h-full max-w-full object-contain transition-transform duration-150"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => moveImage(idx, -1)}
+                        disabled={idx === 0}
+                        aria-label={`Move page ${idx + 1} left`}
+                        className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-[#E8E0D5] bg-white text-[#603132] hover:bg-[#F5EFE6] disabled:opacity-35"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moveImage(idx, 1)}
+                        disabled={idx === images.length - 1}
+                        aria-label={`Move page ${idx + 1} right`}
+                        className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-[#E8E0D5] bg-white text-[#603132] hover:bg-[#F5EFE6] disabled:opacity-35"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => rotateImage(img.id)}
+                        aria-label={`Rotate page ${idx + 1}`}
+                        className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-[#E8E0D5] bg-white text-[#603132] hover:bg-[#F5EFE6]"
+                      >
+                        <RotateCw className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewImg(img)}
+                        aria-label={`Preview page ${idx + 1} full screen`}
+                        className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-[#E8E0D5] bg-white text-[#603132] hover:bg-[#F5EFE6]"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeImage(img.id)}
+                      aria-label={`Remove page ${idx + 1}`}
+                      className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-red-200 bg-white text-red-700 hover:bg-red-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Step 3: Mandatory Upload Warning & Confirmation Checkbox (EXACT VERBATIM TEXT) */}
+        <section className="rounded-xl border border-[#FF9939]/60 bg-[#FFF7ED] p-5 sm:p-6 space-y-4">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-[#C2410C] shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-2">
+              <p className="text-sm font-semibold text-[#7C2D12] leading-relaxed">
+                {MANDATORY_UPLOAD_WARNING}
+              </p>
+              <p className="text-xs text-[#9A3412]/90">
+                Note: संग्रह (Sangrah) organises student-contributed notebook pages and does not guarantee academic correctness.
+              </p>
+            </div>
+          </div>
+
+          <label className="flex items-start gap-3 pt-3 border-t border-[#FF9939]/35 cursor-pointer">
+            <input
+              id="mandatory-confirmation-checkbox"
+              type="checkbox"
+              checked={confirmationChecked}
+              onChange={(e) => setConfirmationChecked(e.target.checked)}
+              className="mt-0.5 h-5 w-5 rounded border-[#D7B56D] text-[#603132] focus:ring-[#603132] shrink-0"
+            />
+            <span className="text-sm font-semibold text-[#603132] leading-snug">
+              {MANDATORY_UPLOAD_CHECKBOX_LABEL}
+            </span>
+          </label>
+        </section>
+
+        {submitting ? (
+          <div className="rounded-xl border border-[#E8E0D5] bg-white p-4 space-y-2">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#603132]">
+              <span>Uploading private notebook pages...</span>
+              <span className="font-mono tabular-nums">{uploadProgress}%</span>
+            </div>
+            <div className="h-2 rounded-full bg-[#F5EFE6] overflow-hidden">
+              <div
+                className="h-full bg-[#128807] transition-all duration-150"
+                style={{ width: `${uploadProgress}%` }}
+              />
+            </div>
+          </div>
+        ) : null}
+
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
+          <p className="text-xs text-[#6B5E58] tabular-nums">
+            {images.length} {images.length === 1 ? 'page' : 'pages'} ready · Academic date{' '}
+            {formatAcademicDate(
+              taskMode === 'existing' && activeExistingTask
+                ? activeExistingTask.academic_date
+                : academicDate
+            )}
+          </p>
+          <button
+            type="submit"
+            disabled={!confirmationChecked || images.length === 0 || submitting || processingImages}
+            className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-lg bg-[#128807] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#0E6E05] transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            <span>{submitting ? 'Submitting Work...' : 'Submit Notebook Work'}</span>
+          </button>
+        </div>
+      </form>
+
+      <ImageLightbox
+        imageUrl={previewImg?.previewUrl ?? null}
+        title={previewImg ? previewImg.originalName : ''}
+        initialRotation={previewImg?.rotation ?? 0}
+        onClose={() => setPreviewImg(null)}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,472 @@
+import type {
+  AccountStatus,
+  AuditLogRecord,
+  AuthSessionResponse,
+  ClassRecord,
+  DashboardSummary,
+  NotebookPageSelectionRecord,
+  PageSlotStatus,
+  PdfArchiveRecord,
+  PdfArchiveStatus,
+  PdfArchiveType,
+  PdfCompilationPayload,
+  ReportCategory,
+  ReportRecord,
+  ReportStatus,
+  SimilarTaskSuggestion,
+  StudentProfile,
+  SubjectRecord,
+  SubmissionRecord,
+  TaskRecord,
+} from '../types/classwork';
+
+// Held strictly in JS memory (never localStorage or sessionStorage)
+let memoryBearerToken: string | null = null;
+
+export function setMemoryBearerToken(token: string | null): void {
+  memoryBearerToken = token;
+}
+
+function buildHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'Classwork-App',
+    ...extra,
+  };
+  if (memoryBearerToken) {
+    headers.Authorization = `Bearer ${memoryBearerToken}`;
+  }
+  return headers;
+}
+
+async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers: buildHeaders(
+      init.body && !(init.body instanceof FormData)
+        ? { 'Content-Type': 'application/json', ...(init.headers as Record<string, string>) }
+        : (init.headers as Record<string, string>)
+    ),
+  });
+
+  const text = await res.text();
+  let data: unknown = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { error: text || `Request failed (${res.status})` };
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      typeof data === 'object' && data !== null && 'error' in data
+        ? String((data as { error: unknown }).error)
+        : `Request failed with status ${res.status}`;
+    throw new Error(errMsg);
+  }
+
+  return data as T;
+}
+
+export const api = {
+  // Auth
+  getSession(): Promise<AuthSessionResponse> {
+    return requestJson('/api/auth/session');
+  },
+
+  async bootstrapOwner(input: {
+    displayName: string;
+    email: string;
+    password: string;
+    inviteCode: string;
+  }): Promise<{ user: StudentProfile; token: string }> {
+    const res = await requestJson<{ user: StudentProfile; token: string }>(
+      '/api/auth/bootstrap-owner',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+    setMemoryBearerToken(res.token);
+    return res;
+  },
+
+  async registerStudent(input: {
+    inviteCode: string;
+    displayName: string;
+    rollNumber: string;
+    password: string;
+  }): Promise<{ user: StudentProfile; token: string }> {
+    const res = await requestJson<{ user: StudentProfile; token: string }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setMemoryBearerToken(res.token);
+    return res;
+  },
+
+  async login(input: {
+    identifier: string;
+    password: string;
+  }): Promise<{ user: StudentProfile; token: string }> {
+    const res = await requestJson<{ user: StudentProfile; token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setMemoryBearerToken(res.token);
+    return res;
+  },
+
+  async logout(): Promise<void> {
+    await requestJson('/api/auth/logout', { method: 'POST' });
+    setMemoryBearerToken(null);
+  },
+
+  changePassword(input: {
+    currentPassword: string;
+    newPassword: string;
+  }): Promise<{ ok: boolean }> {
+    return requestJson('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async firebaseLogin(idToken: string): Promise<
+    | { needsClassJoin: false; user: StudentProfile; token: string }
+    | { needsClassJoin: true; firebaseUser: { email: string | null; name: string | null } }
+  > {
+    const res = await requestJson<
+      | { needsClassJoin: false; user: StudentProfile; token: string }
+      | { needsClassJoin: true; firebaseUser: { email: string | null; name: string | null } }
+    >('/api/auth/firebase-login', {
+      method: 'POST',
+      body: JSON.stringify({ idToken }),
+    });
+    if (!res.needsClassJoin) {
+      setMemoryBearerToken(res.token);
+    }
+    return res;
+  },
+
+  async firebaseJoin(input: {
+    idToken: string;
+    inviteCode: string;
+    displayName: string;
+    rollNumber: string;
+  }): Promise<{ user: StudentProfile; token: string }> {
+    const res = await requestJson<{ user: StudentProfile; token: string }>('/api/auth/firebase-join', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setMemoryBearerToken(res.token);
+    return res;
+  },
+
+  // Dashboard & Subjects
+  getDashboard(date: string): Promise<DashboardSummary> {
+    return requestJson(`/api/dashboard?date=${encodeURIComponent(date)}`);
+  },
+
+  getSubjects(): Promise<{ subjects: SubjectRecord[] }> {
+    return requestJson('/api/subjects');
+  },
+
+  // Tasks
+  listTasks(params: Record<string, string | undefined> = {}): Promise<{ tasks: TaskRecord[] }> {
+    const sp = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v) sp.set(k, v);
+    });
+    const qs = sp.toString();
+    return requestJson(`/api/tasks${qs ? `?${qs}` : ''}`);
+  },
+
+  getTaskDetail(taskId: string): Promise<{ task: TaskRecord }> {
+    return requestJson(`/api/tasks/${encodeURIComponent(taskId)}`);
+  },
+
+  findSimilarTasks(params: {
+    subjectId: string;
+    academicDate: string;
+    title: string;
+    chapter?: string;
+    exercise?: string;
+  }): Promise<{ suggestions: SimilarTaskSuggestion[] }> {
+    const sp = new URLSearchParams({
+      subjectId: params.subjectId,
+      academicDate: params.academicDate,
+      title: params.title,
+    });
+    if (params.chapter) sp.set('chapter', params.chapter);
+    if (params.exercise) sp.set('exercise', params.exercise);
+    return requestJson(`/api/tasks/similar?${sp.toString()}`);
+  },
+
+  updateTask(
+    taskId: string,
+    updates: {
+      academic_date?: string;
+      title?: string;
+      subject_id?: string;
+      chapter?: string | null;
+      exercise?: string | null;
+      page_numbers?: string | null;
+      question_numbers?: string | null;
+      instructions?: string | null;
+      date_change_reason?: string;
+    }
+  ): Promise<{ task: TaskRecord }> {
+    return requestJson(`/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  },
+
+  mergeTasks(input: {
+    sourceTaskId: string;
+    targetTaskId: string;
+    reason?: string;
+  }): Promise<{ task: TaskRecord }> {
+    return requestJson('/api/tasks/merge', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  finaliseTask(taskId: string, finalised: boolean): Promise<{ task: TaskRecord }> {
+    return requestJson(`/api/tasks/${encodeURIComponent(taskId)}/finalise`, {
+      method: 'POST',
+      body: JSON.stringify({ finalised }),
+    });
+  },
+
+  // Submissions
+  listSubmissions(
+    params: Record<string, string | undefined> = {}
+  ): Promise<{ submissions: SubmissionRecord[] }> {
+    const sp = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v) sp.set(k, v);
+    });
+    const qs = sp.toString();
+    return requestJson(`/api/submissions${qs ? `?${qs}` : ''}`);
+  },
+
+  uploadSubmissionWithProgress(
+    formData: FormData,
+    onProgress: (percent: number) => void
+  ): Promise<{ submission: SubmissionRecord; taskId: string }> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/submissions');
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('X-Requested-With', 'Classwork-App');
+      if (memoryBearerToken) {
+        xhr.setRequestHeader('Authorization', `Bearer ${memoryBearerToken}`);
+      }
+
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable) {
+          onProgress(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+        }
+      };
+
+      xhr.onload = () => {
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 200 && xhr.status < 300) {
+            onProgress(100);
+            resolve(parsed);
+          } else {
+            reject(new Error(parsed.error || `Upload failed (${xhr.status})`));
+          }
+        } catch {
+          reject(new Error(`Upload failed (${xhr.status})`));
+        }
+      };
+
+      xhr.onerror = () => {
+        reject(new Error('Network error while uploading notebook pages. Your form data was preserved.'));
+      };
+
+      xhr.send(formData);
+    });
+  },
+
+  moderateSubmission(
+    submissionId: string,
+    updates: { is_hidden: boolean; hidden_reason?: string | null }
+  ): Promise<{ submission: SubmissionRecord }> {
+    return requestJson(`/api/submissions/${encodeURIComponent(submissionId)}/moderate`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  },
+
+  deleteSubmission(submissionId: string, reason?: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/submissions/${encodeURIComponent(submissionId)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ reason }),
+    });
+  },
+
+  // Digital Notebook
+  selectNotebookPage(
+    taskId: string,
+    slotNumber: number,
+    payload: {
+      submissionPageId?: string | null;
+      rotationOverride?: number;
+      slotStatus?: PageSlotStatus;
+      includeInCompilation?: boolean;
+      note?: string | null;
+      reason?: string | null;
+      actionType?:
+        | 'select'
+        | 'replace'
+        | 'restore'
+        | 'rotate'
+        | 'remove_from_compilation'
+        | 'mark_missing'
+        | 'mark_needs_replacement'
+        | 'student_suggestion';
+    }
+  ): Promise<{ selection: NotebookPageSelectionRecord }> {
+    return requestJson(
+      `/api/notebook/tasks/${encodeURIComponent(taskId)}/slots/${slotNumber}/select`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  addNotebookSlot(taskId: string, note?: string): Promise<{ selection: NotebookPageSelectionRecord }> {
+    return requestJson(`/api/notebook/tasks/${encodeURIComponent(taskId)}/slots`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    });
+  },
+
+  reorderNotebookSlots(
+    taskId: string,
+    orderedSelectionIds: string[]
+  ): Promise<{ selections: NotebookPageSelectionRecord[] }> {
+    return requestJson(`/api/notebook/tasks/${encodeURIComponent(taskId)}/slots/reorder`, {
+      method: 'PUT',
+      body: JSON.stringify({ orderedSelectionIds }),
+    });
+  },
+
+  restorePageVersion(
+    historyId: string,
+    reason?: string
+  ): Promise<{ selection: NotebookPageSelectionRecord }> {
+    return requestJson(`/api/notebook/history/${encodeURIComponent(historyId)}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  },
+
+  // Reports
+  listReports(): Promise<{ reports: ReportRecord[] }> {
+    return requestJson('/api/reports');
+  },
+
+  createReport(input: {
+    taskId: string;
+    submissionId: string;
+    submissionPageId?: string | null;
+    reasonCategory: ReportCategory;
+    details: string;
+  }): Promise<{ report: ReportRecord }> {
+    return requestJson('/api/reports', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  reviewReport(
+    reportId: string,
+    updates: { status: ReportStatus; owner_note?: string | null }
+  ): Promise<{ report: ReportRecord }> {
+    return requestJson(`/api/reports/${encodeURIComponent(reportId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  },
+
+  // PDF Compilation & Archive
+  listPdfArchives(): Promise<{ archives: PdfArchiveRecord[] }> {
+    return requestJson('/api/pdfs');
+  },
+
+  getPdfCompilationPayload(params: {
+    pdfType: PdfArchiveType;
+    academicDate?: string | null;
+    subjectId?: string | null;
+  }): Promise<PdfCompilationPayload> {
+    const sp = new URLSearchParams({ pdfType: params.pdfType });
+    if (params.academicDate) sp.set('academicDate', params.academicDate);
+    if (params.subjectId) sp.set('subjectId', params.subjectId);
+    return requestJson(`/api/pdfs/compile?${sp.toString()}`);
+  },
+
+  publishPdfArchive(formData: FormData): Promise<{ archive: PdfArchiveRecord }> {
+    return requestJson('/api/pdfs/publish', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+
+  updatePdfArchiveStatus(
+    archiveId: string,
+    status: PdfArchiveStatus
+  ): Promise<{ archive: PdfArchiveRecord }> {
+    return requestJson(`/api/pdfs/${encodeURIComponent(archiveId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+  },
+
+  // Owner Admin
+  listStudents(): Promise<{ students: StudentProfile[] }> {
+    return requestJson('/api/admin/students');
+  },
+
+  updateStudent(
+    studentId: string,
+    updates: { display_name?: string; roll_number?: string; status?: AccountStatus }
+  ): Promise<{ student: StudentProfile }> {
+    return requestJson(`/api/admin/students/${encodeURIComponent(studentId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  },
+
+  updateSubject(
+    subjectId: string,
+    updates: { name?: string; short_name?: string; is_active?: boolean }
+  ): Promise<{ subject: SubjectRecord }> {
+    return requestJson(`/api/admin/subjects/${encodeURIComponent(subjectId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  },
+
+  updateClassSettings(updates: {
+    description?: string | null;
+    academic_year?: string;
+    invite_code?: string;
+  }): Promise<{ classInfo: ClassRecord }> {
+    return requestJson('/api/admin/class', {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  },
+
+  listAuditLogs(limit: number = 120): Promise<{ logs: AuditLogRecord[] }> {
+    return requestJson(`/api/admin/audit-logs?limit=${limit}`);
+  },
+};

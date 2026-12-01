@@ -1,0 +1,6 @@
+{
+  "name": "Classwork",
+  "description": "Private Class 5 Digital Notebook and School Work Archive for organising daily classroom work, comparing notebook submissions, curating final pages, and generating A4 study PDFs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
