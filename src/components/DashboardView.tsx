@@ -9,7 +9,8 @@ import {
 } from 'lucide-react';
 import type { DashboardSummary, StudentProfile } from '../types/classwork';
 import emptyArchiveBooks from '../assets/images/empty_archive_books_1796037651926.jpg';
-import kvsCampusHero from '../assets/images/kvs_campus_hero_1796037651996.jpg';
+import userSchoolHero from '../assets/images/user_school_hero.png';
+import userDashboardUpload from '../assets/images/user_dashboard_upload.webp';
 import { api } from '../services/api';
 import { formatAcademicDate, formatIstTimestamp } from '../utils/academicDate';
 import { formatBytes } from '../utils/notebookRules';
@@ -103,8 +104,8 @@ export function DashboardView({
 
           <div className="hidden lg:block lg:col-span-4 relative border-l border-[#E8E0D5]">
             <img
-              src={kvsCampusHero}
-              alt="KV New Cantt Prayagraj morning study atmosphere"
+              src={userSchoolHero}
+              alt="Kendriya Vidyalaya New Cantt Prayagraj school entrance facade"
               className="h-full w-full object-cover min-h-[168px]"
             />
           </div>
@@ -190,6 +191,38 @@ export function DashboardView({
           </>
         )}
       </div>
+
+      {/* Daily Work Upload Spotlight Banner */}
+      <section className="rounded-2xl border border-[#E8E0D5] bg-white overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+        <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-center space-y-4">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#FAF8F5] border border-[#E8E0D5] text-xs font-semibold text-[#603132] w-fit">
+            <span>KV New Cantt · Class 5E Archive</span>
+          </div>
+          <h2 className="text-xl sm:text-2xl font-bold text-[#603132] leading-tight">
+            Share Today's Classwork &amp; Homework Pages
+          </h2>
+          <p className="text-sm text-[#6B5E58] leading-relaxed">
+            Attended school today? Photograph your notebook pages clearly so absent classmates can catch up on all exercises, blackboard diagrams, and homework assignments.
+          </p>
+          <div>
+            <button
+              type="button"
+              onClick={() => onNavigate('upload')}
+              className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#128807] hover:bg-[#0E6E05] rounded-lg transition-colors whitespace-nowrap shadow-xs"
+            >
+              <Upload className="w-4 h-4" />
+              <span>Upload Notebook Pages Now</span>
+            </button>
+          </div>
+        </div>
+        <div className="lg:col-span-5 border-t lg:border-t-0 lg:border-l border-[#E8E0D5] bg-[#FAF8F5] relative overflow-hidden flex items-center justify-center">
+          <img
+            src={userDashboardUpload}
+            alt="Kendriya Vidyalaya New Cantt campus grounds and assembly stage"
+            className="w-full h-full aspect-[16/9] object-cover"
+          />
+        </div>
+      </section>
 
       {/* Six Class 5E Subject Cards */}
       <section aria-labelledby="subjects-heading">

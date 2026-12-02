@@ -106,3 +106,17 @@ export async function signOutFirebase(): Promise<void> {
     // Ignore sign-out errors if no active Firebase session
   }
 }
+
+export function formatAuthError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes('auth/unauthorized-domain') || msg.includes('unauthorized-domain')) {
+    return 'Google Sign-In is restricted for this domain. Please add this web URL to your Firebase Console under Authentication -> Settings -> Authorized Domains, or sign in below with your Class 5E roll number and password.';
+  }
+  if (msg.includes('auth/popup-blocked') || msg.includes('popup-closed-by-user')) {
+    return 'The sign-in popup was closed or blocked by your browser. Please allow popups or use your roll number and password to sign in.';
+  }
+  if (msg.includes('auth/invalid-credential') || msg.includes('wrong-password') || msg.includes('user-not-found')) {
+    return 'Invalid email or password. Please check your credentials or use your Class 5E roll number.';
+  }
+  return msg;
+}

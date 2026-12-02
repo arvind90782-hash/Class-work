@@ -12,7 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { SimilarTaskSuggestion, SubjectRecord, TaskRecord } from '../types/classwork';
-import studentNotebookDesk from '../assets/images/student_notebook_desk_1796037650764.jpg';
+import userDashboardUpload from '../assets/images/user_dashboard_upload.webp';
 import { api } from '../services/api';
 import { formatAcademicDate, getTodayIstDate } from '../utils/academicDate';
 import {
@@ -315,9 +315,9 @@ export function UploadWorkView({
         </div>
         <div className="hidden md:block md:col-span-4 border-l border-[#E8E0D5]">
           <img
-            src={studentNotebookDesk}
-            alt="Open Class 5E notebook neatly arranged on a sunlit study desk"
-            className="h-full w-full object-cover max-h-40"
+            src={userDashboardUpload}
+            alt="Kendriya Vidyalaya New Cantt campus grounds and assembly stage"
+            className="w-full h-full aspect-[16/9] object-cover"
           />
         </div>
       </div>

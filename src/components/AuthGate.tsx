@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Clock, KeyRound, Lock, LogOut, Mail, RefreshCw, ShieldCheck, UserPlus } from 'lucide-react';
 import type { AuthSessionResponse, StudentProfile } from '../types/classwork';
-import kvsCampusHero from '../assets/images/kvs_campus_hero_1796037651996.jpg';
+import userSchoolHero from '../assets/images/user_school_hero.png';
 import { api } from '../services/api';
 import {
+  formatAuthError,
   isFirebaseClientConfigured,
   registerWithFirebaseEmail,
   signInWithFirebaseEmail,
@@ -153,7 +154,7 @@ export function AuthGate({
         await onAuthenticated(res.user);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Firebase Google sign-in failed');
+      setError(formatAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -174,7 +175,7 @@ export function AuthGate({
       setPendingFirebaseJoin(null);
       await onAuthenticated(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to join Class 5E');
+      setError(formatAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -204,7 +205,7 @@ export function AuthGate({
       const res = await api.login({ identifier, password: loginPassword });
       await onAuthenticated(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in');
+      setError(formatAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -235,7 +236,7 @@ export function AuthGate({
       });
       await onAuthenticated(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to register');
+      setError(formatAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -298,9 +299,9 @@ export function AuthGate({
             {/* Custom editorial campus illustration */}
             <div className="mt-6 rounded-xl overflow-hidden border border-[#D7B56D]/35 bg-[#4A2526]">
               <img
-                src={kvsCampusHero}
-                alt="Morning courtyard view inspired by Kendriya Vidyalaya New Cantt Prayagraj"
-                className="w-full h-40 sm:h-44 object-cover"
+                src={userSchoolHero}
+                alt="Kendriya Vidyalaya New Cantt Prayagraj school entrance facade"
+                className="w-full aspect-[16/9] object-cover"
               />
             </div>
 
