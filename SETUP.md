@@ -6,7 +6,7 @@
 
 ## 1. Environment Variables
 
-Copy `.env.example` to `.env` (for local development) or add these keys in **AI Studio Secrets** / **Vercel Project Settings → Environment Variables**. Never commit real secrets to Git.
+Copy `.env.example` to `.env` (for local development) or add these keys in **AI Studio Secrets** / **Vercel Project Settings → Environment Variables**. Never commit real secrets to Git. Quote `.env` values containing `#` or spaces, for example `OWNER_INITIAL_PASSWORD="your-password#suffix"`.
 
 ### Supabase Database & Private Storage
 | Variable | Scope | Purpose |
@@ -39,14 +39,14 @@ Copy `.env.example` to `.env` (for local development) or add these keys in **AI 
 | `SESSION_SECRET` | Server only (Secret) | Strong random hex string (64 chars) used to sign private HTTP-only sessions |
 | `APP_URL` | Server | Public deployment URL |
 
-> **Local Preview Fallback**: When Supabase environment variables are absent, the backend automatically uses a persistent local 11-table SQLite relational database (`node:sqlite`) and confined local private storage with short-lived HMAC-signed URLs so every feature works end-to-end immediately.
+> **Local Preview Fallback**: When Supabase environment variables are absent, local development uses persistent SQLite and local private storage. Vercel never falls back to temporary storage: it returns a clear configuration or schema error until Supabase is ready. This keeps local and live data from silently splitting. Set `OWNER_INITIAL_PASSWORD` to provision the configured owner; the application has no default owner password.
 
 ---
 
 ## 2. Supabase Database & Private Storage Migration
 
 1. Open your Supabase Dashboard → **SQL Editor**.
-2. Execute the migrations in order: `supabase/migrations/0001_initial_schema.sql`, then `supabase/migrations/0002_student_contact.sql`.
+2. Execute the migrations in order: `supabase/migrations/0001_initial_schema.sql`, then `supabase/migrations/0002_student_contact.sql`. Migration `0001` upgrades the previous Classwork table layout in place and carries forward existing student, submission, and page-selection records.
    - Creates all **11 related tables** (`classes`, `students` with `firebase_uid`, `subjects`, `tasks`, `submissions`, `submission_pages`, `notebook_page_selections`, `page_version_history`, `reports`, `daily_pdf_archives`, `audit_logs`).
    - Seeds **Class 5E** and the **exact 6 subjects** (`English`, `EVS / TWAU — The World Around Us`, `Hindi`, `Mathematics`, `Computer`, `Music`).
    - Enables **Row Level Security (RLS)** on every table and creates two **private** Storage buckets (`notebook-pages` and `pdf-archives`).

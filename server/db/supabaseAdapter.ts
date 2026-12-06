@@ -137,7 +137,8 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   private async upsertSupabaseAuthUser(
     email: string,
     password: string,
-    metadata: Record<string, unknown>
+    metadata: Record<string, unknown>,
+    updateExistingPassword = true
   ): Promise<string> {
     const normalizedEmail = email.trim().toLowerCase();
     const { data: created, error: createErr } = await this.admin.auth.admin.createUser({
@@ -165,6 +166,10 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       );
       if (!existing) {
         throw new Error(createErr?.message || 'Auth user already exists but could not be located.');
+      }
+
+      if (!updateExistingPassword) {
+        return existing.id;
       }
 
       const { error: updateErr } = await this.admin.auth.admin.updateUserById(existing.id, {
@@ -199,10 +204,12 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const ownerEmail = (process.env.OWNER_EMAIL?.trim() || 'classwork.admin@gmail.com').toLowerCase();
     const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || 'Nishant singh';
 
-    const authUserId = await this.upsertSupabaseAuthUser(ownerEmail, ownerPassword, {
-      display_name: displayName,
-      role: 'owner',
-    });
+    const authUserId = await this.upsertSupabaseAuthUser(
+      ownerEmail,
+      ownerPassword,
+      { display_name: displayName, role: 'owner' },
+      false
+    );
 
     const { data: existingOwner } = await this.admin
       .from('students')
