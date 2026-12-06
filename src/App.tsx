@@ -74,6 +74,7 @@ export default function App() {
   const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
 
   const [activeTab, setActiveTab] = useState<NavTab>(getInitialTab);
+  const [sectionDirection, setSectionDirection] = useState<'forward' | 'backward'>('forward');
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIstDate());
 
   // Cross-view contextual navigation handoffs
@@ -90,6 +91,9 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   function navigateToTab(tab: NavTab) {
+    if (tab !== activeTab) {
+      setSectionDirection(NAV_TABS.indexOf(tab) >= NAV_TABS.indexOf(activeTab) ? 'forward' : 'backward');
+    }
     setActiveTab(tab);
     const url = new URL(window.location.href);
     if (tab === 'dashboard') url.searchParams.delete('section');
@@ -102,11 +106,12 @@ export default function App() {
   useEffect(() => {
     const syncTabFromUrl = () => {
       const requested = getInitialTab();
+      setSectionDirection(NAV_TABS.indexOf(requested) >= NAV_TABS.indexOf(activeTab) ? 'forward' : 'backward');
       setActiveTab(requested);
     };
     window.addEventListener('popstate', syncTabFromUrl);
     return () => window.removeEventListener('popstate', syncTabFromUrl);
-  }, []);
+  }, [activeTab]);
 
   const pushToast = useCallback((type: 'success' | 'error' | 'info', text: string) => {
     const id = crypto.randomUUID();
@@ -471,7 +476,7 @@ export default function App() {
         </header>
 
         <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
-          <div key={activeTab} className="section-enter" data-section={activeTab}>
+          <div key={activeTab} className="section-enter" data-section={activeTab} data-direction={sectionDirection}>
           {activeTab === 'dashboard' ? (
             <DashboardView
               user={user}
