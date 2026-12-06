@@ -64,18 +64,33 @@ export class SqliteClassworkRepository implements ClassworkRepository {
   private readonly supabaseSchemaPending: boolean;
   private readonly supabaseSchemaMessage: string | null;
 
+  public static resolveDefaultDbPath(): string {
+    if (process.env.CLASSWORK_DB_PATH) return process.env.CLASSWORK_DB_PATH;
+    if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+      return path.join('/tmp', '.classwork_data', 'classwork.db');
+    }
+    try {
+      const defaultDir = path.resolve(process.cwd(), '.classwork_data');
+      fs.mkdirSync(defaultDir, { recursive: true });
+      return path.join(defaultDir, 'classwork.db');
+    } catch {
+      return path.join('/tmp', '.classwork_data', 'classwork.db');
+    }
+  }
+
   constructor(
     storage: PrivateStorageService,
     missingEnvVars: string[],
-    dbFilePath: string = path.resolve(process.cwd(), '.classwork_data', 'classwork.db'),
+    dbFilePath?: string,
     options?: { supabaseSchemaPending?: boolean; supabaseSchemaMessage?: string | null }
   ) {
     this.storage = storage;
     this.missingEnvVars = missingEnvVars;
     this.supabaseSchemaPending = Boolean(options?.supabaseSchemaPending);
     this.supabaseSchemaMessage = options?.supabaseSchemaMessage ?? null;
-    fs.mkdirSync(path.dirname(dbFilePath), { recursive: true });
-    this.db = new DatabaseSync(dbFilePath);
+    const resolvedDbPath = dbFilePath || SqliteClassworkRepository.resolveDefaultDbPath();
+    fs.mkdirSync(path.dirname(resolvedDbPath), { recursive: true });
+    this.db = new DatabaseSync(resolvedDbPath);
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.initializeSchema();

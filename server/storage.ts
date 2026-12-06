@@ -28,8 +28,22 @@ export interface PrivateStorageService {
 export class LocalPrivateStorageService implements PrivateStorageService {
   private readonly baseDir: string;
 
-  constructor(baseDir: string = path.resolve(process.cwd(), '.classwork_storage')) {
-    this.baseDir = baseDir;
+  public static resolveDefaultStorageDir(): string {
+    if (process.env.CLASSWORK_STORAGE_DIR) return process.env.CLASSWORK_STORAGE_DIR;
+    if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+      return path.join('/tmp', '.classwork_storage');
+    }
+    try {
+      const defaultDir = path.resolve(process.cwd(), '.classwork_storage');
+      fs.mkdirSync(defaultDir, { recursive: true });
+      return defaultDir;
+    } catch {
+      return path.join('/tmp', '.classwork_storage');
+    }
+  }
+
+  constructor(baseDir?: string) {
+    this.baseDir = baseDir || LocalPrivateStorageService.resolveDefaultStorageDir();
     fs.mkdirSync(path.join(this.baseDir, 'notebook-pages'), { recursive: true });
     fs.mkdirSync(path.join(this.baseDir, 'pdf-archives'), { recursive: true });
   }

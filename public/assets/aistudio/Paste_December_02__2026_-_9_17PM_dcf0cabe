@@ -1,0 +1,1060 @@
+Act as a Senior Full-Stack Engineer, Production Reliability Engineer, UI/UX Designer, Firebase Authentication Specialist, Supabase Architect, Security Engineer, and Performance Optimization Specialist.
+
+PROJECT: SANGRAH
+A student-created Class 5E Digital Notebook and Daily Schoolwork Archive.
+
+MY MAIN OBJECTIVE:
+
+I want you to perform a complete, deep, file-by-file and page-by-page inspection of my existing website, identify the actual root causes of errors, fix the problems in the existing codebase, improve the entire user experience, and make the website production-ready for deployment through GitHub and Vercel.
+
+Do not just provide advice or a checklist. Inspect the available source code and implement the necessary changes wherever possible.
+
+IMPORTANT: This is an existing project. Do not unnecessarily rebuild it from scratch.
+
+==================================================
+1. NON-NEGOTIABLE RULES
+==================================================
+
+1. Preserve all existing user data, database records, uploaded notebook pages, images, logos, and existing content.
+
+2. Do not replace, regenerate, redesign, delete, or modify the actual contents of my existing image assets.
+
+3. You may improve image loading, sizing, responsive behavior, lazy loading, and asset references without changing the original image files.
+
+4. Preserve the existing project architecture wherever reasonably possible.
+
+5. Do not introduce unnecessary dependencies or heavy libraries.
+
+6. Do not create fake functionality, fake statistics, demo accounts, or decorative settings that do not actually work.
+
+7. Never expose developer-oriented technical information to ordinary students.
+
+8. Never expose API secrets, private keys, service-role keys, access tokens, passwords, or internal configuration.
+
+9. Do not disable authentication, authorization, database security, RLS, or validation just to make the application work.
+
+10. Do not delete existing migrations, tables, buckets, records, or database policies.
+
+11. Do not run destructive database operations or production migrations without verified backups and an explicit safe deployment procedure.
+
+12. Do not claim that an error has been fixed unless the relevant functionality has actually been tested.
+
+13. Do not silently replace a failed backend with a local-only system while presenting it as a fully functioning shared portal.
+
+14. Do not perform unnecessary changes to GitHub branches, merge pull requests, or overwrite the main branch.
+
+15. If something cannot be completed because access to Firebase Console, Supabase, or Vercel is unavailable, clearly identify the blocker and provide the exact manual configuration required.
+
+16. Prioritize reliability and functionality over adding more visual effects.
+
+==================================================
+2. COMPLETE PROJECT AUDIT
+==================================================
+
+Before making changes, inspect the entire project.
+
+Inspect:
+
+- All source folders and files.
+- All application routes and pages.
+- Components and reusable UI elements.
+- Authentication implementation.
+- Firebase configuration and authentication providers.
+- Supabase client configuration.
+- Database migrations and current schema assumptions.
+- Storage bucket configuration.
+- RLS policies and authorization checks.
+- User roles and permission logic.
+- Upload and download functionality.
+- PDF generation functionality.
+- Admin dashboard and user dashboard.
+- User settings and admin settings.
+- Environment variables and their usage.
+- Vite configuration.
+- React configuration and routing.
+- Package dependencies and scripts.
+- Vercel configuration.
+- Existing error handling.
+- Existing loading states.
+- Existing images and asset references.
+
+Create an internal dependency map to understand how authentication, routing, database access, storage, and UI initialization depend on each other.
+
+Find the actual cause of each issue instead of applying random fixes.
+
+Pay special attention to:
+
+- Infinite loading screens.
+- Blank pages.
+- Authentication initialization failures.
+- Broken login buttons.
+- Incorrect environment variables.
+- Missing backend configuration.
+- Broken image URLs.
+- Runtime errors.
+- Failed API requests.
+- Incorrect route handling.
+- React rendering errors.
+- Incorrect loading-state management.
+
+Prepare a severity-based report:
+
+CRITICAL: Prevents website loading, authentication, data access, or security.
+
+HIGH: Important functionality is broken.
+
+MEDIUM: Causes inconsistent behavior or poor UX.
+
+LOW: Visual, accessibility, and minor usability issues.
+
+After identifying the problems, fix them in a safe order.
+
+==================================================
+3. FIX THE VERCEL PRODUCTION DEPLOYMENT
+==================================================
+
+My website works properly in the Google AI Studio preview, but the version deployed through GitHub and Vercel sometimes only displays a loading screen or a nearly blank page.
+
+This is a critical issue.
+
+Do not assume that working in the AI Studio preview means it will work in production.
+
+Inspect the differences between the preview environment and a real Vercel production environment.
+
+Check and fix:
+
+A. Vite and production build
+
+- Verify the actual Vite build configuration.
+- Verify the production output directory.
+- Verify package.json scripts.
+- Verify dependencies and package-lock consistency.
+- Check for missing imports and incorrect file paths.
+- Check case-sensitive file references.
+- Check asset path resolution.
+- Check incorrect development-only URLs.
+- Check incorrect base paths.
+- Check production-only runtime errors.
+- Check lazy-loaded route chunks.
+
+B. Vercel deployment
+
+- Verify the correct build command.
+- Verify the correct output directory.
+- Verify the framework configuration.
+- Verify environment-variable requirements.
+- Check whether client-side routing requires SPA fallback rewrites.
+- Check direct navigation to internal pages.
+- Check refresh behavior on internal routes.
+- Check whether static assets return valid responses.
+- Check whether any required resource is being loaded from the AI Studio preview environment.
+
+C. Environment configuration
+
+Inspect every environment variable used by the application.
+
+Create or update a safe .env.example containing variable names and descriptions only.
+
+Never expose real secret values.
+
+Clearly identify which environment variables must be configured in Vercel Production, Preview, and Development environments.
+
+Do not expose server-side secrets through VITE_ variables.
+
+Firebase's browser configuration and public Supabase publishable/anon credentials must be distinguished from privileged secrets. Never place a Supabase service-role key in browser code.
+
+If required configuration is missing, fail gracefully with a useful setup diagnostic for the administrator instead of keeping the application stuck on an infinite loading screen.
+
+D. Preview-only assets
+
+Inspect all image and asset references.
+
+One existing supplied asset reference uses an AI Studio preview host similar to:
+
+https://ais-dev-...run.app/src/assets/images/user_school_hero.png
+
+Do not assume that this URL will work after deployment.
+
+If the actual image file exists inside the project, preserve the original image and update its reference to a proper Vite-managed local asset or public asset path.
+
+Search the entire codebase for preview-only hostnames and replace inappropriate production references.
+
+Do not modify the source image itself.
+
+E. Production verification
+
+Build the application using the actual production build process.
+
+Run all available checks, including:
+
+- Build.
+- Type checking.
+- Linting.
+- Existing automated tests.
+- Route and asset checks.
+- Authentication flow checks where credentials are available.
+
+Do not report that the Vercel deployment is fully verified just because the local build succeeds.
+
+==================================================
+4. FIX FIREBASE AUTHENTICATION PROPERLY
+==================================================
+
+The website currently shows:
+
+Firebase: Error (auth/unauthorized-domain)
+
+Inspect the complete authentication flow.
+
+Check:
+
+- Firebase initialization.
+- Authentication provider configuration.
+- Google sign-in implementation.
+- Popup versus redirect behavior.
+- Redirect result handling.
+- Auth state initialization.
+- Existing email/password or roll-number authentication.
+- User session persistence.
+- Authentication loading states.
+- Authentication error handling.
+- Role-based route protection.
+- Sign-out behavior.
+
+The authorized-domain configuration must support the actual website hostname.
+
+Important:
+Adding a domain to Firebase Console may require a manual action. Do not pretend that a code change can authorize a domain in Firebase Console.
+
+Identify the exact hostnames that need to be added for production and any required preview environment.
+
+Do not bypass the authorization requirement.
+
+Improve all authentication error messages so ordinary students never see Firebase error codes.
+
+Examples:
+
+Instead of:
+Firebase: Error (auth/unauthorized-domain)
+
+Show:
+"Google sign-in is currently unavailable for this website. Please try the alternative sign-in method."
+
+Instead of:
+auth/network-request-failed
+
+Show:
+"Your internet connection seems unstable. Please check your connection and try again."
+
+Instead of:
+auth/popup-closed-by-user
+
+Show:
+"Sign-in was cancelled. You can try again whenever you're ready."
+
+Map all relevant Firebase errors to appropriate user-friendly messages.
+
+Do not display "Firebase" as part of the login button label.
+
+The button should simply say:
+
+"Continue with Google"
+
+Keep alternative roll-number login only if it is genuinely supported by the existing backend.
+
+Do not create an authentication bypass or insecure fallback login.
+
+==================================================
+5. REMOVE ALL DEVELOPER-ORIENTED TEXT FROM THE USER INTERFACE
+==================================================
+
+Perform a complete scan of all visible text throughout the website.
+
+Inspect:
+
+- Landing page.
+- Login page.
+- Dashboard.
+- Subject pages.
+- Notebook pages.
+- Upload screens.
+- PDF screens.
+- Profile.
+- Settings.
+- Admin dashboard.
+- Forms.
+- Modals.
+- Dialogs.
+- Buttons.
+- Tooltips.
+- Toast notifications.
+- Empty states.
+- Loading screens.
+- Error screens.
+- Confirmation messages.
+- Mobile layouts.
+
+The following developer-oriented information must never appear in the normal student-facing interface:
+
+- Firebase Authentication active.
+- Continue with Google (Firebase).
+- Use Firebase Email Login.
+- Vite.
+- React errors.
+- Supabase migration filenames.
+- SQL schema names.
+- Environment variable names.
+- Database connection details.
+- API endpoint errors.
+- Raw stack traces.
+- Internal backend modes.
+- Internal storage bucket names.
+- Developer debugging information.
+- Internal system status messages.
+
+For example, remove or replace messages similar to:
+
+"Active in Local Private Archive mode until Supabase migration 0001_initial_schema.sql is applied. Firebase Authentication active."
+
+Students should never need to understand any of that.
+
+If backend connectivity is unavailable, show:
+
+"We're having trouble connecting right now. Your work has not been submitted. Please try again shortly."
+
+If a page cannot load:
+
+"This page couldn't load right now. Please try again."
+
+If an action succeeds:
+
+"Your changes have been saved."
+
+If there is no content:
+
+"No notebook pages here yet. New classwork will appear here when available."
+
+Build a centralized, consistent user-friendly message system.
+
+Keep technical diagnostics in a restricted administrator diagnostics area or secure logs, never inside the normal student interface.
+
+The interface should always tell the user:
+
+- What happened.
+- Whether their work was saved.
+- What they can safely do next.
+
+Never blame the user for a system error.
+
+==================================================
+6. IMPROVE THE LANDING PAGE COPY
+==================================================
+
+Maintain the identity of Sangrah.
+
+Portal name:
+संग्रह (Sangrah)
+
+Tagline:
+क्लास का काम, संग्रह के नाम!
+
+Main heading:
+Class 5E Digital Notebook & Daily Schoolwork Archive
+
+Suggested supporting description:
+
+"Class 5E ka classwork aur homework, subject aur date ke hisaab se ek hi jagah. Clear notebook pages aur A4 study PDFs ke saath, taaki koi lesson miss na ho."
+
+Keep the six existing subjects:
+
+- English
+- EVS / TWAU
+- Hindi
+- Mathematics
+- Computer
+- Music
+
+Retain the existing school/class identification and academic year.
+
+Preserve this disclaimer:
+
+"Student-made Class 5E initiative. Not an official KVS or school portal."
+
+Keep the distinction between this independent student project and an official school website clear.
+
+Do not add unsupported claims or imply official school affiliation.
+
+==================================================
+7. COMPLETE UI/UX REDESIGN
+==================================================
+
+Improve the existing interface into a clean, cinematic, premium, minimal, and modern digital notebook experience.
+
+Design direction:
+
+- Premium educational product.
+- Clean typography.
+- Strong visual hierarchy.
+- Minimal but distinctive interface.
+- Proper spacing.
+- Consistent border radius.
+- Controlled shadows.
+- Elegant cards.
+- Clear section separation.
+- Consistent icons.
+- Responsive layouts.
+- Excellent mobile experience.
+- Professional desktop experience.
+
+Do not make it look childish or overly decorative.
+
+Keep the existing Sangrah identity and color direction where appropriate.
+
+Do not replace existing images.
+
+Improve:
+
+A. Landing page
+- Better hero hierarchy.
+- Clear introduction.
+- Strong primary action.
+- Elegant subject presentation.
+- Responsive school identity section.
+- Better login experience.
+- Clear privacy and independent-project disclaimer.
+
+B. Student dashboard
+- Welcome message.
+- Recent classwork.
+- Subject shortcuts.
+- Latest uploads.
+- Pending/rejected submissions.
+- Search and filtering.
+- Recently viewed notebook pages.
+- Quick PDF access.
+- Empty and loading states.
+
+C. Subject pages
+- Clear subject identity.
+- Date grouping.
+- Notebook page previews.
+- Page navigation.
+- Search and filters.
+- Download actions.
+- Consistent page metadata.
+
+D. Upload experience
+- Drag-and-drop where supported.
+- Mobile-friendly file selection.
+- Image/PDF preview.
+- Upload progress.
+- File validation.
+- Clear error messages.
+- Retry failed uploads.
+- Confirmation before final submission.
+
+E. Navigation
+- Consistent navigation across pages.
+- Clear active page state.
+- Responsive mobile navigation.
+- Accessible buttons and labels.
+- No unnecessary nested menus.
+
+==================================================
+8. ADVANCED ANIMATIONS WITHOUT PERFORMANCE DAMAGE
+==================================================
+
+The existing animations feel too plain.
+
+Introduce tasteful, premium micro-interactions and transitions.
+
+Possible effects:
+
+- Elegant page entrance animations.
+- Smooth route transitions.
+- Subtle card entrance.
+- Button hover and press feedback.
+- Smooth modal appearance.
+- Drawer transitions.
+- Subject card hover effects.
+- Upload progress animation.
+- Skeleton loading screens.
+- Subtle floating ambient elements.
+- Smooth tab transitions.
+- Animated success indicators.
+- Small icon transitions.
+- Gentle background movement where appropriate.
+
+Animation rules:
+
+1. Prioritize transform and opacity animations.
+2. Avoid expensive continuous layout animations.
+3. Avoid heavy blur, huge shadows, and excessive parallax.
+4. Do not animate every element simultaneously.
+5. Avoid unnecessary animation libraries.
+6. Reuse existing animation dependencies if available.
+7. Use lightweight CSS animations wherever possible.
+8. Respect prefers-reduced-motion.
+9. Disable or simplify decorative motion on low-performance devices where appropriate.
+10. Ensure animations never block buttons or page interaction.
+11. Avoid infinite loading animations when the application is actually stuck.
+12. Ensure the interface remains responsive during animations.
+
+The result should feel polished, smooth, and premium rather than flashy.
+
+==================================================
+9. COMPLETE USER SETTINGS SYSTEM
+==================================================
+
+Create a proper User Settings section.
+
+Every setting must have real behavior, validation, persistence, and a clear saved state.
+
+Do not create decorative switches that do nothing.
+
+Organize settings into these sections:
+
+A. Appearance
+
+- Light mode.
+- Dark mode.
+- System theme.
+- Accent preference, if compatible with the existing design system.
+- Compact or comfortable layout.
+- Text size.
+- Reduced motion.
+- Dashboard layout preference.
+
+B. Language and accessibility
+
+- English.
+- Hinglish.
+- Accessible text labels.
+- Keyboard accessibility.
+- Clear focus indicators.
+- Reduced motion.
+- Accessible contrast.
+
+Do not translate academic content incorrectly. Preserve original notebook content unless an authorized translation feature is introduced.
+
+C. Dashboard preferences
+
+- Default subject.
+- Default dashboard view.
+- Recent work preference.
+- Date-wise or subject-wise organization.
+- Saved filters.
+- Favourite subjects.
+
+D. Notebook and PDF preferences
+
+- A4 page size.
+- Portrait or landscape.
+- Include or hide date.
+- Include or hide subject heading.
+- Include or hide page number.
+- Default page sorting.
+- Selected-page download.
+- Full-subject notebook download.
+
+E. Notifications
+
+- New classwork.
+- New homework.
+- Upload approval.
+- Upload rejection.
+- Correction requested.
+- Important announcements.
+- Notification frequency.
+- Quiet hours, where supported.
+
+F. Upload preferences
+
+- Preview before submission.
+- Default subject.
+- Recent uploads.
+- Upload status.
+- Retry failed upload.
+- Draft uploads where safely supported.
+- My submissions.
+- Rejected submission reason.
+- Resubmit after correction.
+
+G. Account and security
+
+- Profile details.
+- Change password where supported.
+- View active sessions where available.
+- Sign out from current session.
+- Revoke other sessions where supported.
+- Account export request.
+- Account deletion request.
+- Privacy information.
+
+H. Personal activity
+
+- My uploads.
+- My approved submissions.
+- My pending submissions.
+- Recent activity.
+- My reported issues.
+
+Persist non-sensitive preferences appropriately.
+
+Use the existing authenticated backend and existing data architecture.
+
+If Supabase persistence is not currently available, distinguish local device preferences from account-synced settings. Do not pretend localStorage preferences automatically synchronize between devices.
+
+==================================================
+10. ADVANCED ADMIN CONTROL CENTRE
+==================================================
+
+Create a separate, fully functional Admin Control Centre.
+
+Only authorized administrators should be able to access it.
+
+Do not rely on hiding admin buttons in the frontend. Enforce permissions on the server/database side.
+
+Use clear role-based access control.
+
+Suggested roles:
+
+- Owner.
+- Administrator.
+- Teacher/Uploader, if required.
+- Student.
+
+Organize the Admin Control Centre as follows:
+
+A. Admin Overview
+
+Show meaningful operational statistics:
+
+- Total student accounts.
+- Active accounts.
+- Pending account approvals.
+- Total uploaded notebook pages.
+- Pending content reviews.
+- Approved submissions.
+- Rejected submissions.
+- Storage usage.
+- Upload failure rate.
+- Recent system issues.
+- Recent administrative activity.
+
+Add filters for date, subject, status, and user role.
+
+Do not invent numbers. Only show verified values from the backend.
+
+B. Student and Account Management
+
+- Add students.
+- Invite students.
+- Edit permitted profile details.
+- Deactivate accounts.
+- Reactivate accounts.
+- Suspend accounts.
+- Approve new accounts.
+- Search and filter students.
+- Bulk roster import, if safely supported.
+- Role management.
+- Permission management.
+- Account status.
+- Login-related security events.
+
+Do not expose student passwords.
+
+C. Content Management
+
+- View all uploads.
+- Filter by subject.
+- Filter by academic date.
+- Filter by student.
+- Approve submissions.
+- Reject submissions with a reason.
+- Request corrections.
+- Bulk approval.
+- Bulk rejection.
+- Replace incorrect pages.
+- Version history.
+- Soft delete.
+- Restore deleted content.
+- Permanent deletion with strict confirmation.
+- Duplicate upload warnings.
+- Missing page reports.
+
+D. Academic Configuration
+
+- Class and section settings.
+- Academic year.
+- Subject management.
+- Add subjects.
+- Edit subjects.
+- Reorder subjects.
+- Archive subjects.
+- Academic calendar.
+- Holidays.
+- Exam dates.
+- Important deadlines.
+- Work categories.
+- Subject-specific upload policies.
+
+E. Upload and Storage Configuration
+
+- Allowed image formats.
+- Allowed PDF formats.
+- Maximum file size.
+- Maximum pages.
+- Upload restrictions.
+- Storage usage.
+- Failed uploads.
+- Storage health.
+- Upload error monitoring.
+- Retention rules.
+
+F. Notifications Management
+
+- New work announcements.
+- Important announcements.
+- Pending review alerts.
+- Rejected submission alerts.
+- Storage warnings.
+- System health alerts.
+- Notification templates.
+- Notification recipients.
+- Notification settings.
+
+G. Security and Audit Logs
+
+Build a restricted audit log that records important actions such as:
+
+- Account creation.
+- Role changes.
+- Permission changes.
+- Content approval.
+- Content rejection.
+- Content deletion.
+- Content restoration.
+- Settings changes.
+- Maintenance mode changes.
+- Administrative access events.
+
+Record actor, action, target, timestamp, and result where appropriate.
+
+Do not store passwords, session tokens, or unnecessary private information in logs.
+
+Add filters and search for authorized administrators.
+
+H. System Monitoring
+
+- Application health.
+- Backend connectivity.
+- Database availability.
+- Storage availability.
+- Upload failures.
+- Authentication failures.
+- Recent application errors.
+- API response issues.
+- Backup status.
+- Configuration status.
+
+Display actionable diagnostics to administrators only.
+
+I. Portal Configuration
+
+- Portal name.
+- Logo reference.
+- Tagline.
+- Class information.
+- Academic year.
+- Default language.
+- Default theme.
+- Announcement banner.
+- Maintenance mode.
+- Student-facing maintenance message.
+- Feature flags.
+- Support information.
+
+J. Backup and Recovery
+
+- Backup status.
+- Last verified backup.
+- Backup history, if available.
+- Restore documentation.
+- Storage backup status.
+- Recovery checklist.
+
+Do not display a successful backup status unless an actual backup has been completed and verified.
+
+Never perform a destructive restore automatically.
+
+K. Admin Permissions
+
+Implement granular permissions.
+
+Examples:
+
+- View student accounts.
+- Edit student accounts.
+- Manage roles.
+- Review uploads.
+- Delete content.
+- Manage subjects.
+- Modify portal settings.
+- View audit logs.
+- Access diagnostics.
+- Manage backups.
+
+Critical operations such as role escalation, permanent deletion, and security configuration changes should be Owner-only or require an explicit elevated permission.
+
+Require confirmation for sensitive actions.
+
+==================================================
+11. FULL ERROR HANDLING SYSTEM
+==================================================
+
+Create reliable error handling across the entire application.
+
+Cover:
+
+- Authentication errors.
+- Network errors.
+- Database errors.
+- Storage errors.
+- Upload errors.
+- Download errors.
+- PDF generation failures.
+- Invalid file formats.
+- File size violations.
+- Permission errors.
+- Session expiration.
+- Missing configuration.
+- Runtime errors.
+- Route loading errors.
+- Empty data.
+- Offline state.
+
+Implement:
+
+A. Global error boundary.
+
+A rendering error must not leave the user staring at a blank screen.
+
+B. Route-level error states.
+
+A broken page should not crash the entire portal.
+
+C. Reliable loading states.
+
+Never use an endless spinner without a timeout or recovery path.
+
+D. Retry support.
+
+Retry only appropriate operations. Avoid unlimited automatic retries.
+
+E. Submission safety.
+
+Never tell the user an upload succeeded unless the backend confirms it.
+
+Protect against duplicate submissions.
+
+Do not silently discard a user's work.
+
+F. Session handling.
+
+Handle expired authentication sessions gracefully and guide users back to sign-in.
+
+G. User-friendly messages.
+
+Use calm, clear, actionable language.
+
+H. Administrator diagnostics.
+
+Provide detailed but privacy-safe technical error information to authorized administrators.
+
+Do not display raw code, SQL errors, stack traces, API secrets, or provider-specific error strings to students.
+
+==================================================
+12. PRIVACY AND SECURITY
+==================================================
+
+This portal is intended for Class 5 students, so privacy and data safety are especially important.
+
+Implement the principle of collecting the minimum necessary information.
+
+- Do not collect unnecessary personal information.
+- Do not track precise student location.
+- Do not implement keystroke monitoring.
+- Do not implement hidden screen monitoring.
+- Do not expose student records to other students.
+- Restrict uploaded files to authorized users.
+- Enforce authorization at the database/backend layer.
+- Verify Supabase RLS policies where applicable.
+- Validate uploads on the server/backend wherever possible.
+- Protect administrative operations.
+- Keep secrets outside frontend code.
+- Add clear privacy information.
+- Provide an appropriate guardian/school permission workflow.
+- Support account/data deletion requests with suitable authorization.
+- Make data retention policies understandable.
+
+Keep the independent student-project disclaimer visible.
+
+==================================================
+13. PERFORMANCE OPTIMIZATION
+==================================================
+
+The website should work smoothly on ordinary phones, tablets, and laptops.
+
+Inspect:
+
+- Unnecessary React re-renders.
+- Excessive bundle size.
+- Heavy dependencies.
+- Large image loading.
+- Unnecessary network requests.
+- Unoptimized page transitions.
+- Large notebook lists.
+- PDF generation performance.
+- Memory leaks.
+- Uncleaned subscriptions.
+- Repeated database calls.
+
+Improve where justified:
+
+- Lazy loading.
+- Route splitting.
+- Image loading optimization.
+- Pagination or sensible content limits.
+- Efficient database queries.
+- Proper caching.
+- Debounced search.
+- Cleanup of subscriptions and listeners.
+
+Do not sacrifice security or correctness for performance.
+
+==================================================
+14. TESTING AND ACCEPTANCE CRITERIA
+==================================================
+
+After implementing changes, test the actual application behavior.
+
+A. Landing page
+
+- Loads without a blank screen.
+- Images load using valid production asset paths.
+- No developer-only text is visible.
+- All links and buttons work.
+
+B. Authentication
+
+- Google sign-in behaves correctly when properly configured.
+- Alternative sign-in works only if genuinely implemented.
+- Incorrect credentials produce friendly errors.
+- Unauthorized domains are handled safely.
+- Sign-out works.
+- Protected pages require valid authorization.
+
+C. Student functionality
+
+- Dashboard loads.
+- Subject navigation works.
+- Pages display correctly.
+- Search and filtering work.
+- Upload behavior is correct.
+- PDF downloads work.
+- Settings persist as intended.
+
+D. Admin functionality
+
+- Unauthorized users cannot access admin data or actions.
+- Permissions are enforced.
+- Content approval works.
+- Account management works.
+- Audit logging works.
+- Settings actually affect the application.
+
+E. Reliability
+
+- Refreshing an internal route does not break the application.
+- Direct links work.
+- Slow network conditions are handled.
+- Backend errors do not cause endless loading.
+- Failed uploads are clearly reported.
+- Retrying does not duplicate submissions.
+- No raw developer errors appear to students.
+
+F. Production build
+
+- Build succeeds.
+- Type checks succeed.
+- Lint checks are reviewed.
+- Existing tests pass.
+- No important runtime errors remain in the tested paths.
+
+Do not mark a criterion as passed without evidence.
+
+==================================================
+15. FINAL DELIVERY REPORT
+==================================================
+
+After your work, provide a clear report containing:
+
+1. Complete issues discovered.
+2. Root cause of each issue.
+3. Files changed.
+4. Features implemented.
+5. Authentication changes.
+6. Vercel deployment changes.
+7. User-facing text changes.
+8. Admin settings implemented.
+9. User settings implemented.
+10. Error handling improvements.
+11. Performance changes.
+12. Security changes.
+13. Tests actually executed and their results.
+14. Features that could not be verified.
+15. Exact manual actions required in Firebase Console.
+16. Exact environment variables that need to be configured in Vercel, without revealing their values.
+17. Any Supabase migrations or database changes that require staging verification.
+18. Remaining known issues.
+
+For every feature, distinguish between:
+
+- IMPLEMENTED AND TESTED
+- IMPLEMENTED BUT NOT VERIFIED
+- BLOCKED BY EXTERNAL CONFIGURATION
+- NOT IMPLEMENTED
+
+Do not say "Everything is fixed" if external services or deployment access have not been verified.
+
+==================================================
+FINAL PRIORITY ORDER
+==================================================
+
+Work in this order:
+
+PRIORITY 1:
+Fix blank pages, infinite loading, Vercel production compatibility, broken asset paths, and authentication initialization.
+
+PRIORITY 2:
+Fix developer-facing text, global error handling, user-friendly messages, and all major UX problems.
+
+PRIORITY 3:
+Improve the design system, landing page, student dashboard, notebook pages, and responsive layouts.
+
+PRIORITY 4:
+Implement genuinely functional user settings and advanced admin control centre.
+
+PRIORITY 5:
+Add tasteful animations and optimize performance.
+
+PRIORITY 6:
+Run tests, verify the production build, document all remaining external configuration steps, and provide the final report.
+
+Start by inspecting the existing project and identifying the real root causes.
+
+Do not skip the audit.
+Do not make random cosmetic changes before understanding the architecture.
+Do not replace the project unnecessarily.
+Implement safe, tested changes directly in the existing codebase.

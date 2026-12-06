@@ -37,9 +37,30 @@ type NavTab =
   | 'admin'
   | 'settings';
 
+const FALLBACK_DEFAULT_SESSION: AuthSessionResponse = {
+  authenticated: false,
+  user: null,
+  classInfo: {
+    id: 'class-5e',
+    name: 'Class 5E',
+    description: 'Kendriya Vidyalaya New Cantt, Prayagraj',
+    academic_year: '2026-27',
+    timezone: 'Asia/Kolkata',
+  },
+  infrastructure: {
+    mode: 'local_sqlite',
+    supabaseConfigured: false,
+    firebaseConfigured: false,
+    firebaseProjectId: null,
+    ownerBootstrapped: true,
+    missingEnvVars: [],
+  },
+};
+
 export default function App() {
   const [session, setSession] = useState<AuthSessionResponse | null>(null);
   const [loadingSession, setLoadingSession] = useState(true);
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
@@ -76,6 +97,7 @@ export default function App() {
   }, []);
 
   const refreshSession = useCallback(async () => {
+    setSessionError(null);
     try {
       const res = await api.getSession();
       setSession(res);
@@ -85,7 +107,9 @@ export default function App() {
         setSubjects([]);
       }
     } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'Unable to reach Sangrah server');
+      const msg = err instanceof Error ? err.message : 'Unable to reach Sangrah server';
+      setSessionError(msg);
+      pushToast('error', msg);
     } finally {
       setLoadingSession(false);
     }
@@ -129,7 +153,7 @@ export default function App() {
     setActiveTab('upload');
   }
 
-  if (loadingSession || !session) {
+  if (loadingSession) {
     return (
       <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6">
         <div className="text-center space-y-3">
@@ -138,6 +162,43 @@ export default function App() {
           </div>
           <p className="font-devanagari text-base font-bold text-[#603132]">संग्रह</p>
           <p className="text-xs font-medium text-[#6B5E58]">Loading Class 5E Digital Notebook…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!session) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-2xl border border-[#E8E0D5] bg-white p-7 text-center space-y-4">
+          <div className="mx-auto flex justify-center">
+            <SchoolEmblem size="md" />
+          </div>
+          <h2 className="text-lg font-bold text-[#603132]">Connecting to संग्रह</h2>
+          <p className="text-xs text-[#6B5E58] leading-relaxed">
+            {sessionError || "We couldn't connect to the Class 5E archive server right now. You can retry or proceed directly to sign in."}
+          </p>
+          <div className="flex items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setLoadingSession(true);
+                refreshSession();
+              }}
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg transition-colors"
+            >
+              Retry Connection
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSession(FALLBACK_DEFAULT_SESSION);
+              }}
+              className="px-4 py-2 text-xs font-medium text-[#4A3E3A] border border-[#E8E0D5] hover:bg-[#FAF8F5] rounded-lg transition-colors"
+            >
+              Continue to Sign In
+            </button>
+          </div>
         </div>
       </div>
     );
