@@ -19,7 +19,7 @@ SELECT has_trigger(
   'legacy required notebook fields are populated from canonical slot fields'
 );
 SELECT has_function(
-  'public', 'sync_notebook_page_selection_legacy_columns', ARRAY[]::text[],
+  'public', 'sync_notebook_page_selection_legacy_columns', ARRAY[]::name[],
   'slot compatibility trigger function exists'
 );
 SELECT has_function(
