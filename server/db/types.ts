@@ -164,6 +164,7 @@ export interface ClassworkRepository {
   mergeTasksByOwner(actorId: string, sourceTaskId: string, targetTaskId: string, reason?: string): Promise<TaskRecord>;
   finaliseTaskByOwner(actorId: string, taskId: string, finalised: boolean): Promise<TaskRecord>;
   permanentlyDeleteTaskByOwner(actorId: string, taskId: string, reason?: string): Promise<void>;
+  permanentlyDeleteTasksByOwner(actorId: string, taskIds: string[], reason?: string): Promise<number>;
 
   createSubmission(input: CreateSubmissionInput): Promise<SubmissionRecord>;
   listSubmissions(filters: SubmissionFilterOptions, isOwner: boolean): Promise<SubmissionRecord[]>;
@@ -173,6 +174,7 @@ export interface ClassworkRepository {
     updates: { is_hidden: boolean; hidden_reason?: string | null }
   ): Promise<SubmissionRecord>;
   deleteSubmissionByOwner(actorId: string, submissionId: string, reason?: string): Promise<void>;
+  permanentlyDeleteSubmissionsByOwner(actorId: string, submissionIds: string[], reason?: string): Promise<number>;
 
   // Digital Notebook Curation
   selectNotebookPage(

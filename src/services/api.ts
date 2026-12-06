@@ -262,6 +262,13 @@ export const api = {
     });
   },
 
+  deleteTasks(taskIds: string[], reason?: string): Promise<{ deletedCount: number }> {
+    return requestJson('/api/tasks/permanent-delete', {
+      method: 'POST',
+      body: JSON.stringify({ taskIds, reason }),
+    });
+  },
+
   mergeTasks(input: {
     sourceTaskId: string;
     targetTaskId: string;
@@ -347,6 +354,13 @@ export const api = {
     return requestJson(`/api/submissions/${encodeURIComponent(submissionId)}`, {
       method: 'DELETE',
       body: JSON.stringify({ reason }),
+    });
+  },
+
+  deleteSubmissions(submissionIds: string[], reason?: string): Promise<{ deletedCount: number }> {
+    return requestJson('/api/submissions/permanent-delete', {
+      method: 'POST',
+      body: JSON.stringify({ submissionIds, reason }),
     });
   },
 

@@ -791,6 +791,12 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
       reason?.trim() || 'Task and all related records permanently deleted by owner');
   }
 
+  async permanentlyDeleteTasksByOwner(actorId: string, taskIds: string[], reason?: string): Promise<number> {
+    const uniqueIds = [...new Set(taskIds)];
+    for (const taskId of uniqueIds) await this.permanentlyDeleteTaskByOwner(actorId, taskId, reason);
+    return uniqueIds.length;
+  }
+
   async createSubmission(input: CreateSubmissionInput): Promise<SubmissionRecord> {
     const subId = crypto.randomUUID();
     const now = new Date().toISOString();
@@ -897,6 +903,12 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     }
     this.submissions.delete(submissionId);
     this.logAudit(actorId, 'submission_deleted', 'submissions', submissionId, null, null, reason);
+  }
+
+  async permanentlyDeleteSubmissionsByOwner(actorId: string, submissionIds: string[], reason?: string): Promise<number> {
+    const uniqueIds = [...new Set(submissionIds)];
+    for (const submissionId of uniqueIds) await this.deleteSubmissionByOwner(actorId, submissionId, reason);
+    return uniqueIds.length;
   }
 
   async selectNotebookPage(

@@ -1325,23 +1325,46 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     });
     if (error) throw new Error(error.message);
     if (!data || typeof data !== 'object') throw new Error('Task deletion did not return a cleanup receipt. Apply migration 0005 first.');
+    await this.removeTaskStorageObjects(data as Record<string, unknown>);
+  }
 
-    const result = data as {
-      page_objects?: Array<{ bucket: string; path: string }>;
-      pdf_objects?: Array<{ bucket: string; path: string }>;
-    };
-    const objects = [...(result.page_objects ?? []), ...(result.pdf_objects ?? [])];
-    const failures: string[] = [];
+  async permanentlyDeleteTasksByOwner(actorId: string, taskIds: string[], reason?: string): Promise<number> {
+    const uniqueIds = [...new Set(taskIds)];
+    if (!uniqueIds.length) return 0;
+    const { data, error } = await this.admin.rpc('admin_permanently_delete_tasks', {
+      p_actor_id: actorId,
+      p_task_ids: uniqueIds,
+      p_reason: reason ?? null,
+    });
+    if (error) throw new Error(error.message);
+    if (!data || typeof data !== 'object') throw new Error('Bulk deletion did not return a cleanup receipt. Apply migration 0007 first.');
+    const receipt = data as Record<string, unknown>;
+    await this.removeTaskStorageObjects(receipt);
+    return Number(receipt.deleted_count ?? uniqueIds.length);
+  }
+
+  private async removeTaskStorageObjects(receipt: Record<string, unknown>): Promise<void> {
+    const objects = [
+      ...((receipt.page_objects as Array<{ bucket?: string; path?: string }>) ?? []),
+      ...((receipt.pdf_objects as Array<{ bucket?: string; path?: string }>) ?? []),
+    ];
+    const byBucket = new Map<'notebook-pages' | 'pdf-archives', string[]>();
     for (const object of objects) {
-      if (!['notebook-pages', 'pdf-archives'].includes(object.bucket) || !object.path) continue;
-      try {
-        await this.storage.deleteObject(object.bucket as 'notebook-pages' | 'pdf-archives', object.path);
-      } catch (err) {
-        failures.push(`${object.bucket}/${object.path}: ${err instanceof Error ? err.message : String(err)}`);
-      }
+      if (!object.path || (object.bucket !== 'notebook-pages' && object.bucket !== 'pdf-archives')) continue;
+      const paths = byBucket.get(object.bucket) ?? [];
+      paths.push(object.path);
+      byBucket.set(object.bucket, paths);
     }
+    const failures: string[] = [];
+    await Promise.all([...byBucket].map(async ([bucket, paths]) => {
+      try {
+        await this.storage.deleteObjects(bucket, paths);
+      } catch (err) {
+        failures.push(`${bucket}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }));
     if (failures.length) {
-      throw new Error(`Task database records were deleted and audited, but ${failures.length} Storage object(s) could not be removed. Retry cleanup: ${failures.slice(0, 3).join('; ')}`);
+      throw new Error(`Database records were deleted and audited, but storage cleanup failed (${failures.join('; ')}).`);
     }
   }
 
@@ -1360,7 +1383,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       .single();
     if (error || !sub) throw new Error(error?.message || 'Failed to create submission');
 
-    const { error: pageErr } = await this.admin.from('submission_pages').insert(
+    const { data: insertedPages, error: pageErr } = await this.admin.from('submission_pages').insert(
       input.pages.map((p) => ({
         submission_id: sub.id,
         page_number: p.pageNumber,
@@ -1374,22 +1397,52 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         height: p.height,
         rotation: normalizeRotation(p.rotation),
       }))
-    );
+    ).select('*');
     if (pageErr) {
-      await this.admin.from('submissions').delete().eq('id', sub.id);
-      await Promise.all(
-        input.pages.map((page) =>
-          this.storage.deleteObject(page.storageBucket, page.storagePath).catch((cleanupError) => {
-            console.error('[submission cleanup] Could not remove a page object after metadata insert failed:', cleanupError);
-          })
-        )
-      );
+      const { error: rollbackError } = await this.admin.from('submissions').delete().eq('id', sub.id);
+      if (rollbackError) console.error('[submission cleanup] Could not roll back submission metadata:', rollbackError);
+      await this.storage.deleteObjects('notebook-pages', input.pages.map((page) => page.storagePath)).catch((cleanupError) => {
+        console.error('[submission cleanup] Could not remove page objects after metadata insert failed:', cleanupError);
+      });
       throw new Error(pageErr.message);
     }
 
     await this.ensureTaskSlots(input.taskId, input.pages.length);
-    const list = await this.listSubmissions({ includeHidden: true }, true);
-    return list.find((s) => s.id === sub.id)!;
+    const { data: contributor } = await this.admin
+      .from('students')
+      .select('display_name, roll_number')
+      .eq('id', input.contributorId)
+      .maybeSingle();
+    const submittedAt = new Date().toISOString();
+    const pages: SubmissionPageRecord[] = await Promise.all((insertedPages ?? []).map(async (page) => ({
+      id: String(page.id),
+      submission_id: String(page.submission_id),
+      page_number: Number(page.page_number),
+      storage_bucket: String(page.storage_bucket),
+      storage_path: String(page.storage_path),
+      original_filename: String(page.original_filename),
+      mime_type: String(page.mime_type),
+      file_size_bytes: Number(page.file_size_bytes),
+      width: Number(page.width ?? 0),
+      height: Number(page.height ?? 0),
+      rotation: Number(page.rotation ?? 0),
+      created_at: String(page.created_at ?? submittedAt),
+      signed_url: await this.getSignedUrlIfPresent('notebook-pages', String(page.storage_path)),
+    })));
+    return {
+      id: String(sub.id),
+      task_id: input.taskId,
+      contributor_id: input.contributorId,
+      contributor_name: String(contributor?.display_name ?? 'Student'),
+      contributor_roll: String(contributor?.roll_number ?? ''),
+      academic_date: input.academicDate,
+      notes: input.notes?.trim() || null,
+      confirmation_checked: true,
+      is_hidden: false,
+      hidden_reason: null,
+      submitted_at: submittedAt,
+      pages,
+    };
   }
 
   async listSubmissions(filters: SubmissionFilterOptions, isOwner: boolean): Promise<SubmissionRecord[]> {
@@ -1505,6 +1558,21 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       await this.storage.deleteObject('notebook-pages', String(p.storage_path)).catch(() => {});
     }
     await this.logAudit(actorId, 'submission_deleted', 'submissions', submissionId, null, null, reason ?? null);
+  }
+
+  async permanentlyDeleteSubmissionsByOwner(actorId: string, submissionIds: string[], reason?: string): Promise<number> {
+    const uniqueIds = [...new Set(submissionIds)];
+    if (!uniqueIds.length) return 0;
+    const { data, error } = await this.admin.rpc('admin_permanently_delete_submissions', {
+      p_actor_id: actorId,
+      p_submission_ids: uniqueIds,
+      p_reason: reason ?? null,
+    });
+    if (error) throw new Error(error.message);
+    if (!data || typeof data !== 'object') throw new Error('Bulk submission deletion did not return a cleanup receipt. Apply migration 0007 first.');
+    const receipt = data as Record<string, unknown>;
+    await this.removeTaskStorageObjects(receipt);
+    return Number(receipt.deleted_count ?? uniqueIds.length);
   }
 
   async selectNotebookPage(

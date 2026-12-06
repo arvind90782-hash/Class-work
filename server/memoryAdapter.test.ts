@@ -117,3 +117,34 @@ test('owner can permanently delete a task and keeps an audit record', async () =
   if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
   else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
 });
+
+test('owner can permanently bulk-delete selected tasks and audit each deletion', async () => {
+  const previousOwnerPassword = process.env.OWNER_INITIAL_PASSWORD;
+  process.env.OWNER_INITIAL_PASSWORD = 'MemoryTestOwnerPass3!';
+  const repo = new InMemoryClassworkRepository(new LocalPrivateStorageService(), []);
+  const cls = await repo.getClassRecord();
+  const owner = await repo.authenticateUser('owner@example.invalid', 'MemoryTestOwnerPass3!');
+  assert.ok(owner);
+  const subject = (await repo.listSubjects())[0];
+  const taskIds: string[] = [];
+  for (const title of ['Bulk delete task one', 'Bulk delete task two']) {
+    const task = await repo.createTask({
+      classId: cls.id,
+      subjectId: subject.id,
+      academicDate: '2026-03-03',
+      title,
+      expectedPageCount: 1,
+      createdBy: owner.id,
+    });
+    taskIds.push(task.id);
+  }
+
+  const deletedCount = await repo.permanentlyDeleteTasksByOwner(owner.id, taskIds, 'bulk test');
+  assert.equal(deletedCount, 2);
+  assert.equal((await repo.listTasks({ includeMerged: true }, true)).length, 0);
+  const logs = await repo.listAuditLogs(20);
+  assert.equal(logs.filter((log) => log.action === 'task_permanently_deleted' && taskIds.includes(log.entity_id || '')).length, 2);
+
+  if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
+  else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
+});

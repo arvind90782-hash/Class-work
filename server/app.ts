@@ -7,6 +7,7 @@ import { getTodayIstDate, isValidAcademicDate } from '../src/utils/academicDate.
 import { normalizeRotation } from '../src/utils/notebookRules.ts';
 import { findSimilarTasks } from '../src/utils/taskIntelligence.ts';
 import { ensureBackendServices, getBackendServices } from './db/index.ts';
+import type { PrivateStorageService } from './storage.ts';
 import { verifyFirebaseIdToken } from './firebaseAuth.ts';
 import {
   createSessionToken,
@@ -776,6 +777,29 @@ export function createApiApp(): express.Express {
     }
   });
 
+  app.post('/api/tasks/permanent-delete', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    const schema = z.object({
+      taskIds: z.array(z.string().uuid()).min(1).max(100),
+      reason: z.string().trim().max(300).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Select between 1 and 100 valid tasks to permanently delete.' });
+      return;
+    }
+    try {
+      const { repo } = getBackendServices();
+      const deletedCount = await repo.permanentlyDeleteTasksByOwner(
+        req.authUser!.id,
+        parsed.data.taskIds,
+        parsed.data.reason
+      );
+      res.json({ deletedCount });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to permanently delete tasks' });
+    }
+  });
+
   app.post('/api/tasks/merge', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const schema = z.object({
@@ -847,6 +871,8 @@ export function createApiApp(): express.Express {
     requireApproved,
     imageUpload.array('files', 20),
     async (req: AuthenticatedRequest, res: Response) => {
+      let storageForCleanup: PrivateStorageService | null = null;
+      const uploadedStoragePaths: string[] = [];
       try {
         const files = (req.files as Express.Multer.File[]) || [];
         if (files.length === 0) {
@@ -886,6 +912,7 @@ export function createApiApp(): express.Express {
         }
 
         const { repo, storage } = getBackendServices();
+        storageForCleanup = storage;
         const cls = await repo.getClassRecord();
         let taskId = typeof req.body.taskId === 'string' ? req.body.taskId.trim() : '';
 
@@ -914,15 +941,12 @@ export function createApiApp(): express.Express {
           taskId = createdTask.id;
         }
 
-        const uploadedPages = [];
         const batchId = crypto.randomUUID();
-        for (let idx = 0; idx < files.length; idx++) {
-          const f = files[idx];
+        const uploadedPages = files.map((f, idx) => {
           const ext = extFromMime(f.mimetype);
           const storagePath = `class5/${academicDate}/${taskId}/${batchId}_p${idx + 1}.${ext}`;
-          await storage.uploadObject('notebook-pages', storagePath, f.buffer, f.mimetype);
           const meta = pageMeta[idx] || {};
-          uploadedPages.push({
+          return {
             pageNumber: idx + 1,
             storageBucket: 'notebook-pages' as const,
             storagePath,
@@ -932,7 +956,20 @@ export function createApiApp(): express.Express {
             width: Number(meta.width) || 1200,
             height: Number(meta.height) || 1600,
             rotation: normalizeRotation(Number(meta.rotation) || 0),
-          });
+          };
+        });
+        for (let start = 0; start < files.length; start += 4) {
+          const batch = files.slice(start, start + 4);
+          const results = await Promise.allSettled(batch.map(async (file, offset) => {
+            const page = uploadedPages[start + offset];
+            await storage.uploadObject(page.storageBucket, page.storagePath, file.buffer, file.mimetype);
+            return page.storagePath;
+          }));
+          for (const result of results) {
+            if (result.status === 'fulfilled') uploadedStoragePaths.push(result.value);
+          }
+          const failedUpload = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+          if (failedUpload) throw failedUpload.reason;
         }
 
         const submission = await repo.createSubmission({
@@ -944,8 +981,14 @@ export function createApiApp(): express.Express {
           pages: uploadedPages,
         });
 
+        uploadedStoragePaths.length = 0;
         res.status(201).json({ submission, taskId });
       } catch (err) {
+        if (storageForCleanup && uploadedStoragePaths.length > 0) {
+          await storageForCleanup.deleteObjects('notebook-pages', uploadedStoragePaths).catch((cleanupError) => {
+            console.error('[submission cleanup] Could not remove upload objects after request failure:', cleanupError);
+          });
+        }
         res.status(400).json({ error: err instanceof Error ? err.message : 'Submission upload failed' });
       }
     }
@@ -989,6 +1032,29 @@ export function createApiApp(): express.Express {
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete submission' });
+    }
+  });
+
+  app.post('/api/submissions/permanent-delete', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    const schema = z.object({
+      submissionIds: z.array(z.string().uuid()).min(1).max(100),
+      reason: z.string().trim().max(300).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Select between 1 and 100 valid submissions to permanently delete.' });
+      return;
+    }
+    try {
+      const { repo } = getBackendServices();
+      const deletedCount = await repo.permanentlyDeleteSubmissionsByOwner(
+        req.authUser!.id,
+        parsed.data.submissionIds,
+        parsed.data.reason
+      );
+      res.json({ deletedCount });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to permanently delete submissions' });
     }
   });
 

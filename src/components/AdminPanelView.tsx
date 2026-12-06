@@ -80,6 +80,9 @@ export function AdminPanelView({
   const [savingTask, setSavingTask] = useState(false);
   const [confirmDeleteTask, setConfirmDeleteTask] = useState<TaskRecord | null>(null);
   const [deletingTask, setDeletingTask] = useState(false);
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const [confirmBulkDeleteTasks, setConfirmBulkDeleteTasks] = useState(false);
+  const [deletingTasks, setDeletingTasks] = useState(false);
 
   // Class settings
   const [inviteCode, setInviteCode] = useState(classInfo.invite_code || '');
@@ -90,6 +93,9 @@ export function AdminPanelView({
   // Confirmation dialog for destructive deletion
   const [confirmDeleteSub, setConfirmDeleteSub] = useState<SubmissionRecord | null>(null);
   const [deletingSub, setDeletingSub] = useState(false);
+  const [selectedSubmissionIds, setSelectedSubmissionIds] = useState<string[]>([]);
+  const [confirmBulkDeleteSubs, setConfirmBulkDeleteSubs] = useState(false);
+  const [deletingSubs, setDeletingSubs] = useState(false);
   const [pdfStudioOpen, setPdfStudioOpen] = useState(false);
 
   useEffect(() => {
@@ -110,7 +116,9 @@ export function AdminPanelView({
       ]);
       setStudents(stRes.students);
       setTasks(tRes.tasks);
+      setSelectedTaskIds((current) => current.filter((id) => tRes.tasks.some((task) => task.id === id)));
       setSubmissions(subRes.submissions);
+      setSelectedSubmissionIds((current) => current.filter((id) => subRes.submissions.some((sub) => sub.id === id)));
       setReports(repRes.reports);
       setAuditLogs(logRes.logs);
       setHasMoreAudit(logRes.logs.length === 120);
@@ -253,6 +261,24 @@ export function AdminPanelView({
     }
   }
 
+  async function handleConfirmBulkDeleteTasks() {
+    if (!selectedTaskIds.length) return;
+    setDeletingTasks(true);
+    try {
+      const result = await api.deleteTasks(selectedTaskIds, 'Permanently bulk-deleted by owner from Admin Panel');
+      onToast('success', `Permanently deleted ${result.deletedCount} tasks with their related uploads, notebook history, reports, and stale PDFs. Audit history was retained.`);
+      setSelectedTaskIds([]);
+      setConfirmBulkDeleteTasks(false);
+      if (editingTask && selectedTaskIds.includes(editingTask.id)) setEditingTask(null);
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Bulk task deletion failed');
+      await loadAllAdminData();
+    } finally {
+      setDeletingTasks(false);
+    }
+  }
+
   async function handleReviewReport(
     report: ReportRecord,
     status: 'reviewed' | 'resolved' | 'dismissed'
@@ -294,6 +320,23 @@ export function AdminPanelView({
     }
   }
 
+  async function handleConfirmBulkDeleteSubmissions() {
+    if (!selectedSubmissionIds.length) return;
+    setDeletingSubs(true);
+    try {
+      const result = await api.deleteSubmissions(selectedSubmissionIds, 'Permanently bulk-deleted by owner from Admin Panel');
+      onToast('success', `Permanently deleted ${result.deletedCount} selected submissions and stored page photos. Audit history was retained.`);
+      setSelectedSubmissionIds([]);
+      setConfirmBulkDeleteSubs(false);
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Bulk submission deletion failed');
+      await loadAllAdminData();
+    } finally {
+      setDeletingSubs(false);
+    }
+  }
+
   async function handleSaveClassSettings(e: React.FormEvent) {
     e.preventDefault();
     setSavingClass(true);
@@ -315,6 +358,8 @@ export function AdminPanelView({
 
   const pendingCount = students.filter((s) => s.status === 'pending').length;
   const openReportsCount = reports.filter((r) => r.status === 'open').length;
+  const allTasksSelected = tasks.length > 0 && selectedTaskIds.length === tasks.length;
+  const allSubmissionsSelected = submissions.length > 0 && selectedSubmissionIds.length === submissions.length;
 
   return (
     <div className="space-y-6">
@@ -392,6 +437,14 @@ export function AdminPanelView({
           ) : null}
 
           <div className="rounded-xl border border-[#E8E0D5] bg-white overflow-x-auto">
+            {selectedTaskIds.length > 0 ? (
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E8E0D5] bg-[#FAF8F5] px-4 py-3">
+                <p className="text-xs font-medium text-[#603132]">{selectedTaskIds.length} task{selectedTaskIds.length === 1 ? '' : 's'} selected</p>
+                <button type="button" onClick={() => setConfirmBulkDeleteTasks(true)} disabled={selectedTaskIds.length > 100} className="min-h-[38px] inline-flex items-center justify-center gap-2 rounded-lg bg-red-700 px-3.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50">
+                  <Trash2 className="w-4 h-4" /> Permanently delete selected
+                </button>
+              </div>
+            ) : null}
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-[#E8E0D5] bg-slate-50/70 text-xs font-semibold text-slate-600">
@@ -662,6 +715,9 @@ export function AdminPanelView({
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-[#E8E0D5] bg-slate-50/70 text-xs font-semibold text-slate-600">
+                  <th className="py-3 px-4">
+                    <input type="checkbox" aria-label="Select all tasks" checked={allTasksSelected} onChange={(event) => setSelectedTaskIds(event.target.checked ? tasks.map((task) => task.id) : [])} className="h-4 w-4 accent-[#603132]" />
+                  </th>
                   <th className="py-3 px-4">Academic Date</th>
                   <th className="py-3 px-4">Subject</th>
                   <th className="py-3 px-4">Task Title</th>
@@ -673,6 +729,9 @@ export function AdminPanelView({
               <tbody className="divide-y divide-[#F2ECE3]">
                 {tasks.map((t) => (
                   <tr key={t.id}>
+                    <td className="py-3 px-4">
+                      <input type="checkbox" aria-label={`Select ${t.title}`} checked={selectedTaskIds.includes(t.id)} onChange={(event) => setSelectedTaskIds((current) => event.target.checked ? [...new Set([...current, t.id])] : current.filter((id) => id !== t.id))} className="h-4 w-4 accent-[#603132]" />
+                    </td>
                     <td className="py-3 px-4 text-xs font-mono tabular-nums whitespace-nowrap">
                       {formatAcademicDate(t.academic_date)}
                     </td>
@@ -757,9 +816,20 @@ export function AdminPanelView({
 
           <div className="rounded-xl border border-[#E8E0D5] bg-white overflow-hidden">
             <div className="px-5 py-4 border-b border-[#F2ECE3]">
-              <h3 className="text-sm font-semibold text-[#603132]">
-                All Submissions Moderation ({submissions.length})
-              </h3>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <h3 className="text-sm font-semibold text-[#603132]">All Submissions Moderation ({submissions.length})</h3>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-600">
+                    <input type="checkbox" aria-label="Select all submissions" checked={allSubmissionsSelected} onChange={(event) => setSelectedSubmissionIds(event.target.checked ? submissions.map((sub) => sub.id) : [])} className="h-4 w-4 accent-[#603132]" />
+                    Select all
+                  </label>
+                  {selectedSubmissionIds.length > 0 ? (
+                    <button type="button" onClick={() => setConfirmBulkDeleteSubs(true)} disabled={selectedSubmissionIds.length > 100} className="min-h-[36px] inline-flex items-center gap-2 rounded-lg bg-red-700 px-3 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50">
+                      <Trash2 className="w-3.5 h-3.5" /> Delete selected ({selectedSubmissionIds.length})
+                    </button>
+                  ) : null}
+                </div>
+              </div>
             </div>
             {submissions.length === 0 ? (
               <p className="p-6 text-sm text-slate-500">No submissions recorded yet.</p>
@@ -770,7 +840,9 @@ export function AdminPanelView({
                     key={sub.id}
                     className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
                   >
-                    <div>
+                    <div className="flex items-start gap-3 min-w-0">
+                      <input type="checkbox" aria-label={`Select submission from ${sub.contributor_name}`} checked={selectedSubmissionIds.includes(sub.id)} onChange={(event) => setSelectedSubmissionIds((current) => event.target.checked ? [...new Set([...current, sub.id])] : current.filter((id) => id !== sub.id))} className="mt-1 h-4 w-4 shrink-0 accent-[#603132]" />
+                      <div>
                       <p className="text-sm font-semibold text-[#603132]">
                         {sub.subject_short_name} · {sub.task_title}
                         {sub.is_hidden ? (
@@ -781,6 +853,7 @@ export function AdminPanelView({
                         {sub.contributor_name} (Roll {sub.contributor_roll}) · {sub.pages.length} pages ·{' '}
                         {formatIstTimestamp(sub.submitted_at)}
                       </p>
+                      </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <button
@@ -960,6 +1033,28 @@ export function AdminPanelView({
           ) : null}
         </section>
       ) : null}
+
+      <ConfirmDialog
+        open={confirmBulkDeleteTasks}
+        title={`Permanently delete ${selectedTaskIds.length} selected task${selectedTaskIds.length === 1 ? '' : 's'}?`}
+        message={`This permanently removes each selected task, its submissions and stored photos, notebook selections and version history, related reports, and compiled PDFs containing the selected work. Each task deletion is recorded in audit history. This cannot be undone.`}
+        confirmLabel={`Delete ${selectedTaskIds.length} task${selectedTaskIds.length === 1 ? '' : 's'} permanently`}
+        destructive={true}
+        busy={deletingTasks}
+        onConfirm={handleConfirmBulkDeleteTasks}
+        onCancel={() => setConfirmBulkDeleteTasks(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDeleteSubs}
+        title={`Permanently delete ${selectedSubmissionIds.length} selected submission${selectedSubmissionIds.length === 1 ? '' : 's'}?`}
+        message="This permanently removes the selected work uploads, their stored page photos, and reports attached to those submissions. Notebook version history stays in the audit trail, with removed page references cleared. This cannot be undone."
+        confirmLabel={`Delete ${selectedSubmissionIds.length} submission${selectedSubmissionIds.length === 1 ? '' : 's'} permanently`}
+        destructive={true}
+        busy={deletingSubs}
+        onConfirm={handleConfirmBulkDeleteSubmissions}
+        onCancel={() => setConfirmBulkDeleteSubs(false)}
+      />
 
       <ConfirmDialog
         open={Boolean(confirmDeleteTask)}

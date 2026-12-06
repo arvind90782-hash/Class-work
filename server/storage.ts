@@ -23,6 +23,10 @@ export interface PrivateStorageService {
     bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars' | 'student-avatars',
     storagePath: string
   ): Promise<void>;
+  deleteObjects(
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
+    storagePaths: string[]
+  ): Promise<void>;
 }
 
 export class LocalPrivateStorageService implements PrivateStorageService {
@@ -85,6 +89,13 @@ export class LocalPrivateStorageService implements PrivateStorageService {
       fs.unlinkSync(fullPath);
     }
   }
+
+  async deleteObjects(
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
+    storagePaths: string[]
+  ): Promise<void> {
+    for (const storagePath of storagePaths) await this.deleteObject(bucket, storagePath);
+  }
 }
 
 export class SupabasePrivateStorageService implements PrivateStorageService {
@@ -133,7 +144,15 @@ export class SupabasePrivateStorageService implements PrivateStorageService {
     bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
     storagePath: string
   ): Promise<void> {
-    const { error } = await this.client.storage.from(bucket).remove([storagePath]);
+    await this.deleteObjects(bucket, [storagePath]);
+  }
+
+  async deleteObjects(
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
+    storagePaths: string[]
+  ): Promise<void> {
+    if (!storagePaths.length) return;
+    const { error } = await this.client.storage.from(bucket).remove(storagePaths);
     if (error) {
       throw new Error(`Supabase Storage delete failed: ${error.message}`);
     }

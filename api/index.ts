@@ -70,27 +70,13 @@ export default function handler(req: any, res: any) {
       }
     };
 
-    // 9-second timeout safeguard to prevent Vercel gateway FUNCTION_INVOCATION_FAILED
-    const timeout = setTimeout(() => {
-      if (!res.headersSent) {
-        console.error('[Sangrah Vercel Timeout]: Request timed out on URL:', req.url);
-        res.status(504).json({
-          error: 'The Class 5E notebook server took too long to respond. Please try again.',
-        });
-      }
-      safeResolve();
-    }, 9000);
-
     res.on('finish', () => {
-      clearTimeout(timeout);
       safeResolve();
     });
     res.on('close', () => {
-      clearTimeout(timeout);
       safeResolve();
     });
     res.on('error', (err: any) => {
-      clearTimeout(timeout);
       console.error('[Sangrah Vercel Response Error]:', err);
       safeResolve();
     });
@@ -99,7 +85,6 @@ export default function handler(req: any, res: any) {
       const app = getApp();
       app(req, res);
     } catch (err: any) {
-      clearTimeout(timeout);
       console.error('[Sangrah API Error in Vercel Function]:', err);
       if (!res.headersSent) {
         res.status(500).json({

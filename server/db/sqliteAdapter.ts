@@ -1735,6 +1735,12 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     }
   }
 
+  async permanentlyDeleteTasksByOwner(actorId: string, taskIds: string[], reason?: string): Promise<number> {
+    const uniqueIds = [...new Set(taskIds)];
+    for (const taskId of uniqueIds) await this.permanentlyDeleteTaskByOwner(actorId, taskId, reason);
+    return uniqueIds.length;
+  }
+
   async createSubmission(input: CreateSubmissionInput): Promise<SubmissionRecord> {
     if (!input.confirmationChecked) {
       throw new Error('Mandatory accuracy confirmation must be checked before submission.');
@@ -1907,6 +1913,12 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       null,
       reason?.trim() || 'Removed by owner'
     );
+  }
+
+  async permanentlyDeleteSubmissionsByOwner(actorId: string, submissionIds: string[], reason?: string): Promise<number> {
+    const uniqueIds = [...new Set(submissionIds)];
+    for (const submissionId of uniqueIds) await this.deleteSubmissionByOwner(actorId, submissionId, reason);
+    return uniqueIds.length;
   }
 
   async selectNotebookPage(
