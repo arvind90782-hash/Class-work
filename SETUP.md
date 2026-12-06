@@ -46,7 +46,7 @@ Copy `.env.example` to `.env` (for local development) or add these keys in **AI 
 ## 2. Supabase Database & Private Storage Migration
 
 1. Open your Supabase Dashboard → **SQL Editor**.
-2. Execute the migrations in order: `supabase/migrations/0001_initial_schema.sql`, then `supabase/migrations/0002_student_contact.sql`. Migration `0001` upgrades the previous Classwork table layout in place and carries forward existing student, submission, and page-selection records.
+2. Execute migrations in order: `supabase/migrations/0001_initial_schema.sql`, `supabase/migrations/0002_student_contact.sql`, then `supabase/migrations/0003_repair_student_id_foreign_key.sql`. The third migration repairs a legacy foreign key on `students.id`; the student profile ID is independent, `auth_user_id` references Supabase Auth, and `class_id` references the class.
    - Creates all **11 related tables** (`classes`, `students` with `firebase_uid`, `subjects`, `tasks`, `submissions`, `submission_pages`, `notebook_page_selections`, `page_version_history`, `reports`, `daily_pdf_archives`, `audit_logs`).
    - Seeds **Class 5E** and the **exact 6 subjects** (`English`, `EVS / TWAU — The World Around Us`, `Hindi`, `Mathematics`, `Computer`, `Music`).
    - Enables **Row Level Security (RLS)** on every table and creates two **private** Storage buckets (`notebook-pages` and `pdf-archives`).
