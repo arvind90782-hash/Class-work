@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS public.students (
   display_name TEXT NOT NULL CHECK (char_length(trim(display_name)) BETWEEN 2 AND 80),
   roll_number TEXT NOT NULL CHECK (char_length(trim(roll_number)) BETWEEN 1 AND 24),
   email TEXT UNIQUE,
+  contact TEXT,
   role TEXT NOT NULL DEFAULT 'student' CHECK (role IN ('owner', 'student')),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'suspended')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS public.students (
 ALTER TABLE public.students ADD COLUMN IF NOT EXISTS auth_user_id UUID UNIQUE REFERENCES auth.users(id) ON DELETE SET NULL;
 ALTER TABLE public.students ADD COLUMN IF NOT EXISTS firebase_uid TEXT UNIQUE;
 ALTER TABLE public.students ADD COLUMN IF NOT EXISTS email TEXT UNIQUE;
+ALTER TABLE public.students ADD COLUMN IF NOT EXISTS contact TEXT;
 ALTER TABLE public.students ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'student';
 ALTER TABLE public.students ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending';
 ALTER TABLE public.students ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();

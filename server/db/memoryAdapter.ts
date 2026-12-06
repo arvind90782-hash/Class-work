@@ -135,6 +135,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
         display_name: displayName,
         roll_number: 'OWNER',
         email: ownerEmail,
+        contact: null,
         password_hash: hashPassword(ownerPassword),
         role: 'owner',
         status: 'approved',
@@ -247,6 +248,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
       display_name: input.displayName.trim() || 'Nishant singh',
       roll_number: 'OWNER',
       email: normalizedEmail,
+      contact: null,
       password_hash: hashPassword(input.password),
       role: 'owner',
       status: 'approved',
@@ -263,6 +265,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     inviteCode: string;
     displayName: string;
     rollNumber: string;
+    contact: string;
     password: string;
   }): Promise<StudentProfile> {
     if (this.classRecord.invite_code.trim().toUpperCase() !== input.inviteCode.trim().toUpperCase()) {
@@ -289,6 +292,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
       display_name: input.displayName.trim(),
       roll_number: normalizedRoll,
       email: null,
+      contact: input.contact,
       password_hash: hashPassword(input.password),
       role: 'student',
       status: 'pending',
@@ -363,6 +367,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
   async registerFirebaseStudent(input: {
     firebaseUid: string;
     email: string | null;
+    contact: string;
     inviteCode: string;
     displayName: string;
     rollNumber: string;
@@ -390,6 +395,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
       display_name: input.displayName.trim(),
       roll_number: normalizedRoll,
       email: input.email?.trim().toLowerCase() || null,
+      contact: input.contact,
       password_hash: hashPassword(crypto.randomBytes(24).toString('hex')),
       role: 'student',
       status: 'pending',

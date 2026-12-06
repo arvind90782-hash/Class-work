@@ -89,7 +89,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   async verifySchemaReady(): Promise<{ ok: boolean; reason?: string }> {
     const probes: Array<{ table: string; columns: string }> = [
       { table: 'classes', columns: 'id, name, invite_code, academic_year, timezone' },
-      { table: 'students', columns: 'id, auth_user_id, class_id, display_name, roll_number, email, role, status' },
+      { table: 'students', columns: 'id, auth_user_id, class_id, display_name, roll_number, email, contact, role, status' },
       { table: 'subjects', columns: 'id, class_id, name, short_name, code, sort_order, is_active' },
       { table: 'tasks', columns: 'id, class_id, subject_id, academic_date, title, status' },
       { table: 'submissions', columns: 'id, task_id, contributor_id, academic_date, is_hidden' },
@@ -108,7 +108,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           probes.map(async (probe) => {
             const { error } = await this.admin.from(probe.table).select(probe.columns).limit(1);
             if (error) {
-              return `Supabase table "${probe.table}" is missing required columns (${error.message}). Run supabase/migrations/0001_initial_schema.sql in Supabase SQL Editor.`;
+              return `Supabase table "${probe.table}" is missing required columns (${error.message}). Run the required migrations in supabase/migrations in order.`;
             }
             return null;
           })
@@ -391,7 +391,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           updated_at: now,
         })
         .eq('id', existingByEmail.id)
-        .select('id, class_id, display_name, roll_number, email, role, status, created_at, updated_at')
+        .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
         .single();
       profile = (updated.data as Record<string, unknown> | null) ?? null;
       profErr = updated.error;
@@ -407,7 +407,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           role: 'owner',
           status: 'approved',
         })
-        .select('id, class_id, display_name, roll_number, email, role, status, created_at, updated_at')
+        .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
         .single();
       profile = (inserted.data as Record<string, unknown> | null) ?? null;
       profErr = inserted.error;
@@ -428,6 +428,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     inviteCode: string;
     displayName: string;
     rollNumber: string;
+    contact: string;
     password: string;
   }): Promise<StudentProfile> {
     const cls = await this.getClassRecord();
@@ -467,10 +468,11 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         display_name: input.displayName.trim(),
         roll_number: normalizedRoll,
         email: internalEmail,
+        contact: input.contact,
         role: 'student',
         status: 'pending',
       })
-      .select('id, class_id, display_name, roll_number, email, role, status, created_at, updated_at')
+      .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
       .single();
 
     if (profErr || !profile) {
@@ -484,7 +486,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   async authenticateUser(identifier: string, password: string): Promise<StudentProfile | null> {
     try {
       const trimmed = identifier.trim();
-      const selectCols = 'id, class_id, display_name, roll_number, email, role, status, created_at, updated_at';
+      const selectCols = 'id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at';
 
       let found: Record<string, unknown> | null = null;
       if (trimmed.includes('@')) {
@@ -561,7 +563,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const uid = input.firebaseUid.trim();
     const { data: byUid } = await this.admin
       .from('students')
-      .select('id, class_id, display_name, roll_number, email, role, status, created_at, updated_at')
+      .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
       .eq('firebase_uid', uid)
       .limit(1)
       .maybeSingle();
@@ -571,7 +573,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     if (normalizedEmail) {
       const { data: byEmail } = await this.admin
         .from('students')
-        .select('id, class_id, display_name, roll_number, email, role, status, created_at, updated_at')
+        .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
         .ilike('email', normalizedEmail)
         .limit(1)
         .maybeSingle();
@@ -600,7 +602,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
             role: 'owner',
             status: 'approved',
           })
-          .select('id, class_id, display_name, roll_number, email, role, status, created_at, updated_at')
+          .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
           .single();
         if (!error && created) {
           await this.logAudit(created.id, 'owner_bootstrapped_firebase', 'students', created.id, null, {
@@ -618,6 +620,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   async registerFirebaseStudent(input: {
     firebaseUid: string;
     email: string | null;
+    contact: string;
     inviteCode: string;
     displayName: string;
     rollNumber: string;
@@ -657,10 +660,11 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         display_name: input.displayName.trim(),
         roll_number: normalizedRoll,
         email: emailVal,
+        contact: input.contact,
         role: 'student',
         status: 'pending',
       })
-      .select('id, class_id, display_name, roll_number, email, role, status, created_at, updated_at')
+      .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
       .single();
 
     if (profErr || !profile) {
@@ -673,7 +677,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   async getStudentById(id: string): Promise<StudentProfile | null> {
     const { data } = await this.admin
       .from('students')
-      .select('id, class_id, display_name, roll_number, email, role, status, created_at, updated_at')
+      .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
       .eq('id', id)
       .maybeSingle();
     return (data as StudentProfile) || null;
@@ -682,7 +686,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   async listStudents(): Promise<StudentProfile[]> {
     const { data, error } = await this.admin
       .from('students')
-      .select('id, class_id, display_name, roll_number, email, role, status, created_at, updated_at')
+      .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
       .order('roll_number', { ascending: true });
     if (error) throw new Error(error.message);
     return (data ?? []) as StudentProfile[];
@@ -708,7 +712,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         updated_at: new Date().toISOString(),
       })
       .eq('id', studentId)
-      .select('id, class_id, display_name, roll_number, email, role, status, created_at, updated_at')
+      .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
       .single();
     if (error || !data) throw new Error(error?.message || 'Failed to update student');
 

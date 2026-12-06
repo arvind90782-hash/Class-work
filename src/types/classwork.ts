@@ -49,6 +49,7 @@ export interface StudentProfile {
   display_name: string;
   roll_number: string;
   email: string | null;
+  contact: string | null;
   role: UserRole;
   status: AccountStatus;
   created_at: string;

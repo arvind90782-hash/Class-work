@@ -127,6 +127,10 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     this.syncEnvOwnerIfConfigured();
   }
 
+  close(): void {
+    this.db.close();
+  }
+
   private initializeSchema(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS classes (
@@ -147,6 +151,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         display_name TEXT NOT NULL,
         roll_number TEXT NOT NULL,
         email TEXT UNIQUE,
+        contact TEXT,
         password_hash TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'student' CHECK (role IN ('owner', 'student')),
         status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'suspended')),
@@ -320,6 +325,9 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       this.db.exec('ALTER TABLE students ADD COLUMN firebase_uid TEXT;');
       this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_students_firebase_uid ON students (firebase_uid);');
     }
+    if (!cols.some((c) => c.name === 'contact')) {
+      this.db.exec('ALTER TABLE students ADD COLUMN contact TEXT;');
+    }
   }
 
   private ensureSeedStructure(): void {
@@ -490,6 +498,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       display_name: String(row.display_name),
       roll_number: String(row.roll_number),
       email: row.email ? String(row.email) : null,
+      contact: row.contact ? String(row.contact) : null,
       role: row.role as 'owner' | 'student',
       status: row.status as AccountStatus,
       created_at: String(row.created_at),
@@ -631,6 +640,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     inviteCode: string;
     displayName: string;
     rollNumber: string;
+    contact: string;
     password: string;
   }): Promise<StudentProfile> {
     const cls = await this.getClassRecord();
@@ -654,14 +664,15 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     const studentId = crypto.randomUUID();
     this.db
       .prepare(
-        `INSERT INTO students (id, class_id, display_name, roll_number, email, password_hash, role, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, NULL, ?, 'student', 'pending', ?, ?)`
+        `INSERT INTO students (id, class_id, display_name, roll_number, email, contact, password_hash, role, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, 'student', 'pending', ?, ?)`
       )
       .run(
         studentId,
         cls.id,
         input.displayName.trim(),
         normalizedRoll,
+        input.contact,
         hashPassword(input.password),
         now,
         now
@@ -780,6 +791,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
   async registerFirebaseStudent(input: {
     firebaseUid: string;
     email: string | null;
+    contact: string;
     inviteCode: string;
     displayName: string;
     rollNumber: string;
@@ -803,8 +815,8 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     const studentId = crypto.randomUUID();
     this.db
       .prepare(
-        `INSERT INTO students (id, firebase_uid, class_id, display_name, roll_number, email, password_hash, role, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'student', 'pending', ?, ?)`
+        `INSERT INTO students (id, firebase_uid, class_id, display_name, roll_number, email, contact, password_hash, role, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'student', 'pending', ?, ?)`
       )
       .run(
         studentId,
@@ -813,6 +825,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         input.displayName.trim(),
         normalizedRoll,
         input.email?.trim().toLowerCase() || null,
+        input.contact,
         hashPassword(crypto.randomBytes(24).toString('hex')),
         now,
         now

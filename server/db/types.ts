@@ -100,6 +100,7 @@ export interface ClassworkRepository {
     inviteCode: string;
     displayName: string;
     rollNumber: string;
+    contact: string;
     password: string;
   }): Promise<StudentProfile>;
   authenticateUser(identifier: string, password: string): Promise<StudentProfile | null>;
@@ -112,6 +113,7 @@ export interface ClassworkRepository {
   registerFirebaseStudent(input: {
     firebaseUid: string;
     email: string | null;
+    contact: string;
     inviteCode: string;
     displayName: string;
     rollNumber: string;

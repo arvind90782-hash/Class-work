@@ -27,11 +27,13 @@ test('InMemoryClassworkRepository initializes, authenticates owner, registers st
     inviteCode: 'KVS5E-NX26',
     displayName: 'Aarav Patel',
     rollNumber: '5E-01',
+    contact: '+919876543210',
     password: 'studentPassword123',
   });
   assert.equal(student.roll_number, '5E-01');
   assert.equal(student.role, 'student');
   assert.equal(student.status, 'pending');
+  assert.equal(student.contact, '+919876543210');
 
   // Authenticate student
   const authenticatedStudent = await repo.authenticateUser('5E-01', 'studentPassword123');

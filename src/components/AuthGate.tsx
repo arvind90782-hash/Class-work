@@ -37,6 +37,7 @@ export function AuthGate({
   const [inviteCode, setInviteCode] = useState('KVS5E-NX26');
   const [displayName, setDisplayName] = useState('');
   const [rollNumber, setRollNumber] = useState('');
+  const [studentContact, setStudentContact] = useState('');
   const [studentPassword, setStudentPassword] = useState('');
   const [showStudentPassword, setShowStudentPassword] = useState(false);
 
@@ -45,6 +46,7 @@ export function AuthGate({
     idToken: string;
     email: string | null;
     name: string | null;
+    contact: string;
   } | null>(null);
 
   // First-time owner setup state (non-secret defaults only; password is always chosen by owner or set via Secrets)
@@ -148,6 +150,7 @@ export function AuthGate({
           idToken: fb.idToken,
           email: res.firebaseUser.email || fb.email,
           name: res.firebaseUser.name || fb.displayName,
+          contact: res.firebaseUser.email || fb.email,
         });
         setDisplayName(res.firebaseUser.name || fb.displayName || '');
       } else {
@@ -171,6 +174,7 @@ export function AuthGate({
         inviteCode,
         displayName,
         rollNumber,
+        contact: pendingFirebaseJoin.contact.trim(),
       });
       setPendingFirebaseJoin(null);
       await onAuthenticated(res.user);
@@ -201,6 +205,7 @@ export function AuthGate({
                 idToken: fb.idToken,
                 email: res.firebaseUser.email || fb.email,
                 name: res.firebaseUser.name || fb.displayName,
+                contact: res.firebaseUser.email || fb.email,
               });
               setDisplayName(res.firebaseUser.name || fb.displayName || '');
               return;
@@ -229,6 +234,7 @@ export function AuthGate({
         inviteCode: inviteCode.trim(),
         displayName: displayName.trim(),
         rollNumber: rollNumber.trim(),
+        contact: studentContact.trim(),
         password: studentPassword,
       });
       await onAuthenticated(res.user);
@@ -339,7 +345,7 @@ export function AuthGate({
                     Complete Class 5E Registration
                   </h2>
                   <p className="mt-1 text-xs text-[#6B5E58] leading-relaxed">
-                    Signed in as <strong className="text-[#2C1B1B]">{pendingFirebaseJoin.email || 'Google Account'}</strong>. Enter the Class 5E invite code (KVS5E-NX26) and your roll number so the owner can approve your account.
+                    Signed in as <strong className="text-[#2C1B1B]">{pendingFirebaseJoin.email || 'Google Account'}</strong>. Enter the Class 5E invite code, your roll number, and an email or phone number so the owner can approve your account.
                   </p>
                 </div>
 
@@ -393,6 +399,28 @@ export function AuthGate({
                       className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm font-mono text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
                     />
                   </div>
+                </div>
+
+                <div>
+                  <label htmlFor="fb-join-contact" className="block text-xs font-medium text-[#4A3E3A]">
+                    Email or Phone Number
+                  </label>
+                  <input
+                    id="fb-join-contact"
+                    type="text"
+                    required
+                    maxLength={254}
+                    pattern="(?:[^\s@]+@[^\s@]+\.[^\s@]+|\+?[1-9][0-9\s()-]{6,20})"
+                    title="Enter a valid email address or phone number with 8 to 15 digits"
+                    autoComplete="email"
+                    value={pendingFirebaseJoin.contact}
+                    onChange={(e) => setPendingFirebaseJoin({ ...pendingFirebaseJoin, contact: e.target.value })}
+                    placeholder="you@example.com or +91 98765 43210"
+                    className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                  />
+                  <p className="mt-1 text-[11px] text-[#6B5E58]">
+                    Your Google email is filled in; you may use a phone number instead.
+                  </p>
                 </div>
 
                 <div className="flex items-center gap-2 pt-2">
@@ -693,7 +721,7 @@ export function AuthGate({
                     <div>
                       <h2 className="text-lg font-bold text-[#603132]">Join Class 5E Archive</h2>
                       <p className="mt-1 text-xs text-[#6B5E58] leading-relaxed">
-                        Enter the Class 5E invite code (default: KVS5E-NX26), your name, and your roll number.
+                        Enter the Class 5E invite code (default: KVS5E-NX26), your name, roll number, and a valid email address or phone number.
                       </p>
                     </div>
 
@@ -770,6 +798,29 @@ export function AuthGate({
                         </div>
                       </div>
 
+                      <div>
+                        <label htmlFor="join-contact" className="block text-xs font-medium text-[#4A3E3A]">
+                          Email or Phone Number
+                        </label>
+                        <input
+                          id="join-contact"
+                          type="text"
+                          required
+                          maxLength={254}
+                          pattern="(?:[^\s@]+@[^\s@]+\.[^\s@]+|\+?[1-9][0-9\s()-]{6,20})"
+                          title="Enter a valid email address or phone number with 8 to 15 digits"
+                          autoComplete="email"
+                          value={studentContact}
+                          onChange={(e) => setStudentContact(e.target.value)}
+                          placeholder="you@example.com or +91 98765 43210"
+                          aria-describedby="join-contact-help"
+                          className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                        />
+                        <p id="join-contact-help" className="mt-1 text-[11px] text-[#6B5E58]">
+                          Enter a valid email address or an international phone number.
+                        </p>
+                      </div>
+
                       <button
                         type="submit"
                         disabled={busy}
@@ -794,8 +845,14 @@ export function AuthGate({
                           type="button"
                           disabled={busy}
                           onClick={handleFirebaseGoogleSignIn}
-                          className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-lg border border-[#D7B56D] bg-[#FAF8F5] px-4 py-2 text-xs font-semibold text-[#603132] hover:bg-[#F5EFE6] transition-colors"
+                          className="w-full min-h-[44px] inline-flex items-center justify-center gap-2.5 rounded-lg border border-[#D7B56D] bg-[#FAF8F5] px-4 py-2.5 text-sm font-semibold text-[#603132] hover:bg-[#F5EFE6] transition-colors disabled:opacity-50"
                         >
+                          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                            <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z" />
+                            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.29v3.1A12 12 0 0 0 12 24Z" />
+                            <path fill="#FBBC05" d="M5.29 14.29A7.2 7.2 0 0 1 4.91 12c0-.79.14-1.56.38-2.29v-3.1H1.29a12 12 0 0 0 0 10.78l4-3.1Z" />
+                            <path fill="#EA4335" d="M12 4.76c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.61l4 3.1C6.23 6.87 8.88 4.76 12 4.76Z" />
+                          </svg>
                           <span>Continue with Google</span>
                         </button>
                       </>

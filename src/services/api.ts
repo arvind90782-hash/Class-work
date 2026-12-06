@@ -95,6 +95,7 @@ export const api = {
     inviteCode: string;
     displayName: string;
     rollNumber: string;
+    contact: string;
     password: string;
   }): Promise<{ user: StudentProfile; token: string }> {
     const res = await requestJson<{ user: StudentProfile; token: string }>('/api/auth/register', {
@@ -154,6 +155,7 @@ export const api = {
     inviteCode: string;
     displayName: string;
     rollNumber: string;
+    contact: string;
   }): Promise<{ user: StudentProfile; token: string }> {
     const res = await requestJson<{ user: StudentProfile; token: string }>('/api/auth/firebase-join', {
       method: 'POST',

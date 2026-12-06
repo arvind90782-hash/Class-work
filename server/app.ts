@@ -286,6 +286,20 @@ export function createApiApp(): express.Express {
     }
   });
 
+  const studentContactSchema = z
+    .string()
+    .trim()
+    .min(1, 'Enter an email address or phone number')
+    .max(254, 'Contact details are too long')
+    .transform((value) =>
+      value.includes('@') ? value.toLowerCase() : value.replace(/[()\s-]/g, '')
+    )
+    .refine(
+      (value) =>
+        z.string().email().safeParse(value).success || /^\+?[1-9]\d{7,14}$/.test(value),
+      'Enter a valid email address or phone number with 8 to 15 digits'
+    );
+
   const registerStudentSchema = z.object({
     inviteCode: z.string().trim().min(3, 'Enter the private class invite code').max(40),
     displayName: z.string().trim().min(2, 'Enter your full name').max(80),
@@ -295,6 +309,7 @@ export function createApiApp(): express.Express {
       .min(1, 'Enter your Class 5 roll number')
       .max(24)
       .regex(/^[A-Za-z0-9\- ]+$/, 'Roll number may only contain letters, numbers, and hyphens'),
+    contact: studentContactSchema,
     password: z.string().min(6, 'Choose a password of at least 6 characters').max(128),
   });
 
@@ -423,6 +438,7 @@ export function createApiApp(): express.Express {
         idToken: z.string().min(20, 'Missing Firebase ID token'),
         inviteCode: z.string().trim().min(3, 'Enter the private Class 5E invite code').max(40),
         displayName: z.string().trim().min(2, 'Enter your full name').max(80),
+        contact: studentContactSchema,
         rollNumber: z
           .string()
           .trim()
@@ -448,6 +464,7 @@ export function createApiApp(): express.Express {
       const student = await repo.registerFirebaseStudent({
         firebaseUid: verified.uid,
         email: verified.email,
+        contact: parsed.data.contact,
         inviteCode: parsed.data.inviteCode,
         displayName: parsed.data.displayName,
         rollNumber: parsed.data.rollNumber,

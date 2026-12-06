@@ -46,7 +46,7 @@ Copy `.env.example` to `.env` (for local development) or add these keys in **AI 
 ## 2. Supabase Database & Private Storage Migration
 
 1. Open your Supabase Dashboard → **SQL Editor**.
-2. Execute the full contents of `supabase/migrations/0001_initial_schema.sql`.
+2. Execute the migrations in order: `supabase/migrations/0001_initial_schema.sql`, then `supabase/migrations/0002_student_contact.sql`.
    - Creates all **11 related tables** (`classes`, `students` with `firebase_uid`, `subjects`, `tasks`, `submissions`, `submission_pages`, `notebook_page_selections`, `page_version_history`, `reports`, `daily_pdf_archives`, `audit_logs`).
    - Seeds **Class 5E** and the **exact 6 subjects** (`English`, `EVS / TWAU — The World Around Us`, `Hindi`, `Mathematics`, `Computer`, `Music`).
    - Enables **Row Level Security (RLS)** on every table and creates two **private** Storage buckets (`notebook-pages` and `pdf-archives`).
@@ -58,6 +58,8 @@ Copy `.env.example` to `.env` (for local development) or add these keys in **AI 
 1. In Firebase Console → **Authentication → Sign-in method**, enable **Google** and **Email/Password**.
 2. In **Authentication → Settings → Authorized domains**, add your Vercel production domain (and `localhost` for local testing).
 3. All Firebase ID tokens are cryptographically verified on the Express backend before issuing an `HttpOnly` signed session cookie and checking Class 5E owner approval.
+
+Student access requests require a valid email address or an international phone number (8–15 digits). Google registration uses the verified Google email by default and allows the student to provide a phone number instead.
 
 ---
 

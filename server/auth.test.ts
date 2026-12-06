@@ -13,6 +13,7 @@ function makeTempDbPath(): { dir: string; dbPath: string } {
 
 test('owner env sync configures Nishant singh, classwork.admin@gmail.com, KVS5E-NX26, and supports password change & secret rotation', async () => {
   const { dir, dbPath } = makeTempDbPath();
+  const repositories: SqliteClassworkRepository[] = [];
   const prevEmail = process.env.OWNER_EMAIL;
   const prevName = process.env.OWNER_DISPLAY_NAME;
   const prevPass = process.env.OWNER_INITIAL_PASSWORD;
@@ -26,6 +27,7 @@ test('owner env sync configures Nishant singh, classwork.admin@gmail.com, KVS5E-
 
     const storage = new LocalPrivateStorageService(path.join(dir, 'storage'));
     const repo = new SqliteClassworkRepository(storage, [], dbPath);
+    repositories.push(repo);
 
     assert.equal(await repo.hasOwnerAccount(), true);
     const cls = await repo.getClassRecord();
@@ -48,11 +50,13 @@ test('owner env sync configures Nishant singh, classwork.admin@gmail.com, KVS5E-
 
     // Re-opening with same env secret keeps the owner's in-app updated password
     const repoReopened = new SqliteClassworkRepository(storage, [], dbPath);
+    repositories.push(repoReopened);
     assert.ok(await repoReopened.authenticateUser('classwork.admin@gmail.com', 'UpdatedOwnerPass2!'));
 
     // Rotating OWNER_INITIAL_PASSWORD in env resets the owner password cleanly
     process.env.OWNER_INITIAL_PASSWORD = 'RotatedSecretPass3!';
     const repoRotated = new SqliteClassworkRepository(storage, [], dbPath);
+    repositories.push(repoRotated);
     assert.ok(await repoRotated.authenticateUser('classwork.admin@gmail.com', 'RotatedSecretPass3!'));
 
     // Student joins using the universal invite code KVS5E-NX26 and starts as pending student (never owner)
@@ -60,10 +64,12 @@ test('owner env sync configures Nishant singh, classwork.admin@gmail.com, KVS5E-
       inviteCode: 'KVS5E-NX26',
       displayName: 'Aarav Verma',
       rollNumber: '14',
+      contact: 'aarav@example.com',
       password: 'studentpass',
     });
     assert.equal(student.role, 'student');
     assert.equal(student.status, 'pending');
+    assert.equal(student.contact, 'aarav@example.com');
   } finally {
     if (prevEmail === undefined) delete process.env.OWNER_EMAIL;
     else process.env.OWNER_EMAIL = prevEmail;
@@ -73,21 +79,24 @@ test('owner env sync configures Nishant singh, classwork.admin@gmail.com, KVS5E-
     else process.env.OWNER_INITIAL_PASSWORD = prevPass;
     if (prevInvite === undefined) delete process.env.CLASS_INVITE_CODE;
     else process.env.CLASS_INVITE_CODE = prevInvite;
+    repositories.forEach((repo) => repo.close());
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('bootstrapOwner handles first-time setup and blocks duplicate owner creation', async () => {
   const { dir, dbPath } = makeTempDbPath();
+  let repo: SqliteClassworkRepository | undefined;
   const prevPass = process.env.OWNER_INITIAL_PASSWORD;
   try {
     delete process.env.OWNER_INITIAL_PASSWORD;
     const storage = new LocalPrivateStorageService(path.join(dir, 'storage'));
-    const repo = new SqliteClassworkRepository(storage, [], dbPath);
+    const activeRepo = new SqliteClassworkRepository(storage, [], dbPath);
+    repo = activeRepo;
 
-    assert.equal(await repo.hasOwnerAccount(), false);
+    assert.equal(await activeRepo.hasOwnerAccount(), false);
 
-    const owner = await repo.bootstrapOwner({
+    const owner = await activeRepo.bootstrapOwner({
       displayName: 'Nishant singh',
       email: 'classwork.admin@gmail.com',
       password: 'FirstRunPassword9!',
@@ -99,7 +108,7 @@ test('bootstrapOwner handles first-time setup and blocks duplicate owner creatio
 
     // Second bootstrap must fail
     await assert.rejects(() =>
-      repo.bootstrapOwner({
+      activeRepo.bootstrapOwner({
         displayName: 'Intruder',
         email: 'other@example.com',
         password: 'AnotherPassword1!',
@@ -109,6 +118,7 @@ test('bootstrapOwner handles first-time setup and blocks duplicate owner creatio
   } finally {
     if (prevPass === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
     else process.env.OWNER_INITIAL_PASSWORD = prevPass;
+    repo?.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
