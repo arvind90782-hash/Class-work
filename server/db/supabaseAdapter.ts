@@ -77,7 +77,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       // Legacy uploads can leave database metadata behind after their Storage
       // object was removed or was never migrated. Keep listings available while
       // rendering that attachment as unavailable.
-      if (/object not found|not found/i.test(message)) {
+      if (/\bobject not found\b/i.test(message)) {
         console.warn(`[storage] Missing ${bucket} object referenced by a record; continuing without its signed URL.`);
         return '';
       }
