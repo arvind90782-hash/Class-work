@@ -455,7 +455,6 @@ ALTER TABLE public.audit_logs ALTER COLUMN created_at SET NOT NULL;
 
 -- Older installs used PostgreSQL enums for these statuses. Normalize them to
 -- text so current app states work even if an old enum lacks newer values.
-DROP INDEX IF EXISTS public.idx_students_single_owner;
 DO $$
 DECLARE
   v_target RECORD;
@@ -464,10 +463,10 @@ DECLARE
 BEGIN
   FOR v_target IN
     SELECT * FROM (VALUES
-      ('students', 'role'), ('students', 'status'), ('tasks', 'status'),
+      ('tasks', 'status'),
       ('notebook_page_selections', 'slot_status'), ('page_version_history', 'action_type'),
       ('reports', 'reason_category'), ('reports', 'status'),
-      ('daily_pdf_archives', 'pdf_type'), ('daily_pdf_archives', 'status')
+      ('daily_pdf_archives', 'pdf_type')
     ) AS targets(table_name, column_name)
   LOOP
     v_attnum := NULL;
@@ -491,8 +490,6 @@ BEGIN
   END LOOP;
 END $$;
 
-UPDATE public.students SET role=CASE lower(COALESCE(role::text,'')) WHEN 'owner' THEN 'owner' ELSE 'student' END;
-UPDATE public.students SET status=CASE lower(COALESCE(status::text,'')) WHEN 'approved' THEN 'approved' WHEN 'suspended' THEN 'suspended' ELSE 'pending' END;
 UPDATE public.tasks SET status=CASE lower(COALESCE(status::text,''))
   WHEN 'in_progress' THEN 'in_progress'
   WHEN 'needs_attention' THEN 'needs_attention'
@@ -521,13 +518,7 @@ UPDATE public.daily_pdf_archives SET pdf_type=CASE lower(COALESCE(pdf_type::text
   WHEN 'subject_notebook' THEN 'subject_notebook'
   WHEN 'complete_class_notebook' THEN 'complete_class_notebook'
   ELSE 'daily_combined' END;
-UPDATE public.daily_pdf_archives SET status=CASE lower(COALESCE(status::text,''))
-  WHEN 'draft' THEN 'draft' WHEN 'archived' THEN 'archived' ELSE 'published' END;
 
-ALTER TABLE public.students ALTER COLUMN role SET DEFAULT 'student';
-ALTER TABLE public.students ALTER COLUMN role SET NOT NULL;
-ALTER TABLE public.students ALTER COLUMN status SET DEFAULT 'pending';
-ALTER TABLE public.students ALTER COLUMN status SET NOT NULL;
 ALTER TABLE public.tasks ALTER COLUMN status SET DEFAULT 'awaiting_review';
 ALTER TABLE public.tasks ALTER COLUMN status SET NOT NULL;
 ALTER TABLE public.reports ALTER COLUMN status SET DEFAULT 'open';
@@ -540,17 +531,9 @@ ALTER TABLE public.page_version_history ALTER COLUMN action_type SET DEFAULT 're
 ALTER TABLE public.page_version_history ALTER COLUMN action_type SET NOT NULL;
 ALTER TABLE public.daily_pdf_archives ALTER COLUMN pdf_type SET DEFAULT 'daily_combined';
 ALTER TABLE public.daily_pdf_archives ALTER COLUMN pdf_type SET NOT NULL;
-ALTER TABLE public.daily_pdf_archives ALTER COLUMN status SET DEFAULT 'published';
-ALTER TABLE public.daily_pdf_archives ALTER COLUMN status SET NOT NULL;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.students'::regclass AND conname='students_role_supported_values') THEN
-    ALTER TABLE public.students ADD CONSTRAINT students_role_supported_values CHECK (role IN ('owner','student'));
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.students'::regclass AND conname='students_status_supported_values') THEN
-    ALTER TABLE public.students ADD CONSTRAINT students_status_supported_values CHECK (status IN ('pending','approved','suspended'));
-  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.tasks'::regclass AND conname='tasks_status_supported_values') THEN
     ALTER TABLE public.tasks ADD CONSTRAINT tasks_status_supported_values CHECK (status IN ('awaiting_review','in_progress','needs_attention','finalised'));
   END IF;
@@ -566,16 +549,10 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.reports'::regclass AND conname='reports_status_supported_values') THEN
     ALTER TABLE public.reports ADD CONSTRAINT reports_status_supported_values CHECK (status IN ('open','reviewed','resolved','dismissed'));
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.daily_pdf_archives'::regclass AND conname='daily_pdf_archives_status_supported_values') THEN
-    ALTER TABLE public.daily_pdf_archives ADD CONSTRAINT daily_pdf_archives_status_supported_values CHECK (status IN ('draft','published','archived'));
-  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.daily_pdf_archives'::regclass AND conname='daily_pdf_archives_pdf_type_supported_values') THEN
     ALTER TABLE public.daily_pdf_archives ADD CONSTRAINT daily_pdf_archives_pdf_type_supported_values CHECK (pdf_type IN ('daily_combined','subject_notebook','complete_class_notebook'));
   END IF;
 END $$;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_students_single_owner
-  ON public.students (role)
-  WHERE role = 'owner';
 
 -- Every current Supabase insert that omits a primary key relies on this default.
 DO $$
