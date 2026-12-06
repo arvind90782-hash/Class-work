@@ -11,14 +11,24 @@ import {
   type Auth,
 } from 'firebase/auth';
 
+const defaultFirebaseConfig = {
+  apiKey: 'AIzaSyBrEB0pZNDof26yJti-t5IJL-xIkcQWhL8',
+  authDomain: 'classwork-ec166.firebaseapp.com',
+  projectId: 'classwork-ec166',
+  storageBucket: 'classwork-ec166.firebasestorage.app',
+  messagingSenderId: '55396984742',
+  appId: '1:55396984742:web:75cb11be86ba47b2c9df76',
+  measurementId: 'G-5XN5E7955F',
+};
+
 const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() || '',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || '',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim() || '',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || '',
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || '',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || '',
-  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID?.trim() || '',
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() || defaultFirebaseConfig.apiKey,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || defaultFirebaseConfig.authDomain,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim() || defaultFirebaseConfig.projectId,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || defaultFirebaseConfig.storageBucket,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || defaultFirebaseConfig.messagingSenderId,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || defaultFirebaseConfig.appId,
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID?.trim() || defaultFirebaseConfig.measurementId,
 };
 
 let appInstance: FirebaseApp | null = null;

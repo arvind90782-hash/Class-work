@@ -14,9 +14,16 @@ export default function handler(req: any, res: any) {
     req.url = '/api' + (req.url.startsWith('/') ? req.url : '/' + req.url);
   }
 
-  // If Vercel rewrote /api/(.*) to /api/index, restore the original matched path
+  // If Vercel rewrote /api/(.*) to /api or /api/index, restore the original matched path
   const matchedPath = req.headers?.['x-matched-path'] || req.headers?.['x-forwarded-url'];
-  if (matchedPath && (req.url === '/api/index' || req.url?.startsWith('/api/index?'))) {
+  if (
+    matchedPath &&
+    (req.url === '/api' ||
+      req.url === '/api/' ||
+      req.url === '/api/index' ||
+      req.url?.startsWith('/api?') ||
+      req.url?.startsWith('/api/index?'))
+  ) {
     req.url = matchedPath;
   }
 

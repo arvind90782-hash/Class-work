@@ -21,7 +21,7 @@ export function getConfiguredFirebaseProjectId(): string | null {
   const id = (
     process.env.FIREBASE_PROJECT_ID ||
     process.env.VITE_FIREBASE_PROJECT_ID ||
-    ''
+    'classwork-ec166'
   ).trim();
   return id || null;
 }
