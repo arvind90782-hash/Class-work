@@ -113,9 +113,14 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     }
     try {
       this.db.exec('PRAGMA foreign_keys = ON;');
-      this.db.exec('PRAGMA journal_mode = WAL;');
+      this.db.exec('PRAGMA busy_timeout = 5000;');
+      if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+        this.db.exec('PRAGMA journal_mode = DELETE;');
+      } else {
+        this.db.exec('PRAGMA journal_mode = WAL;');
+      }
     } catch {
-      // WAL journal mode may not be allowed on in-memory or certain filesystems
+      // journal mode may not be allowed on in-memory or certain filesystems
     }
     this.initializeSchema();
     this.ensureSeedStructure();
@@ -668,25 +673,30 @@ export class SqliteClassworkRepository implements ClassworkRepository {
   }
 
   async authenticateUser(identifier: string, password: string): Promise<StudentProfile | null> {
-    const trimmed = identifier.trim();
-    const lower = trimmed.toLowerCase();
-    const upper = trimmed.toUpperCase();
+    try {
+      const trimmed = identifier.trim();
+      const lower = trimmed.toLowerCase();
+      const upper = trimmed.toUpperCase();
 
-    const row = this.db
-      .prepare(
-        `SELECT * FROM students
-         WHERE LOWER(COALESCE(email, '')) = ? OR UPPER(roll_number) = ?
-         LIMIT 1`
-      )
-      .get(lower, upper) as (Record<string, unknown> & { password_hash: string }) | undefined;
+      const row = this.db
+        .prepare(
+          `SELECT * FROM students
+           WHERE LOWER(COALESCE(email, '')) = ? OR UPPER(roll_number) = ?
+           LIMIT 1`
+        )
+        .get(lower, upper) as (Record<string, unknown> & { password_hash: string }) | undefined;
 
-    if (!row) return null;
+      if (!row) return null;
 
-    if (!verifyPassword(password, row.password_hash)) {
+      if (!verifyPassword(password, row.password_hash)) {
+        return null;
+      }
+
+      return this.mapStudent(row);
+    } catch (err) {
+      console.error('[Sangrah SQLite authenticateUser Error]:', err);
       return null;
     }
-
-    return this.mapStudent(row);
   }
 
   async changePassword(userId: string, currentPassword: string, newPassword: string): Promise<void> {

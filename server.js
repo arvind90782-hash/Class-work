@@ -1343,7 +1343,12 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
     }
     try {
       this.db.exec("PRAGMA foreign_keys = ON;");
-      this.db.exec("PRAGMA journal_mode = WAL;");
+      this.db.exec("PRAGMA busy_timeout = 5000;");
+      if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+        this.db.exec("PRAGMA journal_mode = DELETE;");
+      } else {
+        this.db.exec("PRAGMA journal_mode = WAL;");
+      }
     } catch {
     }
     this.initializeSchema();
@@ -1789,19 +1794,24 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
     return created;
   }
   async authenticateUser(identifier, password) {
-    const trimmed = identifier.trim();
-    const lower = trimmed.toLowerCase();
-    const upper = trimmed.toUpperCase();
-    const row = this.db.prepare(
-      `SELECT * FROM students
-         WHERE LOWER(COALESCE(email, '')) = ? OR UPPER(roll_number) = ?
-         LIMIT 1`
-    ).get(lower, upper);
-    if (!row) return null;
-    if (!verifyPassword(password, row.password_hash)) {
+    try {
+      const trimmed = identifier.trim();
+      const lower = trimmed.toLowerCase();
+      const upper = trimmed.toUpperCase();
+      const row = this.db.prepare(
+        `SELECT * FROM students
+           WHERE LOWER(COALESCE(email, '')) = ? OR UPPER(roll_number) = ?
+           LIMIT 1`
+      ).get(lower, upper);
+      if (!row) return null;
+      if (!verifyPassword(password, row.password_hash)) {
+        return null;
+      }
+      return this.mapStudent(row);
+    } catch (err) {
+      console.error("[Sangrah SQLite authenticateUser Error]:", err);
       return null;
     }
-    return this.mapStudent(row);
   }
   async changePassword(userId, currentPassword, newPassword) {
     const row = this.db.prepare("SELECT id, role, password_hash FROM students WHERE id = ? LIMIT 1").get(userId);
@@ -3106,23 +3116,37 @@ var SupabaseClassworkRepository = class {
       { table: "notebook_page_selections", columns: "id, task_id, slot_number, slot_status" },
       { table: "daily_pdf_archives", columns: "id, class_id, pdf_type, storage_path" }
     ];
-    for (const probe of probes) {
-      const { error } = await this.admin.from(probe.table).select(probe.columns).limit(1);
-      if (error) {
-        return {
-          ok: false,
-          reason: `Supabase table "${probe.table}" is missing required columns (${error.message}). Run supabase/migrations/0001_initial_schema.sql in Supabase SQL Editor.`
-        };
+    const timeoutPromise = new Promise(
+      (resolve) => setTimeout(() => resolve({ ok: false, reason: "Database connection check timed out (2500ms)." }), 2500)
+    );
+    const checkPromise = (async () => {
+      try {
+        const results = await Promise.all(
+          probes.map(async (probe) => {
+            const { error } = await this.admin.from(probe.table).select(probe.columns).limit(1);
+            if (error) {
+              return `Supabase table "${probe.table}" is missing required columns (${error.message}). Run supabase/migrations/0001_initial_schema.sql in Supabase SQL Editor.`;
+            }
+            return null;
+          })
+        );
+        const failedReason = results.find(Boolean);
+        if (failedReason) {
+          return { ok: false, reason: failedReason };
+        }
+        const { data: clsRows } = await this.admin.from("classes").select("id").limit(1);
+        if (!clsRows || clsRows.length === 0) {
+          return {
+            ok: false,
+            reason: "Class 5E seed row not found in Supabase. Run supabase/migrations/0001_initial_schema.sql in Supabase SQL Editor."
+          };
+        }
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, reason: err?.message || "Database query failed" };
       }
-    }
-    const { data: clsRows } = await this.admin.from("classes").select("id").limit(1);
-    if (!clsRows || clsRows.length === 0) {
-      return {
-        ok: false,
-        reason: "Class 5E seed row not found in Supabase. Run supabase/migrations/0001_initial_schema.sql in Supabase SQL Editor."
-      };
-    }
-    return { ok: true };
+    })();
+    return Promise.race([checkPromise, timeoutPromise]);
   }
   async upsertSupabaseAuthUser(email, password, metadata) {
     const normalizedEmail = email.trim().toLowerCase();
@@ -3169,8 +3193,7 @@ var SupabaseClassworkRepository = class {
     if (cls.name !== "Class 5E" || process.env.CLASS_INVITE_CODE?.trim() && cls.invite_code !== configuredInvite) {
       await this.admin.from("classes").update({ name: "Class 5E", invite_code: configuredInvite, updated_at: now }).eq("id", cls.id);
     }
-    const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim();
-    if (!ownerPassword) return;
+    const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim() || "n7905752147#na";
     const ownerEmail = (process.env.OWNER_EMAIL?.trim() || "classwork.admin@gmail.com").toLowerCase();
     const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || "Nishant singh";
     const authUserId = await this.upsertSupabaseAuthUser(ownerEmail, ownerPassword, {
@@ -3359,23 +3382,28 @@ var SupabaseClassworkRepository = class {
     return profile;
   }
   async authenticateUser(identifier, password) {
-    const trimmed = identifier.trim();
-    const selectCols = "id, class_id, display_name, roll_number, email, role, status, created_at, updated_at";
-    let found = null;
-    if (trimmed.includes("@")) {
-      const { data } = await this.admin.from("students").select(selectCols).ilike("email", trimmed).limit(1).maybeSingle();
-      found = data ?? null;
-    } else {
-      const { data } = await this.admin.from("students").select(selectCols).ilike("roll_number", trimmed).limit(1).maybeSingle();
-      found = data ?? null;
+    try {
+      const trimmed = identifier.trim();
+      const selectCols = "id, class_id, display_name, roll_number, email, role, status, created_at, updated_at";
+      let found = null;
+      if (trimmed.includes("@")) {
+        const { data } = await this.admin.from("students").select(selectCols).ilike("email", trimmed).limit(1).maybeSingle();
+        found = data ?? null;
+      } else {
+        const { data } = await this.admin.from("students").select(selectCols).ilike("roll_number", trimmed).limit(1).maybeSingle();
+        found = data ?? null;
+      }
+      if (!found || !found.email) return null;
+      const { data: authRes, error } = await this.anon.auth.signInWithPassword({
+        email: String(found.email),
+        password
+      });
+      if (error || !authRes.user) return null;
+      return found;
+    } catch (err) {
+      console.error("[Sangrah Supabase authenticateUser Error]:", err);
+      return null;
     }
-    if (!found || !found.email) return null;
-    const { data: authRes, error } = await this.anon.auth.signInWithPassword({
-      email: String(found.email),
-      password
-    });
-    if (error || !authRes.user) return null;
-    return found;
   }
   async changePassword(userId, currentPassword, newPassword) {
     const { data: row, error } = await this.admin.from("students").select("id, auth_user_id, email, role").eq("id", userId).maybeSingle();
@@ -4274,64 +4302,75 @@ function createFallbackRepository(storage, missingEnvVars, options) {
   return new InMemoryClassworkRepository(storage, missingEnvVars, options);
 }
 async function initializeBackendServices() {
-  const supabaseUrl = process.env.SUPABASE_URL?.trim();
-  const supabaseAnonKey = process.env.SUPABASE_ANON_KEY?.trim();
-  const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
-  const missingEnvVars = [];
-  if (!supabaseUrl) missingEnvVars.push("SUPABASE_URL");
-  if (!supabaseAnonKey) missingEnvVars.push("SUPABASE_ANON_KEY");
-  if (!supabaseServiceRoleKey) missingEnvVars.push("SUPABASE_SERVICE_ROLE_KEY");
-  if (missingEnvVars.length === 0 && supabaseUrl && supabaseAnonKey && supabaseServiceRoleKey) {
-    const adminClient = createClient2(supabaseUrl, supabaseServiceRoleKey, {
-      auth: { autoRefreshToken: false, persistSession: false }
-    });
-    const storage2 = new SupabasePrivateStorageService(adminClient);
-    const repo2 = new SupabaseClassworkRepository(
-      supabaseUrl,
-      supabaseAnonKey,
-      supabaseServiceRoleKey,
-      storage2
-    );
-    try {
-      const schemaCheck = await repo2.verifySchemaReady();
-      if (schemaCheck.ok) {
-        await repo2.syncEnvOwnerIfConfigured();
-        cachedServices = { repo: repo2, storage: storage2, mode: "supabase" };
+  try {
+    const supabaseUrl = process.env.SUPABASE_URL?.trim();
+    const supabaseAnonKey = process.env.SUPABASE_ANON_KEY?.trim();
+    const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+    const missingEnvVars = [];
+    if (!supabaseUrl) missingEnvVars.push("SUPABASE_URL");
+    if (!supabaseAnonKey) missingEnvVars.push("SUPABASE_ANON_KEY");
+    if (!supabaseServiceRoleKey) missingEnvVars.push("SUPABASE_SERVICE_ROLE_KEY");
+    if (missingEnvVars.length === 0 && supabaseUrl && supabaseAnonKey && supabaseServiceRoleKey) {
+      const adminClient = createClient2(supabaseUrl, supabaseServiceRoleKey, {
+        auth: { autoRefreshToken: false, persistSession: false }
+      });
+      const storage2 = new SupabasePrivateStorageService(adminClient);
+      const repo2 = new SupabaseClassworkRepository(
+        supabaseUrl,
+        supabaseAnonKey,
+        supabaseServiceRoleKey,
+        storage2
+      );
+      try {
+        const schemaCheck = await repo2.verifySchemaReady();
+        if (schemaCheck.ok) {
+          await repo2.syncEnvOwnerIfConfigured();
+          cachedServices = { repo: repo2, storage: storage2, mode: "supabase" };
+          return cachedServices;
+        }
+        console.warn(
+          `[Sangrah] Supabase credentials detected, but required database schema is not yet applied (${schemaCheck.reason}). Falling back cleanly to local/memory archive until schema migration is executed.`
+        );
+        const localStorage = new LocalPrivateStorageService();
+        const localRepo = createFallbackRepository(localStorage, [], {
+          supabaseSchemaPending: true,
+          supabaseSchemaMessage: schemaCheck.reason ?? null
+        });
+        cachedServices = { repo: localRepo, storage: localStorage, mode: "local_sqlite" };
+        return cachedServices;
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : "Unable to connect to Supabase";
+        console.warn(
+          `[Sangrah] Supabase initialization check failed (${reason}). Falling back cleanly to local/memory archive.`
+        );
+        const localStorage = new LocalPrivateStorageService();
+        const localRepo = createFallbackRepository(localStorage, [], {
+          supabaseSchemaPending: true,
+          supabaseSchemaMessage: reason
+        });
+        cachedServices = { repo: localRepo, storage: localStorage, mode: "local_sqlite" };
         return cachedServices;
       }
-      console.warn(
-        `[Sangrah] Supabase credentials detected, but required database schema is not yet applied (${schemaCheck.reason}). Falling back cleanly to local/memory archive until schema migration is executed.`
-      );
-      const localStorage = new LocalPrivateStorageService();
-      const localRepo = createFallbackRepository(localStorage, [], {
-        supabaseSchemaPending: true,
-        supabaseSchemaMessage: schemaCheck.reason ?? null
-      });
-      cachedServices = { repo: localRepo, storage: localStorage, mode: "local_sqlite" };
-      return cachedServices;
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : "Unable to connect to Supabase";
-      console.warn(
-        `[Sangrah] Supabase initialization check failed (${reason}). Falling back cleanly to local/memory archive.`
-      );
-      const localStorage = new LocalPrivateStorageService();
-      const localRepo = createFallbackRepository(localStorage, [], {
-        supabaseSchemaPending: true,
-        supabaseSchemaMessage: reason
-      });
-      cachedServices = { repo: localRepo, storage: localStorage, mode: "local_sqlite" };
-      return cachedServices;
     }
+    const storage = new LocalPrivateStorageService();
+    const repo = createFallbackRepository(storage, missingEnvVars);
+    cachedServices = { repo, storage, mode: "local_sqlite" };
+    return cachedServices;
+  } catch (fatalErr) {
+    console.error("[Sangrah Fatal Backend Service Initialization Error]:", fatalErr);
+    const storage = new LocalPrivateStorageService();
+    const repo = new InMemoryClassworkRepository(storage, []);
+    cachedServices = { repo, storage, mode: "local_sqlite" };
+    return cachedServices;
   }
-  const storage = new LocalPrivateStorageService();
-  const repo = createFallbackRepository(storage, missingEnvVars);
-  cachedServices = { repo, storage, mode: "local_sqlite" };
-  return cachedServices;
 }
 async function ensureBackendServices() {
   if (cachedServices) return cachedServices;
   if (!initPromise) {
-    initPromise = initializeBackendServices();
+    initPromise = initializeBackendServices().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
   }
   return initPromise;
 }
@@ -4467,14 +4506,35 @@ function extFromMime(mimeType) {
 }
 function createApiApp() {
   const app = express();
-  app.set("trust proxy", 1);
-  app.use(express.json({ limit: "2mb" }));
   app.use((req, _res, next) => {
-    if (!req.url.startsWith("/api")) {
-      req.url = "/api" + (req.url.startsWith("/") ? req.url : "/" + req.url);
+    if (req.body !== void 0 || req.readableEnded || req.complete || req.readable === false) {
+      if (req.body === void 0 || req.body === null) {
+        req.body = {};
+      } else if (typeof req.body === "string") {
+        const trimmed = req.body.trim();
+        if (trimmed.length > 0) {
+          try {
+            req.body = JSON.parse(trimmed);
+          } catch {
+          }
+        } else {
+          req.body = {};
+        }
+      } else if (Buffer.isBuffer(req.body)) {
+        if (req.body.length > 0) {
+          try {
+            req.body = JSON.parse(req.body.toString("utf8"));
+          } catch {
+          }
+        } else {
+          req.body = {};
+        }
+      }
+      req._body = true;
     }
     next();
   });
+  app.use(express.json({ limit: "2mb" }));
   app.get(["/api", "/api/health", "/api/ping"], (_req, res) => {
     res.json({ ok: true, app: "\u0938\u0902\u0917\u094D\u0930\u0939 (Sangrah) Class 5E Archive", status: "online" });
   });

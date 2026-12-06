@@ -34,70 +34,81 @@ function createFallbackRepository(
 }
 
 async function initializeBackendServices(): Promise<BackendServices> {
-  const supabaseUrl = process.env.SUPABASE_URL?.trim();
-  const supabaseAnonKey = process.env.SUPABASE_ANON_KEY?.trim();
-  const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  try {
+    const supabaseUrl = process.env.SUPABASE_URL?.trim();
+    const supabaseAnonKey = process.env.SUPABASE_ANON_KEY?.trim();
+    const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
 
-  const missingEnvVars: string[] = [];
-  if (!supabaseUrl) missingEnvVars.push('SUPABASE_URL');
-  if (!supabaseAnonKey) missingEnvVars.push('SUPABASE_ANON_KEY');
-  if (!supabaseServiceRoleKey) missingEnvVars.push('SUPABASE_SERVICE_ROLE_KEY');
+    const missingEnvVars: string[] = [];
+    if (!supabaseUrl) missingEnvVars.push('SUPABASE_URL');
+    if (!supabaseAnonKey) missingEnvVars.push('SUPABASE_ANON_KEY');
+    if (!supabaseServiceRoleKey) missingEnvVars.push('SUPABASE_SERVICE_ROLE_KEY');
 
-  if (missingEnvVars.length === 0 && supabaseUrl && supabaseAnonKey && supabaseServiceRoleKey) {
-    const adminClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
-    const storage = new SupabasePrivateStorageService(adminClient);
-    const repo = new SupabaseClassworkRepository(
-      supabaseUrl,
-      supabaseAnonKey,
-      supabaseServiceRoleKey,
-      storage
-    );
+    if (missingEnvVars.length === 0 && supabaseUrl && supabaseAnonKey && supabaseServiceRoleKey) {
+      const adminClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      });
+      const storage = new SupabasePrivateStorageService(adminClient);
+      const repo = new SupabaseClassworkRepository(
+        supabaseUrl,
+        supabaseAnonKey,
+        supabaseServiceRoleKey,
+        storage
+      );
 
-    try {
-      const schemaCheck = await repo.verifySchemaReady();
-      if (schemaCheck.ok) {
-        await repo.syncEnvOwnerIfConfigured();
-        cachedServices = { repo, storage, mode: 'supabase' };
+      try {
+        const schemaCheck = await repo.verifySchemaReady();
+        if (schemaCheck.ok) {
+          await repo.syncEnvOwnerIfConfigured();
+          cachedServices = { repo, storage, mode: 'supabase' };
+          return cachedServices;
+        }
+
+        console.warn(
+          `[Sangrah] Supabase credentials detected, but required database schema is not yet applied (${schemaCheck.reason}). Falling back cleanly to local/memory archive until schema migration is executed.`
+        );
+        const localStorage = new LocalPrivateStorageService();
+        const localRepo = createFallbackRepository(localStorage, [], {
+          supabaseSchemaPending: true,
+          supabaseSchemaMessage: schemaCheck.reason ?? null,
+        });
+        cachedServices = { repo: localRepo, storage: localStorage, mode: 'local_sqlite' };
+        return cachedServices;
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : 'Unable to connect to Supabase';
+        console.warn(
+          `[Sangrah] Supabase initialization check failed (${reason}). Falling back cleanly to local/memory archive.`
+        );
+        const localStorage = new LocalPrivateStorageService();
+        const localRepo = createFallbackRepository(localStorage, [], {
+          supabaseSchemaPending: true,
+          supabaseSchemaMessage: reason,
+        });
+        cachedServices = { repo: localRepo, storage: localStorage, mode: 'local_sqlite' };
         return cachedServices;
       }
-
-      console.warn(
-        `[Sangrah] Supabase credentials detected, but required database schema is not yet applied (${schemaCheck.reason}). Falling back cleanly to local/memory archive until schema migration is executed.`
-      );
-      const localStorage = new LocalPrivateStorageService();
-      const localRepo = createFallbackRepository(localStorage, [], {
-        supabaseSchemaPending: true,
-        supabaseSchemaMessage: schemaCheck.reason ?? null,
-      });
-      cachedServices = { repo: localRepo, storage: localStorage, mode: 'local_sqlite' };
-      return cachedServices;
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : 'Unable to connect to Supabase';
-      console.warn(
-        `[Sangrah] Supabase initialization check failed (${reason}). Falling back cleanly to local/memory archive.`
-      );
-      const localStorage = new LocalPrivateStorageService();
-      const localRepo = createFallbackRepository(localStorage, [], {
-        supabaseSchemaPending: true,
-        supabaseSchemaMessage: reason,
-      });
-      cachedServices = { repo: localRepo, storage: localStorage, mode: 'local_sqlite' };
-      return cachedServices;
     }
-  }
 
-  const storage = new LocalPrivateStorageService();
-  const repo = createFallbackRepository(storage, missingEnvVars);
-  cachedServices = { repo, storage, mode: 'local_sqlite' };
-  return cachedServices;
+    const storage = new LocalPrivateStorageService();
+    const repo = createFallbackRepository(storage, missingEnvVars);
+    cachedServices = { repo, storage, mode: 'local_sqlite' };
+    return cachedServices;
+  } catch (fatalErr) {
+    console.error('[Sangrah Fatal Backend Service Initialization Error]:', fatalErr);
+    const storage = new LocalPrivateStorageService();
+    const repo = new InMemoryClassworkRepository(storage, []);
+    cachedServices = { repo, storage, mode: 'local_sqlite' };
+    return cachedServices;
+  }
 }
 
 export async function ensureBackendServices(): Promise<BackendServices> {
   if (cachedServices) return cachedServices;
   if (!initPromise) {
-    initPromise = initializeBackendServices();
+    initPromise = initializeBackendServices().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
   }
   return initPromise;
 }

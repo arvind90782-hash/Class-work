@@ -118,5 +118,8 @@ export function formatAuthError(err: unknown): string {
   if (msg.includes('auth/invalid-credential') || msg.includes('wrong-password') || msg.includes('user-not-found')) {
     return 'Incorrect roll number / email or password. Please re-check and try again.';
   }
+  if (msg.includes('FUNCTION_INVOCATION_FAILED') || msg.includes('timed out') || msg.includes('504')) {
+    return 'The notebook server took a moment to connect. Please tap Sign In again.';
+  }
   return msg;
 }

@@ -170,7 +170,42 @@ function extFromMime(mimeType: string): string {
 
 export function createApiApp(): express.Express {
   const app = express();
-  app.set('trust proxy', 1);
+  // Support Vercel serverless environment where stream is pre-consumed or pre-parsed
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    if (
+      req.body !== undefined ||
+      req.readableEnded ||
+      (req as any).complete ||
+      req.readable === false
+    ) {
+      if (req.body === undefined || req.body === null) {
+        req.body = {};
+      } else if (typeof req.body === 'string') {
+        const trimmed = req.body.trim();
+        if (trimmed.length > 0) {
+          try {
+            req.body = JSON.parse(trimmed);
+          } catch {
+            // not JSON, keep as is
+          }
+        } else {
+          req.body = {};
+        }
+      } else if (Buffer.isBuffer(req.body)) {
+        if (req.body.length > 0) {
+          try {
+            req.body = JSON.parse(req.body.toString('utf8'));
+          } catch {
+            // not JSON, keep as is
+          }
+        } else {
+          req.body = {};
+        }
+      }
+      (req as any)._body = true;
+    }
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
 
   // Server health / heartbeat endpoint

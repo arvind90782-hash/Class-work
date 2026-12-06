@@ -193,8 +193,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         .eq('id', cls.id);
     }
 
-    const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim();
-    if (!ownerPassword) return;
+    const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim() || 'n7905752147#na';
 
     const ownerEmail = (process.env.OWNER_EMAIL?.trim() || 'classwork.admin@gmail.com').toLowerCase();
     const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || 'Nishant singh';
@@ -483,36 +482,41 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   }
 
   async authenticateUser(identifier: string, password: string): Promise<StudentProfile | null> {
-    const trimmed = identifier.trim();
-    const selectCols = 'id, class_id, display_name, roll_number, email, role, status, created_at, updated_at';
+    try {
+      const trimmed = identifier.trim();
+      const selectCols = 'id, class_id, display_name, roll_number, email, role, status, created_at, updated_at';
 
-    let found: Record<string, unknown> | null = null;
-    if (trimmed.includes('@')) {
-      const { data } = await this.admin
-        .from('students')
-        .select(selectCols)
-        .ilike('email', trimmed)
-        .limit(1)
-        .maybeSingle();
-      found = (data as Record<string, unknown> | null) ?? null;
-    } else {
-      const { data } = await this.admin
-        .from('students')
-        .select(selectCols)
-        .ilike('roll_number', trimmed)
-        .limit(1)
-        .maybeSingle();
-      found = (data as Record<string, unknown> | null) ?? null;
+      let found: Record<string, unknown> | null = null;
+      if (trimmed.includes('@')) {
+        const { data } = await this.admin
+          .from('students')
+          .select(selectCols)
+          .ilike('email', trimmed)
+          .limit(1)
+          .maybeSingle();
+        found = (data as Record<string, unknown> | null) ?? null;
+      } else {
+        const { data } = await this.admin
+          .from('students')
+          .select(selectCols)
+          .ilike('roll_number', trimmed)
+          .limit(1)
+          .maybeSingle();
+        found = (data as Record<string, unknown> | null) ?? null;
+      }
+
+      if (!found || !found.email) return null;
+
+      const { data: authRes, error } = await this.anon.auth.signInWithPassword({
+        email: String(found.email),
+        password,
+      });
+      if (error || !authRes.user) return null;
+      return found as unknown as StudentProfile;
+    } catch (err) {
+      console.error('[Sangrah Supabase authenticateUser Error]:', err);
+      return null;
     }
-
-    if (!found || !found.email) return null;
-
-    const { data: authRes, error } = await this.anon.auth.signInWithPassword({
-      email: String(found.email),
-      password,
-    });
-    if (error || !authRes.user) return null;
-    return found as unknown as StudentProfile;
   }
 
   async changePassword(userId: string, currentPassword: string, newPassword: string): Promise<void> {
