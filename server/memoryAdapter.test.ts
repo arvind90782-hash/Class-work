@@ -91,3 +91,29 @@ test('InMemoryClassworkRepository initializes, authenticates owner, registers st
   if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
   else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
 });
+
+test('owner can permanently delete a task and keeps an audit record', async () => {
+  const previousOwnerPassword = process.env.OWNER_INITIAL_PASSWORD;
+  process.env.OWNER_INITIAL_PASSWORD = 'MemoryTestOwnerPass2!';
+  const repo = new InMemoryClassworkRepository(new LocalPrivateStorageService(), []);
+  const cls = await repo.getClassRecord();
+  const owner = await repo.authenticateUser('owner@example.invalid', 'MemoryTestOwnerPass2!');
+  assert.ok(owner);
+  const subject = (await repo.listSubjects())[0];
+  const task = await repo.createTask({
+    classId: cls.id,
+    subjectId: subject.id,
+    academicDate: '2026-03-02',
+    title: 'Task to remove',
+    expectedPageCount: 1,
+    createdBy: owner.id,
+  });
+
+  await repo.permanentlyDeleteTaskByOwner(owner.id, task.id, 'test deletion');
+  assert.equal((await repo.listTasks({ includeMerged: true }, true)).length, 0);
+  assert.ok((await repo.listAuditLogs(20)).some((log) => log.action === 'task_permanently_deleted' && log.entity_id === task.id));
+  await assert.rejects(() => repo.permanentlyDeleteTaskByOwner(owner.id, task.id), /task not found/i);
+
+  if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
+  else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
+});

@@ -6,6 +6,7 @@ import {
   FileDown,
   GitMerge,
   KeyRound,
+  Pencil,
   ShieldAlert,
   Trash2,
   UserCheck,
@@ -67,6 +68,18 @@ export function AdminPanelView({
   const [sourceTaskId, setSourceTaskId] = useState('');
   const [targetTaskId, setTargetTaskId] = useState('');
   const [mergeReason, setMergeReason] = useState('');
+  const [editingTask, setEditingTask] = useState<TaskRecord | null>(null);
+  const [editTaskTitle, setEditTaskTitle] = useState('');
+  const [editTaskDate, setEditTaskDate] = useState('');
+  const [editTaskSubject, setEditTaskSubject] = useState('');
+  const [editTaskChapter, setEditTaskChapter] = useState('');
+  const [editTaskExercise, setEditTaskExercise] = useState('');
+  const [editTaskPages, setEditTaskPages] = useState('');
+  const [editTaskQuestions, setEditTaskQuestions] = useState('');
+  const [editTaskInstructions, setEditTaskInstructions] = useState('');
+  const [savingTask, setSavingTask] = useState(false);
+  const [confirmDeleteTask, setConfirmDeleteTask] = useState<TaskRecord | null>(null);
+  const [deletingTask, setDeletingTask] = useState(false);
 
   // Class settings
   const [inviteCode, setInviteCode] = useState(classInfo.invite_code || '');
@@ -90,7 +103,7 @@ export function AdminPanelView({
     try {
       const [stRes, tRes, subRes, repRes, logRes] = await Promise.all([
         api.listStudents(),
-        api.listTasks({}),
+        api.listTasks({ includeMerged: '1' }),
         api.listSubmissions({ includeHidden: '1' }),
         api.listReports(),
         api.listAuditLogs(120),
@@ -184,6 +197,59 @@ export function AdminPanelView({
       await loadAllAdminData();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Merge failed');
+    }
+  }
+
+  function startEditTask(task: TaskRecord) {
+    setEditingTask(task);
+    setEditTaskTitle(task.title);
+    setEditTaskDate(task.academic_date);
+    setEditTaskSubject(task.subject_id);
+    setEditTaskChapter(task.chapter ?? '');
+    setEditTaskExercise(task.exercise ?? '');
+    setEditTaskPages(task.page_numbers ?? '');
+    setEditTaskQuestions(task.question_numbers ?? '');
+    setEditTaskInstructions(task.instructions ?? '');
+  }
+
+  async function handleSaveTaskEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingTask) return;
+    setSavingTask(true);
+    try {
+      await api.updateTask(editingTask.id, {
+        title: editTaskTitle.trim(),
+        academic_date: editTaskDate,
+        subject_id: editTaskSubject,
+        chapter: editTaskChapter.trim() || null,
+        exercise: editTaskExercise.trim() || null,
+        page_numbers: editTaskPages.trim() || null,
+        question_numbers: editTaskQuestions.trim() || null,
+        instructions: editTaskInstructions.trim() || null,
+      });
+      onToast('success', 'Task and its notebook listing updated.');
+      setEditingTask(null);
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Task update failed');
+    } finally {
+      setSavingTask(false);
+    }
+  }
+
+  async function handleConfirmDeleteTask() {
+    if (!confirmDeleteTask) return;
+    setDeletingTask(true);
+    try {
+      await api.deleteTask(confirmDeleteTask.id, 'Permanently deleted by owner from Admin Panel');
+      onToast('success', 'Task and its related uploads, notebook history, reports, and stale PDFs were permanently removed. Audit history was retained.');
+      setConfirmDeleteTask(null);
+      if (editingTask?.id === confirmDeleteTask.id) setEditingTask(null);
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Task deletion failed');
+    } finally {
+      setDeletingTask(false);
     }
   }
 
@@ -305,6 +371,26 @@ export function AdminPanelView({
       {/* TAB 1: STUDENTS & APPROVALS */}
       {!loading && tab === 'students' ? (
         <section className="space-y-4">
+          {editingTask ? (
+            <form onSubmit={handleSaveTaskEdit} className="rounded-xl border border-[#E8E0D5] bg-white p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div><h3 className="text-sm font-semibold text-[#603132]">Edit task and notebook details</h3><p className="mt-1 text-xs text-slate-500">Changes apply wherever this task appears.</p></div>
+                <button type="button" onClick={() => setEditingTask(null)} className="text-xs text-slate-600 underline">Cancel</button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <label className="text-xs font-medium text-slate-700">Title<input required maxLength={180} value={editTaskTitle} onChange={(e) => setEditTaskTitle(e.target.value)} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3" /></label>
+                <label className="text-xs font-medium text-slate-700">Academic date<input required type="date" value={editTaskDate} onChange={(e) => setEditTaskDate(e.target.value)} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3" /></label>
+                <label className="text-xs font-medium text-slate-700">Subject<select required value={editTaskSubject} onChange={(e) => setEditTaskSubject(e.target.value)} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] bg-white px-3">{subjects.map((subject) => <option key={subject.id} value={subject.id}>{subject.name}</option>)}</select></label>
+                <label className="text-xs font-medium text-slate-700">Chapter<input maxLength={120} value={editTaskChapter} onChange={(e) => setEditTaskChapter(e.target.value)} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3" /></label>
+                <label className="text-xs font-medium text-slate-700">Exercise<input maxLength={120} value={editTaskExercise} onChange={(e) => setEditTaskExercise(e.target.value)} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3" /></label>
+                <label className="text-xs font-medium text-slate-700">Page numbers<input maxLength={80} value={editTaskPages} onChange={(e) => setEditTaskPages(e.target.value)} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3" /></label>
+                <label className="text-xs font-medium text-slate-700">Question numbers<input maxLength={120} value={editTaskQuestions} onChange={(e) => setEditTaskQuestions(e.target.value)} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3" /></label>
+                <label className="text-xs font-medium text-slate-700 md:col-span-2">Instructions<textarea maxLength={600} value={editTaskInstructions} onChange={(e) => setEditTaskInstructions(e.target.value)} rows={2} className="mt-1 w-full rounded-lg border border-[#E8E0D5] p-3" /></label>
+              </div>
+              <button type="submit" disabled={savingTask} className="min-h-[40px] px-4 text-xs font-semibold text-white bg-[#603132] rounded-lg disabled:opacity-50">{savingTask ? 'Saving…' : 'Save task changes'}</button>
+            </form>
+          ) : null}
+
           <div className="rounded-xl border border-[#E8E0D5] bg-white overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
@@ -581,6 +667,7 @@ export function AdminPanelView({
                   <th className="py-3 px-4">Task Title</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Uploads / Selected</th>
+                  <th className="py-3 px-4 text-right">Admin actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2ECE3]">
@@ -596,6 +683,10 @@ export function AdminPanelView({
                     </td>
                     <td className="py-3 px-4 text-right text-xs text-slate-600 tabular-nums">
                       {t.submission_count} uploads · {t.selected_pages_count} selected
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <button type="button" aria-label={`Edit ${t.title}`} title="Edit task" onClick={() => startEditTask(t)} className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-[#E8E0D5] text-[#603132] hover:bg-[#FAF8F5]"><Pencil className="w-4 h-4" /></button>
+                      <button type="button" aria-label={`Permanently delete ${t.title}`} title="Permanently delete task and related records" onClick={() => setConfirmDeleteTask(t)} className="ml-2 inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-red-200 text-red-700 hover:bg-red-50"><Trash2 className="w-4 h-4" /></button>
                     </td>
                   </tr>
                 ))}
@@ -869,6 +960,19 @@ export function AdminPanelView({
           ) : null}
         </section>
       ) : null}
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteTask)}
+        title="Permanently delete this task and all related records?"
+        message={confirmDeleteTask
+          ? `This permanently removes “${confirmDeleteTask.title}” (${formatAcademicDate(confirmDeleteTask.academic_date)}), all submissions and stored photos, notebook selections and version history, reports, and compiled PDFs that contain this task. The action is recorded in audit history and cannot be undone.`
+          : ''}
+        confirmLabel="Delete task and related records"
+        destructive={true}
+        busy={deletingTask}
+        onConfirm={handleConfirmDeleteTask}
+        onCancel={() => setConfirmDeleteTask(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(confirmDeleteSub)}

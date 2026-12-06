@@ -1683,6 +1683,58 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     return (await this.getTaskDetail(taskId, true))!;
   }
 
+  async permanentlyDeleteTaskByOwner(actorId: string, taskId: string, reason?: string): Promise<void> {
+    const task = this.db.prepare('SELECT id, class_id, subject_id, academic_date, title FROM tasks WHERE id = ?').get(taskId) as
+      | { id: string; class_id: string; subject_id: string; academic_date: string; title: string }
+      | undefined;
+    if (!task) throw new Error('Task not found');
+
+    const pages = this.db.prepare(
+      `SELECT sp.storage_bucket, sp.storage_path FROM submission_pages sp
+       JOIN submissions s ON s.id = sp.submission_id WHERE s.task_id = ?`
+    ).all(taskId) as Array<{ storage_bucket: string; storage_path: string }>;
+    const subs = this.db.prepare('SELECT id FROM submissions WHERE task_id = ?').all(taskId) as Array<{ id: string }>;
+    const pdfs = this.db.prepare(
+      `SELECT id, storage_bucket, storage_path FROM daily_pdf_archives
+       WHERE class_id = ? AND (
+         (pdf_type = 'daily_combined' AND academic_date = ?) OR
+         (pdf_type = 'subject_notebook' AND subject_id = ?) OR
+         pdf_type = 'complete_class_notebook'
+       )`
+    ).all(task.class_id, task.academic_date, task.subject_id) as Array<{ id: string; storage_bucket: string; storage_path: string }>;
+
+    const removeRecords = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM reports WHERE task_id = ?').run(taskId);
+      this.db.prepare('DELETE FROM page_version_history WHERE task_id = ?').run(taskId);
+      this.db.prepare('DELETE FROM notebook_page_selections WHERE task_id = ?').run(taskId);
+      this.db.prepare('UPDATE tasks SET merged_into_task_id = NULL WHERE merged_into_task_id = ?').run(taskId);
+      if (pdfs.length) {
+        const placeholders = pdfs.map(() => '?').join(',');
+        this.db.prepare(`DELETE FROM daily_pdf_archives WHERE id IN (${placeholders})`).run(...pdfs.map((pdf) => pdf.id));
+      }
+      this.db.prepare('DELETE FROM tasks WHERE id = ?').run(taskId);
+      this.logAudit(actorId, 'task_permanently_deleted', 'tasks', taskId,
+        { title: task.title, academic_date: task.academic_date, subject_id: task.subject_id },
+        { submissions_deleted: subs.length, pages_deleted: pages.length, pdf_archives_deleted: pdfs.length },
+        reason?.trim() || 'Task and all related records permanently deleted by owner');
+    });
+    removeRecords();
+
+    const failures: string[] = [];
+    for (const object of [...pages, ...pdfs]) {
+      const bucket = object.storage_bucket;
+      if (!['notebook-pages', 'pdf-archives'].includes(bucket)) continue;
+      try {
+        await this.storage.deleteObject(bucket as 'notebook-pages' | 'pdf-archives', object.storage_path);
+      } catch (err) {
+        failures.push(`${bucket}/${object.storage_path}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (failures.length) {
+      throw new Error(`Task database records were deleted and audited, but ${failures.length} Storage object(s) could not be removed. Retry cleanup: ${failures.slice(0, 3).join('; ')}`);
+    }
+  }
+
   async createSubmission(input: CreateSubmissionInput): Promise<SubmissionRecord> {
     if (!input.confirmationChecked) {
       throw new Error('Mandatory accuracy confirmation must be checked before submission.');

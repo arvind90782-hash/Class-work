@@ -163,6 +163,7 @@ export interface ClassworkRepository {
   ): Promise<TaskRecord>;
   mergeTasksByOwner(actorId: string, sourceTaskId: string, targetTaskId: string, reason?: string): Promise<TaskRecord>;
   finaliseTaskByOwner(actorId: string, taskId: string, finalised: boolean): Promise<TaskRecord>;
+  permanentlyDeleteTaskByOwner(actorId: string, taskId: string, reason?: string): Promise<void>;
 
   createSubmission(input: CreateSubmissionInput): Promise<SubmissionRecord>;
   listSubmissions(filters: SubmissionFilterOptions, isOwner: boolean): Promise<SubmissionRecord[]>;

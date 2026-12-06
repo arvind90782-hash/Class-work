@@ -1317,6 +1317,34 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     return (await this.getTaskDetail(taskId, true))!;
   }
 
+  async permanentlyDeleteTaskByOwner(actorId: string, taskId: string, reason?: string): Promise<void> {
+    const { data, error } = await this.admin.rpc('admin_permanently_delete_task', {
+      p_actor_id: actorId,
+      p_task_id: taskId,
+      p_reason: reason ?? null,
+    });
+    if (error) throw new Error(error.message);
+    if (!data || typeof data !== 'object') throw new Error('Task deletion did not return a cleanup receipt. Apply migration 0005 first.');
+
+    const result = data as {
+      page_objects?: Array<{ bucket: string; path: string }>;
+      pdf_objects?: Array<{ bucket: string; path: string }>;
+    };
+    const objects = [...(result.page_objects ?? []), ...(result.pdf_objects ?? [])];
+    const failures: string[] = [];
+    for (const object of objects) {
+      if (!['notebook-pages', 'pdf-archives'].includes(object.bucket) || !object.path) continue;
+      try {
+        await this.storage.deleteObject(object.bucket as 'notebook-pages' | 'pdf-archives', object.path);
+      } catch (err) {
+        failures.push(`${object.bucket}/${object.path}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (failures.length) {
+      throw new Error(`Task database records were deleted and audited, but ${failures.length} Storage object(s) could not be removed. Retry cleanup: ${failures.slice(0, 3).join('; ')}`);
+    }
+  }
+
   async createSubmission(input: CreateSubmissionInput): Promise<SubmissionRecord> {
     if (!input.confirmationChecked) throw new Error('Confirmation checkbox is required.');
     const { data: sub, error } = await this.admin

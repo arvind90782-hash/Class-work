@@ -652,6 +652,7 @@ export function createApiApp(): express.Express {
           search: typeof req.query.search === 'string' ? req.query.search : undefined,
           contributorId:
             typeof req.query.contributorId === 'string' ? req.query.contributorId : undefined,
+          includeMerged: req.query.includeMerged === '1',
         },
         req.authUser!.role === 'owner'
       );
@@ -761,6 +762,17 @@ export function createApiApp(): express.Express {
       res.json({ task });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update task' });
+    }
+  });
+
+  app.delete('/api/tasks/:id', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 300) : undefined;
+      const { repo } = getBackendServices();
+      await repo.permanentlyDeleteTaskByOwner(req.authUser!.id, String(req.params.id), reason);
+      res.status(204).end();
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to permanently delete task' });
     }
   });
 

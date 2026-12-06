@@ -749,6 +749,48 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     return { ...task };
   }
 
+  async permanentlyDeleteTaskByOwner(actorId: string, taskId: string, reason?: string): Promise<void> {
+    const task = this.tasks.get(taskId);
+    if (!task) throw new Error('Task not found');
+
+    const submissions = Array.from(this.submissions.values()).filter((sub) => sub.task_id === taskId);
+    const pageIds = new Set<string>();
+    for (const sub of submissions) {
+      for (const page of sub.pages ?? []) {
+        pageIds.add(page.id);
+        this.submissionPages.delete(page.id);
+        await this.storage.deleteObject('notebook-pages', page.storage_path).catch(() => {});
+      }
+      this.submissions.delete(sub.id);
+    }
+    for (const [id, selection] of this.notebookSelections) {
+      if (selection.task_id === taskId) this.notebookSelections.delete(id);
+    }
+    this.versionHistory = this.versionHistory.filter((entry) => entry.task_id !== taskId);
+    for (const [id, report] of this.reports) {
+      if (report.task_id === taskId || submissions.some((sub) => sub.id === report.submission_id)) this.reports.delete(id);
+    }
+
+    const stalePdfs = Array.from(this.pdfArchives.values()).filter((pdf) =>
+      pdf.class_id === task.class_id &&
+      ((pdf.pdf_type === 'daily_combined' && pdf.academic_date === task.academic_date) ||
+        (pdf.pdf_type === 'subject_notebook' && pdf.subject_id === task.subject_id) ||
+        pdf.pdf_type === 'complete_class_notebook')
+    );
+    for (const pdf of stalePdfs) {
+      this.pdfArchives.delete(pdf.id);
+      await this.storage.deleteObject('pdf-archives', pdf.storage_path).catch(() => {});
+    }
+    for (const other of this.tasks.values()) {
+      if (other.merged_into_task_id === taskId) other.merged_into_task_id = null;
+    }
+    this.tasks.delete(taskId);
+    this.logAudit(actorId, 'task_permanently_deleted', 'tasks', taskId,
+      { title: task.title, academic_date: task.academic_date, subject_id: task.subject_id },
+      { submissions_deleted: submissions.length, pages_deleted: pageIds.size, pdf_archives_deleted: stalePdfs.length },
+      reason?.trim() || 'Task and all related records permanently deleted by owner');
+  }
+
   async createSubmission(input: CreateSubmissionInput): Promise<SubmissionRecord> {
     const subId = crypto.randomUUID();
     const now = new Date().toISOString();

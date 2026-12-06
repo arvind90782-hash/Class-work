@@ -255,6 +255,13 @@ export const api = {
     });
   },
 
+  deleteTask(taskId: string, reason?: string): Promise<void> {
+    return requestJson(`/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ reason }),
+    });
+  },
+
   mergeTasks(input: {
     sourceTaskId: string;
     targetTaskId: string;
