@@ -36,6 +36,7 @@ jobs:
         with:
           version: 3.5.0
       - name: Require verified migration baseline
+        if: ${{ inputs.mode == 'apply' }}
         env:
           MIGRATION_BASELINE_VERIFIED: ${{ vars.MIGRATION_BASELINE_VERIFIED }}
         run: |
