@@ -98,25 +98,40 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       { table: 'daily_pdf_archives', columns: 'id, class_id, pdf_type, storage_path' },
     ];
 
-    for (const probe of probes) {
-      const { error } = await this.admin.from(probe.table).select(probe.columns).limit(1);
-      if (error) {
-        return {
-          ok: false,
-          reason: `Supabase table "${probe.table}" is missing required columns (${error.message}). Run supabase/migrations/0001_initial_schema.sql in Supabase SQL Editor.`,
-        };
+    const timeoutPromise = new Promise<{ ok: boolean; reason: string }>((resolve) =>
+      setTimeout(() => resolve({ ok: false, reason: 'Database connection check timed out (2500ms).' }), 2500)
+    );
+
+    const checkPromise = (async () => {
+      try {
+        const results = await Promise.all(
+          probes.map(async (probe) => {
+            const { error } = await this.admin.from(probe.table).select(probe.columns).limit(1);
+            if (error) {
+              return `Supabase table "${probe.table}" is missing required columns (${error.message}). Run supabase/migrations/0001_initial_schema.sql in Supabase SQL Editor.`;
+            }
+            return null;
+          })
+        );
+        const failedReason = results.find(Boolean);
+        if (failedReason) {
+          return { ok: false, reason: failedReason };
+        }
+
+        const { data: clsRows } = await this.admin.from('classes').select('id').limit(1);
+        if (!clsRows || clsRows.length === 0) {
+          return {
+            ok: false,
+            reason: 'Class 5E seed row not found in Supabase. Run supabase/migrations/0001_initial_schema.sql in Supabase SQL Editor.',
+          };
+        }
+        return { ok: true };
+      } catch (err: any) {
+        return { ok: false, reason: err?.message || 'Database query failed' };
       }
-    }
+    })();
 
-    const { data: clsRows } = await this.admin.from('classes').select('id').limit(1);
-    if (!clsRows || clsRows.length === 0) {
-      return {
-        ok: false,
-        reason: 'Class 5E seed row not found in Supabase. Run supabase/migrations/0001_initial_schema.sql in Supabase SQL Editor.',
-      };
-    }
-
-    return { ok: true };
+    return Promise.race([checkPromise, timeoutPromise]);
   }
 
   private async upsertSupabaseAuthUser(

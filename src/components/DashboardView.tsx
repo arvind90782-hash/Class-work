@@ -195,9 +195,9 @@ export function DashboardView({
       {/* Daily Work Upload Spotlight Banner */}
       <section className="rounded-2xl border border-[#E8E0D5] bg-white overflow-hidden grid grid-cols-1 lg:grid-cols-12">
         <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-center space-y-4">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#FAF8F5] border border-[#E8E0D5] text-xs font-semibold text-[#603132] w-fit">
-            <span>KV New Cantt · Class 5E Archive</span>
-          </div>
+          <p className="text-xs font-bold tracking-wider uppercase text-[#B45309]">
+            KV New Cantt · Class 5E Archive
+          </p>
           <h2 className="text-xl sm:text-2xl font-bold text-[#603132] leading-tight">
             Share Today's Classwork &amp; Homework Pages
           </h2>

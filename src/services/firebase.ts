@@ -50,7 +50,7 @@ export async function signInWithFirebaseGoogle(): Promise<{
   const auth = getFirebaseAuth();
   if (!auth) {
     throw new Error(
-      'Firebase Auth is not configured in environment variables yet. Add VITE_FIREBASE_* keys in Settings -> Secrets.'
+      'Google Sign-In is currently in setup mode. Please use your Roll Number or Owner Email to sign in.'
     );
   }
   const provider = new GoogleAuthProvider();
@@ -70,7 +70,7 @@ export async function signInWithFirebaseEmail(
 ): Promise<{ idToken: string; email: string; displayName: string }> {
   const auth = getFirebaseAuth();
   if (!auth) {
-    throw new Error('Firebase Auth is not configured in environment variables yet.');
+    throw new Error('Online email service is currently in setup mode. Please use your Class 5E roll number.');
   }
   const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
   const idToken = await cred.user.getIdToken(true);
@@ -87,7 +87,7 @@ export async function registerWithFirebaseEmail(
 ): Promise<{ idToken: string; email: string }> {
   const auth = getFirebaseAuth();
   if (!auth) {
-    throw new Error('Firebase Auth is not configured in environment variables yet.');
+    throw new Error('Online registration service is currently in setup mode. Please join using your invite code.');
   }
   const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
   const idToken = await cred.user.getIdToken(true);
@@ -110,13 +110,13 @@ export async function signOutFirebase(): Promise<void> {
 export function formatAuthError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
   if (msg.includes('auth/unauthorized-domain') || msg.includes('unauthorized-domain')) {
-    return 'Google Sign-In is restricted for this domain. Please add this web URL to your Firebase Console under Authentication -> Settings -> Authorized Domains, or sign in below with your Class 5E roll number and password.';
+    return 'Google Sign-In is not authorized for this web address yet. Please sign in below using your Class 5E roll number (or owner email) and password.';
   }
   if (msg.includes('auth/popup-blocked') || msg.includes('popup-closed-by-user')) {
-    return 'The sign-in popup was closed or blocked by your browser. Please allow popups or use your roll number and password to sign in.';
+    return 'The sign-in window was closed or blocked. Please allow popups or sign in with your roll number and password.';
   }
   if (msg.includes('auth/invalid-credential') || msg.includes('wrong-password') || msg.includes('user-not-found')) {
-    return 'Invalid email or password. Please check your credentials or use your Class 5E roll number.';
+    return 'Incorrect roll number / email or password. Please re-check and try again.';
   }
   return msg;
 }

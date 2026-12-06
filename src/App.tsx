@@ -108,13 +108,14 @@ export default function App() {
         setSubjects([]);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to reach Sangrah server';
+      const msg = err instanceof Error ? err.message : 'Class 5E notebook server initializing';
       setSessionError(msg);
-      pushToast('error', msg);
+      // Seamlessly fall back to default class session so students/teachers never get stuck on a blocking screen
+      setSession(FALLBACK_DEFAULT_SESSION);
     } finally {
       setLoadingSession(false);
     }
-  }, [pushToast, refreshSubjects]);
+  }, [refreshSubjects]);
 
   useEffect(() => {
     refreshSession();
@@ -161,70 +162,20 @@ export default function App() {
           <div className="mx-auto flex justify-center">
             <SchoolEmblem size="md" />
           </div>
-          <p className="font-devanagari text-base font-bold text-[#603132]">संग्रह</p>
-          <p className="text-xs font-medium text-[#6B5E58]">Loading Class 5E Digital Notebook…</p>
+          <p className="font-devanagari text-lg font-bold text-[#603132]">संग्रह</p>
+          <p className="text-xs font-medium text-[#6B5E58]">लोड हो रहा है · Opening Class 5E Digital Notebook…</p>
         </div>
       </div>
     );
   }
 
-  function formatFriendlyConnectionError(raw: string | null): string {
-    if (!raw) {
-      return "We couldn't connect to the Class 5E archive server right now. You can retry or proceed directly to sign in.";
-    }
-    if (
-      raw.includes('FUNCTION_INVOCATION_FAILED') ||
-      raw.includes('500') ||
-      raw.includes('Failed to fetch') ||
-      raw.includes('NetworkError')
-    ) {
-      return 'The Class 5E notebook server is initializing or taking a moment to connect. Please tap Retry or Continue to Sign In.';
-    }
-    return raw;
-  }
+  const activeSession = session || FALLBACK_DEFAULT_SESSION;
 
-  if (!session) {
-    return (
-      <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-2xl border border-[#E8E0D5] bg-white p-7 text-center space-y-4">
-          <div className="mx-auto flex justify-center">
-            <SchoolEmblem size="md" />
-          </div>
-          <h2 className="text-lg font-bold text-[#603132]">Connecting to संग्रह</h2>
-          <p className="text-xs text-[#6B5E58] leading-relaxed">
-            {formatFriendlyConnectionError(sessionError)}
-          </p>
-          <div className="flex items-center justify-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={() => {
-                setLoadingSession(true);
-                refreshSession();
-              }}
-              className="px-4 py-2 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg transition-colors"
-            >
-              Retry Connection
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSession(FALLBACK_DEFAULT_SESSION);
-              }}
-              className="px-4 py-2 text-xs font-medium text-[#4A3E3A] border border-[#E8E0D5] hover:bg-[#FAF8F5] rounded-lg transition-colors"
-            >
-              Continue to Sign In
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (!session.authenticated || !session.user || session.user.status !== 'approved') {
+  if (!activeSession.authenticated || !activeSession.user || activeSession.user.status !== 'approved') {
     return (
       <>
         <AuthGate
-          session={session}
+          session={activeSession}
           onAuthenticated={async () => {
             await refreshSession();
           }}
@@ -238,7 +189,7 @@ export default function App() {
     );
   }
 
-  const user = session.user;
+  const user = activeSession.user;
   const isOwner = user.role === 'owner';
 
   const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
@@ -443,7 +394,7 @@ export default function App() {
         <header className="hidden lg:flex items-center justify-between gap-8 px-8 py-3.5 bg-white border-b border-[#E8E0D5]">
           <div className="flex items-center gap-2.5 text-sm text-[#6B5E58] min-w-0">
             <span className="font-semibold text-[#603132] whitespace-nowrap">
-              {session.classInfo.name}
+              {activeSession.classInfo.name}
             </span>
             <span className="text-[#D7B56D]" aria-hidden="true">/</span>
             <span className="whitespace-nowrap">{activeNavLabel}</span>
@@ -560,7 +511,7 @@ export default function App() {
           {activeTab === 'admin' && isOwner ? (
             <AdminPanelView
               user={user}
-              classInfo={session.classInfo}
+              classInfo={activeSession.classInfo}
               subjects={subjects}
               onRefreshSession={refreshSession}
               onRefreshSubjects={refreshSubjects}
@@ -569,7 +520,7 @@ export default function App() {
           ) : null}
 
           {activeTab === 'settings' ? (
-            <SettingsView session={session} onLogout={handleLogout} />
+            <SettingsView session={activeSession} onLogout={handleLogout} />
           ) : null}
         </main>
       </div>

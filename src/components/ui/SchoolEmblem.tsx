@@ -37,13 +37,23 @@ export function SchoolEmblem({ size = 'md' }: { size?: 'sm' | 'md' | 'lg' }) {
           aria-label="Kendriya Vidyalaya Emblem"
           className="h-full w-full"
         >
-          <circle cx="32" cy="24" r="10" fill="#D7B56D" />
+          {/* Golden Rising Sun */}
+          <circle cx="32" cy="20" r="9" fill="#E69500" />
           <path
-            d="M12 36 Q22 30 32 36 Q42 30 52 36 L52 46 Q42 40 32 46 Q22 40 12 46 Z"
+            d="M32 5 V9 M20 8 L23 11 M44 8 L41 11 M12 17 L16 18 M52 17 L48 18"
+            stroke="#E69500"
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+          {/* Open Book Leaves */}
+          <path
+            d="M32 30 C24 26 14 28 8 34 L8 44 C14 38 24 36 32 40 C40 36 50 38 56 44 L56 34 C50 28 40 26 32 30 Z"
             fill="#603132"
           />
-          <path d="M10 51 H54" stroke="#FF9939" strokeWidth="3.5" strokeLinecap="round" />
-          <path d="M14 57 H50" stroke="#128807" strokeWidth="3.5" strokeLinecap="round" />
+          <path d="M32 30 V40" stroke="#FFFFFF" strokeWidth="1.5" />
+          {/* Tricolour Base Bands */}
+          <path d="M12 49 H52" stroke="#FF9933" strokeWidth="3" strokeLinecap="round" />
+          <path d="M16 55 H48" stroke="#128807" strokeWidth="3" strokeLinecap="round" />
         </svg>
       )}
     </div>

@@ -318,7 +318,7 @@ export function DigitalNotebookView({
       <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-slate-500">
-            Class 5E &gt; {activeSubject?.short_name || 'Subject'} &gt; Academic Date &gt; Task &gt; Curated Pages
+            Class 5E · {activeSubject?.short_name || 'Subject'} · Academic Date · Curated Notebook Pages
           </p>
           <h1 className="mt-1 font-display text-2xl sm:text-3xl font-bold text-[#603132]">
             Digital Notebook
