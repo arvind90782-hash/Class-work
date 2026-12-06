@@ -455,6 +455,7 @@ ALTER TABLE public.audit_logs ALTER COLUMN created_at SET NOT NULL;
 
 -- Older installs used PostgreSQL enums for these statuses. Normalize them to
 -- text so current app states work even if an old enum lacks newer values.
+DROP INDEX IF EXISTS public.idx_students_single_owner;
 DO $$
 DECLARE
   v_target RECORD;
@@ -572,6 +573,9 @@ BEGIN
     ALTER TABLE public.daily_pdf_archives ADD CONSTRAINT daily_pdf_archives_pdf_type_supported_values CHECK (pdf_type IN ('daily_combined','subject_notebook','complete_class_notebook'));
   END IF;
 END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_students_single_owner
+  ON public.students (role)
+  WHERE role = 'owner';
 
 -- Every current Supabase insert that omits a primary key relies on this default.
 DO $$
