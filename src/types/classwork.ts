@@ -50,6 +50,8 @@ export interface StudentProfile {
   roll_number: string;
   email: string | null;
   contact: string | null;
+  profile_photo_path?: string | null;
+  profile_photo_url?: string | null;
   role: UserRole;
   status: AccountStatus;
   created_at: string;

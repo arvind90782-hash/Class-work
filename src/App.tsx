@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AuthSessionResponse, SubjectRecord } from './types/classwork';
-import { api } from './services/api';
+import { api, setMemoryBearerToken } from './services/api';
 import { signOutFirebase } from './services/firebase';
 import { getTodayIstDate } from './utils/academicDate';
 import { AdminPanelView } from './components/AdminPanelView';
@@ -121,7 +121,21 @@ export default function App() {
     refreshSession();
   }, [refreshSession]);
 
+  useEffect(() => {
+    const handleExpiredSession = async () => {
+      setMemoryBearerToken(null);
+      await api.logout().catch(() => undefined);
+      await signOutFirebase().catch(() => undefined);
+      setActiveTab('dashboard');
+      await refreshSession();
+      pushToast('info', 'Your sign-in expired. Please sign in again.');
+    };
+    window.addEventListener('classwork:session-expired', handleExpiredSession);
+    return () => window.removeEventListener('classwork:session-expired', handleExpiredSession);
+  }, [pushToast, refreshSession]);
+
   async function handleLogout() {
+    setMemoryBearerToken(null);
     await signOutFirebase();
     await api.logout();
     setMobileDrawerOpen(false);
@@ -177,7 +191,8 @@ export default function App() {
         <AuthGate
           session={activeSession}
           sessionError={sessionError}
-          onAuthenticated={async () => {
+          onAuthenticated={async (_user, token) => {
+            setMemoryBearerToken(token);
             await refreshSession();
           }}
           onRefreshSession={refreshSession}
@@ -521,7 +536,7 @@ export default function App() {
           ) : null}
 
           {activeTab === 'settings' ? (
-            <SettingsView session={activeSession} onLogout={handleLogout} />
+            <SettingsView session={activeSession} onLogout={handleLogout} onRefreshSession={refreshSession} />
           ) : null}
         </main>
       </div>

@@ -124,7 +124,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim();
     if (!ownerPassword) return;
 
-    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || 'classwork.admin@gmail.com').toLowerCase();
+    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || 'owner@example.invalid').toLowerCase();
     const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || 'Nishant singh';
     const now = new Date().toISOString();
 
@@ -319,6 +319,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     if (!student) return null;
     if (!verifyPassword(password, student.password_hash)) return null;
 
+    this.logAudit(student.id, 'student_login_succeeded', 'students', student.id, null, { role: student.role });
     const { password_hash: _, firebase_uid: __, ...safe } = student;
     return safe;
   }
@@ -430,21 +431,77 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
   async updateStudentByOwner(
     actorId: string,
     studentId: string,
-    updates: { display_name?: string; roll_number?: string; status?: AccountStatus }
+    updates: { display_name?: string; roll_number?: string; email?: string; contact?: string | null; status?: AccountStatus }
   ): Promise<StudentProfile> {
     const student = this.students.get(studentId);
     if (!student) throw new Error('Student not found');
+    if (student.roll_number.startsWith('REMOVED-')) throw new Error('This student account was already removed.');
     if (student.role === 'owner' && updates.status && updates.status !== 'approved') {
       throw new Error('The sole owner account cannot be suspended.');
     }
 
     if (updates.display_name?.trim()) student.display_name = updates.display_name.trim();
     if (updates.roll_number?.trim()) student.roll_number = updates.roll_number.trim().toUpperCase();
+    if (updates.email?.trim()) student.email = updates.email.trim().toLowerCase();
+    if (updates.contact !== undefined) student.contact = updates.contact;
     if (updates.status && student.role !== 'owner') student.status = updates.status;
     student.updated_at = new Date().toISOString();
 
     const { password_hash: _, firebase_uid: __, ...safe } = student;
     this.logAudit(actorId, `student_${student.status}`, 'students', studentId, null, safe as unknown as Record<string, unknown>);
+    return safe;
+  }
+
+  async updateOwnStudentProfile(
+    studentId: string,
+    updates: { display_name?: string; contact?: string | null; profile_photo_path?: string | null }
+  ): Promise<StudentProfile> {
+    const student = this.students.get(studentId);
+    if (!student) throw new Error('Student profile not found');
+    const previous = { display_name: student.display_name, contact: student.contact };
+    if (updates.display_name?.trim()) student.display_name = updates.display_name.trim();
+    if (updates.contact !== undefined) student.contact = updates.contact;
+    if (updates.profile_photo_path !== undefined) student.profile_photo_path = updates.profile_photo_path;
+    student.updated_at = new Date().toISOString();
+    const { password_hash: _, firebase_uid: __, ...safe } = student;
+    this.logAudit(studentId, 'student_profile_updated', 'students', studentId, previous, {
+      display_name: safe.display_name,
+      contact: safe.contact,
+    });
+    return safe;
+  }
+
+  async removeStudentByOwner(actorId: string, studentId: string, reason?: string): Promise<StudentProfile> {
+    const student = this.students.get(studentId);
+    if (!student) throw new Error('Student not found');
+    if (student.role === 'owner') throw new Error('The owner account is protected and cannot be removed.');
+    if (student.roll_number.startsWith('REMOVED-')) throw new Error('This student account was already removed.');
+    const ownerEmail = process.env.OWNER_EMAIL?.trim().toLowerCase();
+    if (ownerEmail && student.email?.toLowerCase() === ownerEmail) {
+      throw new Error('The configured owner account is protected and cannot be removed.');
+    }
+    if (student.profile_photo_path) {
+      await this.storage.deleteObject('student-avatars', student.profile_photo_path).catch(() => undefined);
+    }
+    student.firebase_uid = null;
+    student.email = null;
+    student.contact = null;
+    student.profile_photo_path = null;
+    student.display_name = 'Former student';
+    student.roll_number = `REMOVED-${studentId.replace(/-/g, '').slice(0, 16)}`;
+    student.password_hash = hashPassword(crypto.randomUUID());
+    student.status = 'suspended';
+    student.updated_at = new Date().toISOString();
+    const { password_hash: _, firebase_uid: __, ...safe } = student;
+    this.logAudit(
+      actorId,
+      'student_account_removed',
+      'students',
+      studentId,
+      { status: 'active' },
+      { status: 'suspended', personal_data: 'anonymized' },
+      reason ?? 'Sign-in revoked and profile anonymized; academic history retained.'
+    );
     return safe;
   }
 
@@ -1069,7 +1126,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     return { ...archive };
   }
 
-  async listAuditLogs(limit: number = 120): Promise<AuditLogRecord[]> {
-    return this.auditLogs.slice(0, limit);
+  async listAuditLogs(limit: number = 120, offset: number = 0): Promise<AuditLogRecord[]> {
+    return this.auditLogs.slice(Math.max(0, offset), Math.max(0, offset) + Math.max(1, limit));
   }
 }

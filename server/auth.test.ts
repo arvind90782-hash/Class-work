@@ -11,7 +11,7 @@ function makeTempDbPath(): { dir: string; dbPath: string } {
   return { dir, dbPath: path.join(dir, 'test.db') };
 }
 
-test('owner env sync configures Nishant singh, classwork.admin@gmail.com, KVS5E-NX26, and supports password change & secret rotation', async () => {
+test('owner env sync configures Nishant singh, owner@example.invalid, KVS5E-NX26, and supports password change & secret rotation', async () => {
   const { dir, dbPath } = makeTempDbPath();
   const repositories: SqliteClassworkRepository[] = [];
   const prevEmail = process.env.OWNER_EMAIL;
@@ -20,7 +20,7 @@ test('owner env sync configures Nishant singh, classwork.admin@gmail.com, KVS5E-
   const prevInvite = process.env.CLASS_INVITE_CODE;
 
   try {
-    process.env.OWNER_EMAIL = 'classwork.admin@gmail.com';
+    process.env.OWNER_EMAIL = 'owner@example.invalid';
     process.env.OWNER_DISPLAY_NAME = 'Nishant singh';
     process.env.OWNER_INITIAL_PASSWORD = 'TempOwnerPassword1!';
     process.env.CLASS_INVITE_CODE = 'KVS5E-NX26';
@@ -34,30 +34,30 @@ test('owner env sync configures Nishant singh, classwork.admin@gmail.com, KVS5E-
     assert.equal(cls.name, 'Class 5E');
     assert.equal(cls.invite_code, 'KVS5E-NX26');
 
-    const owner = await repo.authenticateUser('classwork.admin@gmail.com', 'TempOwnerPassword1!');
+    const owner = await repo.authenticateUser('owner@example.invalid', 'TempOwnerPassword1!');
     assert.ok(owner);
     assert.equal(owner.role, 'owner');
     assert.equal(owner.status, 'approved');
     assert.equal(owner.display_name, 'Nishant singh');
 
     // Wrong password rejected
-    assert.equal(await repo.authenticateUser('classwork.admin@gmail.com', 'WrongPass123'), null);
+    assert.equal(await repo.authenticateUser('owner@example.invalid', 'WrongPass123'), null);
 
     // Owner changes password in-app
     await repo.changePassword(owner.id, 'TempOwnerPassword1!', 'UpdatedOwnerPass2!');
-    assert.equal(await repo.authenticateUser('classwork.admin@gmail.com', 'TempOwnerPassword1!'), null);
-    assert.ok(await repo.authenticateUser('classwork.admin@gmail.com', 'UpdatedOwnerPass2!'));
+    assert.equal(await repo.authenticateUser('owner@example.invalid', 'TempOwnerPassword1!'), null);
+    assert.ok(await repo.authenticateUser('owner@example.invalid', 'UpdatedOwnerPass2!'));
 
     // Re-opening with same env secret keeps the owner's in-app updated password
     const repoReopened = new SqliteClassworkRepository(storage, [], dbPath);
     repositories.push(repoReopened);
-    assert.ok(await repoReopened.authenticateUser('classwork.admin@gmail.com', 'UpdatedOwnerPass2!'));
+    assert.ok(await repoReopened.authenticateUser('owner@example.invalid', 'UpdatedOwnerPass2!'));
 
     // Rotating OWNER_INITIAL_PASSWORD in env resets the owner password cleanly
     process.env.OWNER_INITIAL_PASSWORD = 'RotatedSecretPass3!';
     const repoRotated = new SqliteClassworkRepository(storage, [], dbPath);
     repositories.push(repoRotated);
-    assert.ok(await repoRotated.authenticateUser('classwork.admin@gmail.com', 'RotatedSecretPass3!'));
+    assert.ok(await repoRotated.authenticateUser('owner@example.invalid', 'RotatedSecretPass3!'));
 
     // Student joins using the universal invite code KVS5E-NX26 and starts as pending student (never owner)
     const student = await repoRotated.registerStudent({
@@ -98,13 +98,13 @@ test('bootstrapOwner handles first-time setup and blocks duplicate owner creatio
 
     const owner = await activeRepo.bootstrapOwner({
       displayName: 'Nishant singh',
-      email: 'classwork.admin@gmail.com',
+      email: 'owner@example.invalid',
       password: 'FirstRunPassword9!',
       inviteCode: 'KVS5E-NX26',
     });
     assert.equal(owner.role, 'owner');
     assert.equal(owner.status, 'approved');
-    assert.equal(owner.email, 'classwork.admin@gmail.com');
+    assert.equal(owner.email, 'owner@example.invalid');
 
     // Second bootstrap must fail
     await assert.rejects(() =>

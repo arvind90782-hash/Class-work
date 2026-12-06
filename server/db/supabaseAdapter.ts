@@ -108,7 +108,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   async verifySchemaReady(): Promise<{ ok: boolean; reason?: string }> {
     const probes: Array<{ table: string; columns: string }> = [
       { table: 'classes', columns: 'id, name, invite_code, academic_year, timezone' },
-      { table: 'students', columns: 'id, auth_user_id, class_id, display_name, roll_number, email, contact, role, status' },
+      { table: 'students', columns: 'id, auth_user_id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status' },
       { table: 'subjects', columns: 'id, class_id, name, short_name, code, sort_order, is_active' },
       { table: 'tasks', columns: 'id, class_id, subject_id, academic_date, title, status' },
       { table: 'submissions', columns: 'id, task_id, contributor_id, academic_date, is_hidden' },
@@ -220,7 +220,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim();
     if (!ownerPassword) return;
 
-    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || 'classwork.admin@gmail.com').toLowerCase();
+    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || 'owner@example.invalid').toLowerCase();
     const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || 'Nishant singh';
 
     const authUserId = await this.upsertSupabaseAuthUser(
@@ -281,6 +281,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         .eq('id', existingByEmail.id);
     } else {
       await this.admin.from('students').insert({
+        id: crypto.randomUUID(),
         auth_user_id: authUserId,
         class_id: cls.id,
         display_name: displayName,
@@ -418,7 +419,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           updated_at: now,
         })
         .eq('id', existingByEmail.id)
-        .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
+        .select('id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status, created_at, updated_at')
         .single();
       profile = (updated.data as Record<string, unknown> | null) ?? null;
       profErr = updated.error;
@@ -426,6 +427,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       const inserted = await this.admin
         .from('students')
         .insert({
+          id: crypto.randomUUID(),
           auth_user_id: authUserId,
           class_id: cls.id,
           display_name: displayName,
@@ -434,7 +436,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           role: 'owner',
           status: 'approved',
         })
-        .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
+        .select('id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status, created_at, updated_at')
         .single();
       profile = (inserted.data as Record<string, unknown> | null) ?? null;
       profErr = inserted.error;
@@ -490,6 +492,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const { data: profile, error: profErr } = await this.admin
       .from('students')
       .insert({
+        id: crypto.randomUUID(),
         auth_user_id: authData.user.id,
         class_id: cls.id,
         display_name: input.displayName.trim(),
@@ -499,7 +502,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         role: 'student',
         status: 'pending',
       })
-      .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
+      .select('id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status, created_at, updated_at')
       .single();
 
     if (profErr || !profile) {
@@ -541,6 +544,9 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         password,
       });
       if (error || !authRes.user) return null;
+      await this.logAudit(String(found.id), 'student_login_succeeded', 'students', String(found.id), null, {
+        role: String(found.role),
+      });
       return found as unknown as StudentProfile;
     } catch (err) {
       console.error('[Sangrah Supabase authenticateUser Error]:', err);
@@ -590,17 +596,23 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const uid = input.firebaseUid.trim();
     const { data: byUid } = await this.admin
       .from('students')
-      .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
+      .select('id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status, created_at, updated_at')
       .eq('firebase_uid', uid)
       .limit(1)
       .maybeSingle();
-    if (byUid) return byUid as StudentProfile;
+      if (byUid) {
+        await this.logAudit(String(byUid.id), 'student_login_succeeded', 'students', String(byUid.id), null, {
+          role: String(byUid.role),
+          method: 'google',
+        });
+        return byUid as StudentProfile;
+      }
 
     const normalizedEmail = input.email ? input.email.trim().toLowerCase() : null;
     if (normalizedEmail) {
       const { data: byEmail } = await this.admin
         .from('students')
-        .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
+        .select('id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status, created_at, updated_at')
         .ilike('email', normalizedEmail)
         .limit(1)
         .maybeSingle();
@@ -610,6 +622,10 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           .from('students')
           .update({ firebase_uid: uid, updated_at: new Date().toISOString() })
           .eq('id', byEmail.id);
+        await this.logAudit(String(byEmail.id), 'student_login_succeeded', 'students', String(byEmail.id), null, {
+          role: String(byEmail.role),
+          method: 'google',
+        });
         return byEmail as StudentProfile;
       }
 
@@ -621,6 +637,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         const { data: created, error } = await this.admin
           .from('students')
           .insert({
+            id: crypto.randomUUID(),
             class_id: cls.id,
             firebase_uid: uid,
             display_name: ownerName,
@@ -629,7 +646,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
             role: 'owner',
             status: 'approved',
           })
-          .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
+          .select('id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status, created_at, updated_at')
           .single();
         if (!error && created) {
           await this.logAudit(created.id, 'owner_bootstrapped_firebase', 'students', created.id, null, {
@@ -682,6 +699,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const { data: profile, error: profErr } = await this.admin
       .from('students')
       .insert({
+        id: crypto.randomUUID(),
         class_id: cls.id,
         firebase_uid: uid,
         display_name: input.displayName.trim(),
@@ -691,7 +709,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         role: 'student',
         status: 'pending',
       })
-      .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
+      .select('id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status, created_at, updated_at')
       .single();
 
     if (profErr || !profile) {
@@ -704,7 +722,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   async getStudentById(id: string): Promise<StudentProfile | null> {
     const { data } = await this.admin
       .from('students')
-      .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
+      .select('id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status, created_at, updated_at')
       .eq('id', id)
       .maybeSingle();
     return (data as StudentProfile) || null;
@@ -713,7 +731,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   async listStudents(): Promise<StudentProfile[]> {
     const { data, error } = await this.admin
       .from('students')
-      .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
+      .select('id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status, created_at, updated_at')
       .order('roll_number', { ascending: true });
     if (error) throw new Error(error.message);
     return (data ?? []) as StudentProfile[];
@@ -722,12 +740,38 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   async updateStudentByOwner(
     actorId: string,
     studentId: string,
-    updates: { display_name?: string; roll_number?: string; status?: AccountStatus }
+    updates: { display_name?: string; roll_number?: string; email?: string; contact?: string | null; status?: AccountStatus }
   ): Promise<StudentProfile> {
     const prev = await this.getStudentById(studentId);
     if (!prev) throw new Error('Student not found');
+    if (prev.roll_number.startsWith('REMOVED-')) throw new Error('This student account was already removed.');
     if (prev.role === 'owner' && updates.status && updates.status !== 'approved') {
       throw new Error('The sole owner account cannot be suspended.');
+    }
+
+    if (updates.email && prev.role === 'owner') {
+      throw new Error('The owner sign-in email can only be changed through the owner account settings.');
+    }
+    if (updates.email && updates.email.trim().toLowerCase() !== (prev.email || '').toLowerCase()) {
+      const nextEmail = updates.email.trim().toLowerCase();
+      const { data: duplicate } = await this.admin.from('students').select('id').ilike('email', nextEmail).neq('id', studentId).limit(1);
+      if (duplicate?.length) throw new Error('That email address is already assigned to another student.');
+      const { data: authLink, error: authLinkError } = await this.admin
+        .from('students')
+        .select('auth_user_id, firebase_uid')
+        .eq('id', studentId)
+        .single();
+      if (authLinkError) throw new Error(authLinkError.message);
+      if (!authLink?.auth_user_id && authLink?.firebase_uid) {
+        throw new Error('A Google sign-in email is controlled by Google. Update the student contact field instead.');
+      }
+      if (authLink?.auth_user_id) {
+        const { error: authEmailError } = await this.admin.auth.admin.updateUserById(String(authLink.auth_user_id), {
+          email: nextEmail,
+          email_confirm: true,
+        });
+        if (authEmailError) throw new Error(`Could not update sign-in email: ${authEmailError.message}`);
+      }
     }
 
     const { data, error } = await this.admin
@@ -735,11 +779,13 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       .update({
         display_name: updates.display_name?.trim() || prev.display_name,
         roll_number: updates.roll_number?.trim().toUpperCase() || prev.roll_number,
+        email: updates.email?.trim().toLowerCase() || prev.email,
+        contact: updates.contact === undefined ? prev.contact : updates.contact,
         status: prev.role === 'owner' ? 'approved' : updates.status || prev.status,
         updated_at: new Date().toISOString(),
       })
       .eq('id', studentId)
-      .select('id, class_id, display_name, roll_number, email, contact, role, status, created_at, updated_at')
+      .select('id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status, created_at, updated_at')
       .single();
     if (error || !data) throw new Error(error?.message || 'Failed to update student');
 
@@ -748,8 +794,95 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       prev.status !== data.status ? `student_${data.status}` : 'student_updated',
       'students',
       studentId,
-      { display_name: prev.display_name, roll_number: prev.roll_number, status: prev.status },
-      { display_name: data.display_name, roll_number: data.roll_number, status: data.status }
+      { display_name: prev.display_name, roll_number: prev.roll_number, email: prev.email, contact: prev.contact, status: prev.status },
+      { display_name: data.display_name, roll_number: data.roll_number, email: data.email, contact: data.contact, status: data.status }
+    );
+    return data as StudentProfile;
+  }
+
+  async updateOwnStudentProfile(
+    studentId: string,
+    updates: { display_name?: string; contact?: string | null; profile_photo_path?: string | null }
+  ): Promise<StudentProfile> {
+    const prev = await this.getStudentById(studentId);
+    if (!prev) throw new Error('Student profile not found');
+    const { data, error } = await this.admin
+      .from('students')
+      .update({
+        display_name: updates.display_name?.trim() || prev.display_name,
+        contact: updates.contact === undefined ? prev.contact : updates.contact,
+        profile_photo_path:
+          updates.profile_photo_path === undefined ? prev.profile_photo_path ?? null : updates.profile_photo_path,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', studentId)
+      .select('id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status, created_at, updated_at')
+      .single();
+    if (error || !data) throw new Error(error?.message || 'Failed to update profile');
+    await this.logAudit(
+      studentId,
+      'student_profile_updated',
+      'students',
+      studentId,
+      { display_name: prev.display_name, contact: prev.contact },
+      { display_name: data.display_name, contact: data.contact }
+    );
+    return data as StudentProfile;
+  }
+
+  async removeStudentByOwner(actorId: string, studentId: string, reason?: string): Promise<StudentProfile> {
+    const prev = await this.getStudentById(studentId);
+    if (!prev) throw new Error('Student not found');
+    if (prev.role === 'owner') throw new Error('The owner account is protected and cannot be removed.');
+    if (prev.roll_number.startsWith('REMOVED-')) throw new Error('This student account was already removed.');
+    const ownerEmail = process.env.OWNER_EMAIL?.trim().toLowerCase();
+    if (ownerEmail && prev.email?.toLowerCase() === ownerEmail) {
+      throw new Error('The configured owner account is protected and cannot be removed.');
+    }
+
+    const { data: authLink, error: authLinkError } = await this.admin
+      .from('students')
+      .select('auth_user_id')
+      .eq('id', studentId)
+      .single();
+    if (authLinkError) throw new Error(authLinkError.message);
+    if (authLink?.auth_user_id) {
+      const { error } = await this.admin.auth.admin.deleteUser(String(authLink.auth_user_id));
+      if (error && !/not found|user not found/i.test(error.message)) {
+        throw new Error(`Could not revoke the student's sign-in: ${error.message}`);
+      }
+    }
+
+    if (prev.profile_photo_path) {
+      await this.storage.deleteObject('student-avatars', prev.profile_photo_path).catch(() => undefined);
+    }
+
+    const removedRoll = `REMOVED-${studentId.replace(/-/g, '').slice(0, 16)}`;
+    const { data, error } = await this.admin
+      .from('students')
+      .update({
+        auth_user_id: null,
+        firebase_uid: null,
+        email: null,
+        contact: null,
+        profile_photo_path: null,
+        display_name: 'Former student',
+        roll_number: removedRoll,
+        status: 'suspended',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', studentId)
+      .select('id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status, created_at, updated_at')
+      .single();
+    if (error || !data) throw new Error(error?.message || 'Failed to remove student account');
+    await this.logAudit(
+      actorId,
+      'student_account_removed',
+      'students',
+      studentId,
+      { status: prev.status },
+      { status: 'suspended', personal_data: 'anonymized' },
+      reason?.trim() || 'Account sign-in revoked and personal profile anonymized; academic history retained.'
     );
     return data as StudentProfile;
   }
@@ -1785,12 +1918,14 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     return list.find((a) => a.id === archiveId)!;
   }
 
-  async listAuditLogs(limit: number = 100): Promise<AuditLogRecord[]> {
+  async listAuditLogs(limit: number = 100, offset: number = 0): Promise<AuditLogRecord[]> {
+    const safeLimit = Math.max(1, Math.min(300, Math.trunc(limit)));
+    const safeOffset = Math.max(0, Math.trunc(offset));
     const { data, error } = await this.admin
       .from('audit_logs')
       .select('*, actor:students!audit_logs_actor_id_fkey(display_name, role)')
       .order('created_at', { ascending: false })
-      .limit(Math.max(1, Math.min(300, limit)));
+      .range(safeOffset, safeOffset + safeLimit - 1);
     if (error) throw new Error(error.message);
 
     return ((data ?? []) as Array<Record<string, unknown>>).map((r) => {

@@ -19,7 +19,7 @@ test('InMemoryClassworkRepository initializes, authenticates owner, registers st
   assert.equal(hasOwner, true);
 
   // Authenticate owner
-  const ownerUser = await repo.authenticateUser('classwork.admin@gmail.com', 'MemoryTestOwnerPass1!');
+  const ownerUser = await repo.authenticateUser('owner@example.invalid', 'MemoryTestOwnerPass1!');
   assert.ok(ownerUser);
   assert.equal(ownerUser.role, 'owner');
   assert.equal(ownerUser.display_name, 'Nishant singh');
@@ -41,6 +41,25 @@ test('InMemoryClassworkRepository initializes, authenticates owner, registers st
   const authenticatedStudent = await repo.authenticateUser('5E-01', 'studentPassword123');
   assert.ok(authenticatedStudent);
   assert.equal(authenticatedStudent.id, student.id);
+
+  const ownProfile = await repo.updateOwnStudentProfile(student.id, {
+    display_name: 'Aarav P.',
+    contact: '+919876543211',
+    profile_photo_path: `${student.id}/avatar.webp`,
+  });
+  assert.equal(ownProfile.display_name, 'Aarav P.');
+  assert.equal(ownProfile.contact, '+919876543211');
+  assert.equal(ownProfile.profile_photo_path, `${student.id}/avatar.webp`);
+
+  const anonymized = await repo.removeStudentByOwner(ownerUser.id, student.id, 'test removal');
+  assert.equal(anonymized.status, 'suspended');
+  assert.equal(anonymized.email, null);
+  assert.equal(anonymized.contact, null);
+  assert.equal(anonymized.display_name, 'Former student');
+  assert.equal(await repo.authenticateUser('5E-01', 'studentPassword123'), null);
+  assert.equal((await repo.getStudentById(ownerUser.id))?.role, 'owner');
+  await assert.rejects(() => repo.removeStudentByOwner(ownerUser.id, ownerUser.id), /owner account is protected/i);
+  assert.ok((await repo.listAuditLogs(20)).some((log) => log.action === 'student_account_removed'));
 
   // List subjects
   const subjects = await repo.listSubjects();

@@ -22,9 +22,11 @@ import type {
 
 // Held strictly in JS memory (never localStorage or sessionStorage)
 let memoryBearerToken: string | null = null;
+let sessionExpiryEventDispatched = false;
 
 export function setMemoryBearerToken(token: string | null): void {
   memoryBearerToken = token;
+  if (token) sessionExpiryEventDispatched = false;
 }
 
 function buildHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -62,6 +64,20 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
       typeof data === 'object' && data !== null && 'error' in data
         ? String((data as { error: unknown }).error)
         : `Request failed with status ${res.status}`;
+    if (
+      res.status === 401 &&
+      !sessionExpiryEventDispatched &&
+      typeof window !== 'undefined' &&
+      !url.startsWith('/api/auth/login') &&
+      !url.startsWith('/api/auth/register') &&
+      !url.startsWith('/api/auth/bootstrap-owner') &&
+      !url.startsWith('/api/auth/session') &&
+      !url.startsWith('/api/auth/logout')
+    ) {
+      memoryBearerToken = null;
+      sessionExpiryEventDispatched = true;
+      window.dispatchEvent(new Event('classwork:session-expired'));
+    }
     throw new Error(errMsg);
   }
 
@@ -72,6 +88,20 @@ export const api = {
   // Auth
   getSession(): Promise<AuthSessionResponse> {
     return requestJson('/api/auth/session');
+  },
+
+  getMyProfile(): Promise<{ profile: StudentProfile }> {
+    return requestJson('/api/profile');
+  },
+
+  updateMyProfile(updates: { display_name?: string; contact?: string | null }): Promise<{ profile: StudentProfile }> {
+    return requestJson('/api/profile', { method: 'PATCH', body: JSON.stringify(updates) });
+  },
+
+  uploadMyProfilePhoto(file: File): Promise<{ profile: StudentProfile }> {
+    const formData = new FormData();
+    formData.append('photo', file);
+    return requestJson('/api/profile/photo', { method: 'POST', body: formData });
   },
 
   async bootstrapOwner(input: {
@@ -439,11 +469,18 @@ export const api = {
 
   updateStudent(
     studentId: string,
-    updates: { display_name?: string; roll_number?: string; status?: AccountStatus }
+    updates: { display_name?: string; roll_number?: string; email?: string; contact?: string | null; status?: AccountStatus }
   ): Promise<{ student: StudentProfile }> {
     return requestJson(`/api/admin/students/${encodeURIComponent(studentId)}`, {
       method: 'PATCH',
       body: JSON.stringify(updates),
+    });
+  },
+
+  removeStudent(studentId: string, reason: string): Promise<{ student: StudentProfile; historyPreserved: boolean }> {
+    return requestJson(`/api/admin/students/${encodeURIComponent(studentId)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ reason }),
     });
   },
 
@@ -468,7 +505,7 @@ export const api = {
     });
   },
 
-  listAuditLogs(limit: number = 120): Promise<{ logs: AuditLogRecord[] }> {
-    return requestJson(`/api/admin/audit-logs?limit=${limit}`);
+  listAuditLogs(limit: number = 120, offset: number = 0): Promise<{ logs: AuditLogRecord[] }> {
+    return requestJson(`/api/admin/audit-logs?limit=${limit}&offset=${offset}`);
   },
 };

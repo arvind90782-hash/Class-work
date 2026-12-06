@@ -40,6 +40,18 @@ const imageUpload = multer({
   },
 });
 
+const avatarUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 3 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      cb(new Error('Profile photo must be a JPG, PNG, or WebP image.'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
 const pdfUpload = multer({
   storage: multer.memoryStorage(),
   limits: {
@@ -363,6 +375,80 @@ export function createApiApp(): express.Express {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Login failed' });
     }
   });
+
+  app.patch('/api/profile', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        display_name: z.string().trim().min(2).max(80).optional(),
+        contact: studentContactSchema.nullable().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile details' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const profile = await repo.updateOwnStudentProfile(req.authUser!.id, parsed.data);
+      res.json({ profile });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update profile' });
+    }
+  });
+
+  app.get('/api/profile', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo, storage } = getBackendServices();
+      const profile = await repo.getStudentById(req.authUser!.id);
+      if (!profile) {
+        res.status(404).json({ error: 'Student profile not found.' });
+        return;
+      }
+      const profilePhotoUrl = profile.profile_photo_path
+        ? await storage.getSignedUrl('student-avatars', profile.profile_photo_path, 3600).catch(() => null)
+        : null;
+      res.json({ profile: { ...profile, profile_photo_url: profilePhotoUrl } });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load profile' });
+    }
+  });
+
+  app.post(
+    '/api/profile/photo',
+    requireApproved,
+    avatarUpload.single('photo'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const file = req.file;
+        if (!file || !validateImageMagicBytes(file.buffer, file.mimetype)) {
+          res.status(400).json({ error: 'Choose a valid JPG, PNG, or WebP profile photo (maximum 3 MB).' });
+          return;
+        }
+        const { repo, storage } = getBackendServices();
+        const current = await repo.getStudentById(req.authUser!.id);
+        if (!current) {
+          res.status(404).json({ error: 'Student profile not found.' });
+          return;
+        }
+        const extension = file.mimetype === 'image/jpeg' ? 'jpg' : file.mimetype === 'image/png' ? 'png' : 'webp';
+        const storagePath = `${req.authUser!.id}/${crypto.randomUUID()}.${extension}`;
+        await storage.uploadObject('student-avatars', storagePath, file.buffer, file.mimetype);
+        let profile: StudentProfile;
+        try {
+          profile = await repo.updateOwnStudentProfile(req.authUser!.id, { profile_photo_path: storagePath });
+        } catch (error) {
+          await storage.deleteObject('student-avatars', storagePath).catch(() => undefined);
+          throw error;
+        }
+        if (current.profile_photo_path) {
+          await storage.deleteObject('student-avatars', current.profile_photo_path).catch(() => undefined);
+        }
+        const profilePhotoUrl = await storage.getSignedUrl('student-avatars', storagePath, 3600);
+        res.json({ profile: { ...profile, profile_photo_url: profilePhotoUrl } });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update profile photo' });
+      }
+    }
+  );
 
   app.post('/api/auth/logout', (req: Request, res: Response) => {
     clearSessionCookie(req, res);
@@ -1212,6 +1298,8 @@ export function createApiApp(): express.Express {
       const schema = z.object({
         display_name: z.string().trim().min(2).max(80).optional(),
         roll_number: z.string().trim().min(1).max(24).optional(),
+        email: z.string().trim().email().optional(),
+        contact: studentContactSchema.nullable().optional(),
         status: z.enum(['pending', 'approved', 'suspended']).optional(),
       });
       const parsed = schema.safeParse(req.body);
@@ -1224,6 +1312,25 @@ export function createApiApp(): express.Express {
       res.json({ student });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update student' });
+    }
+  });
+
+  app.delete('/api/admin/students/:id', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const reason = z.string().trim().max(240).optional().safeParse(req.body?.reason);
+      if (!reason.success) {
+        res.status(400).json({ error: 'Removal reason must be 240 characters or fewer.' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const student = await repo.removeStudentByOwner(
+        req.authUser!.id,
+        String(req.params.id),
+        reason.data
+      );
+      res.json({ student, historyPreserved: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to remove student account' });
     }
   });
 
@@ -1271,7 +1378,8 @@ export function createApiApp(): express.Express {
     try {
       const { repo } = getBackendServices();
       const limit = Number(req.query.limit) || 120;
-      const logs = await repo.listAuditLogs(limit);
+      const offset = Number(req.query.offset) || 0;
+      const logs = await repo.listAuditLogs(limit, offset);
       res.json({ logs });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load audit logs' });

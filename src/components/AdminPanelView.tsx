@@ -50,12 +50,18 @@ export function AdminPanelView({
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [hasMoreAudit, setHasMoreAudit] = useState(false);
+  const [loadingAudit, setLoadingAudit] = useState(false);
   const [loading, setLoading] = useState(true);
 
   // Student inline edit
   const [editingStudent, setEditingStudent] = useState<StudentProfile | null>(null);
   const [editStudentName, setEditStudentName] = useState('');
   const [editStudentRoll, setEditStudentRoll] = useState('');
+  const [editStudentEmail, setEditStudentEmail] = useState('');
+  const [editStudentContact, setEditStudentContact] = useState('');
+  const [confirmRemoveStudent, setConfirmRemoveStudent] = useState<StudentProfile | null>(null);
+  const [removingStudent, setRemovingStudent] = useState(false);
 
   // Merge duplicates
   const [sourceTaskId, setSourceTaskId] = useState('');
@@ -94,6 +100,7 @@ export function AdminPanelView({
       setSubmissions(subRes.submissions);
       setReports(repRes.reports);
       setAuditLogs(logRes.logs);
+      setHasMoreAudit(logRes.logs.length === 120);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to load admin data');
     } finally {
@@ -125,12 +132,43 @@ export function AdminPanelView({
       await api.updateStudent(editingStudent.id, {
         display_name: editStudentName,
         roll_number: editStudentRoll,
+        email: editStudentEmail.trim(),
+        contact: editStudentContact.trim() || null,
       });
-      onToast('success', 'Student name and roll number updated.');
+      onToast('success', 'Student name, roll number, email, and contact updated.');
       setEditingStudent(null);
       await loadAllAdminData();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Update failed');
+    }
+  }
+
+  async function handleRemoveStudent() {
+    if (!confirmRemoveStudent) return;
+    setRemovingStudent(true);
+    try {
+      await api.removeStudent(confirmRemoveStudent.id, 'Removed by archive owner');
+      onToast('success', 'Sign-in revoked and personal profile details removed. Academic submissions and audit history were retained.');
+      setConfirmRemoveStudent(null);
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not remove student account');
+    } finally {
+      setRemovingStudent(false);
+    }
+  }
+
+  async function handleLoadMoreAudit() {
+    if (loadingAudit || !hasMoreAudit) return;
+    setLoadingAudit(true);
+    try {
+      const next = await api.listAuditLogs(120, auditLogs.length);
+      setAuditLogs((current) => [...current, ...next.logs]);
+      setHasMoreAudit(next.logs.length === 120);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to load older history');
+    } finally {
+      setLoadingAudit(false);
     }
   }
 
@@ -273,6 +311,8 @@ export function AdminPanelView({
                 <tr className="border-b border-[#E8E0D5] bg-slate-50/70 text-xs font-semibold text-slate-600">
                   <th className="py-3 px-4">Roll</th>
                   <th className="py-3 px-4">Display Name</th>
+                  <th className="py-3 px-4">Account Email</th>
+                  <th className="py-3 px-4">Email / Phone Provided</th>
                   <th className="py-3 px-4">Role</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4">Joined</th>
@@ -282,8 +322,16 @@ export function AdminPanelView({
               <tbody className="divide-y divide-[#F2ECE3]">
                 {students.map((st) => (
                   <tr key={st.id} className="hover:bg-slate-50/50">
-                    <td className="py-3 px-4 font-mono text-xs tabular-nums">{st.roll_number}</td>
+                    <td className="py-3 px-4 font-mono text-xs tabular-nums">{st.roll_number.startsWith('REMOVED-') ? 'Removed' : st.roll_number}</td>
                     <td className="py-3 px-4 font-medium text-[#603132]">{st.display_name}</td>
+                    <td className="py-3 px-4 text-xs text-slate-600">
+                      {st.id === user.id
+                        ? st.email || 'Private owner email'
+                        : st.email?.endsWith('@class5.classwork.local')
+                          ? 'Roll-number sign-in'
+                          : st.email || 'Not provided'}
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-600">{st.contact || 'Not provided'}</td>
                     <td className="py-3 px-4 text-xs text-slate-600 capitalize">{st.role}</td>
                     <td className="py-3 px-4 text-xs font-medium">
                       <span
@@ -295,7 +343,9 @@ export function AdminPanelView({
                               : 'text-red-700'
                         }
                       >
-                        {st.status === 'approved'
+                        {st.roll_number.startsWith('REMOVED-')
+                          ? 'Removed (history retained)'
+                          : st.status === 'approved'
                           ? 'Approved'
                           : st.status === 'pending'
                             ? 'Pending approval'
@@ -306,7 +356,7 @@ export function AdminPanelView({
                       {formatIstTimestamp(st.created_at)}
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
-                      {st.role !== 'owner' ? (
+                      {st.role !== 'owner' && !st.roll_number.startsWith('REMOVED-') ? (
                         <>
                           {st.status !== 'approved' ? (
                             <button
@@ -333,14 +383,26 @@ export function AdminPanelView({
                               setEditingStudent(st);
                               setEditStudentName(st.display_name);
                               setEditStudentRoll(st.roll_number);
+                              setEditStudentEmail(st.email || '');
+                              setEditStudentContact(st.contact || '');
                             }}
                             className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-slate-700 border border-[#E8E0D5] hover:bg-slate-50 rounded-lg"
                           >
                             Edit
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveStudent(st)}
+                            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 border border-red-200 hover:bg-red-50 rounded-lg"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Remove</span>
+                          </button>
                         </>
-                      ) : (
+                      ) : st.role === 'owner' ? (
                         <span className="text-xs text-slate-400">Sole Owner</span>
+                      ) : (
+                        <span className="text-xs text-slate-400">Personal data cleared</span>
                       )}
                     </td>
                   </tr>
@@ -368,6 +430,33 @@ export function AdminPanelView({
                     required
                     value={editStudentName}
                     onChange={(e) => setEditStudentName(e.target.value)}
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-st-email" className="block text-xs font-medium text-slate-700">
+                    Sign-in Email
+                  </label>
+                  <input
+                    id="edit-st-email"
+                    type="email"
+                    required
+                    value={editStudentEmail}
+                    onChange={(e) => setEditStudentEmail(e.target.value)}
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3 text-sm"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">Google account emails are controlled by Google; update the contact field for those accounts.</p>
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="edit-st-contact" className="block text-xs font-medium text-slate-700">
+                    Email or Phone Provided by Student
+                  </label>
+                  <input
+                    id="edit-st-contact"
+                    type="text"
+                    required
+                    value={editStudentContact}
+                    onChange={(e) => setEditStudentContact(e.target.value)}
                     className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3 text-sm"
                   />
                 </div>
@@ -771,6 +860,13 @@ export function AdminPanelView({
               ))}
             </div>
           )}
+          {hasMoreAudit ? (
+            <div className="border-t border-[#F2ECE3] p-4 text-center">
+              <button type="button" onClick={handleLoadMoreAudit} disabled={loadingAudit} className="min-h-[40px] px-4 rounded-lg border border-[#E8E0D5] text-sm disabled:opacity-50">
+                {loadingAudit ? 'Loading older history…' : 'Load Older History'}
+              </button>
+            </div>
+          ) : null}
         </section>
       ) : null}
 
@@ -787,6 +883,19 @@ export function AdminPanelView({
         busy={deletingSub}
         onConfirm={handleConfirmDeleteSubmission}
         onCancel={() => setConfirmDeleteSub(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmRemoveStudent)}
+        title="Remove this student account and personal data?"
+        message={confirmRemoveStudent
+          ? `This revokes ${confirmRemoveStudent.display_name}'s sign-in and clears their email, contact number, and profile photo. Their old submissions and audit history remain linked to an anonymized record. The owner account cannot be removed.`
+          : ''}
+        confirmLabel="Remove & Anonymize"
+        destructive={true}
+        busy={removingStudent}
+        onConfirm={handleRemoveStudent}
+        onCancel={() => setConfirmRemoveStudent(null)}
       />
 
       <PdfStudioModal

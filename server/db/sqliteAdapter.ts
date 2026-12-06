@@ -152,6 +152,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         roll_number TEXT NOT NULL,
         email TEXT UNIQUE,
         contact TEXT,
+        profile_photo_path TEXT,
         password_hash TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'student' CHECK (role IN ('owner', 'student')),
         status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'suspended')),
@@ -328,6 +329,9 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     if (!cols.some((c) => c.name === 'contact')) {
       this.db.exec('ALTER TABLE students ADD COLUMN contact TEXT;');
     }
+    if (!cols.some((c) => c.name === 'profile_photo_path')) {
+      this.db.exec('ALTER TABLE students ADD COLUMN profile_photo_path TEXT;');
+    }
   }
 
   private ensureSeedStructure(): void {
@@ -400,7 +404,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim();
     if (!ownerPassword) return;
 
-    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || 'classwork.admin@gmail.com').toLowerCase();
+    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || 'owner@example.invalid').toLowerCase();
     const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || 'Nishant singh';
     const envDigest = crypto
       .createHash('sha256')
@@ -499,6 +503,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       roll_number: String(row.roll_number),
       email: row.email ? String(row.email) : null,
       contact: row.contact ? String(row.contact) : null,
+      profile_photo_path: row.profile_photo_path ? String(row.profile_photo_path) : null,
       role: row.role as 'owner' | 'student',
       status: row.status as AccountStatus,
       created_at: String(row.created_at),
@@ -703,6 +708,9 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         return null;
       }
 
+      this.logAudit(String(row.id), 'student_login_succeeded', 'students', String(row.id), null, {
+        role: String(row.role),
+      });
       return this.mapStudent(row);
     } catch (err) {
       console.error('[Sangrah SQLite authenticateUser Error]:', err);
@@ -858,17 +866,20 @@ export class SqliteClassworkRepository implements ClassworkRepository {
   async updateStudentByOwner(
     actorId: string,
     studentId: string,
-    updates: { display_name?: string; roll_number?: string; status?: AccountStatus }
+    updates: { display_name?: string; roll_number?: string; email?: string; contact?: string | null; status?: AccountStatus }
   ): Promise<StudentProfile> {
     const prev = await this.getStudentById(studentId);
     if (!prev) throw new Error('Student not found');
+    if (prev.roll_number.startsWith('REMOVED-')) throw new Error('This student account was already removed.');
     if (prev.role === 'owner' && updates.status && updates.status !== 'approved') {
       throw new Error('The sole owner account cannot be suspended.');
     }
 
     const nextName = updates.display_name?.trim() || prev.display_name;
     const nextRoll = updates.roll_number?.trim().toUpperCase() || prev.roll_number;
+    const nextEmail = updates.email?.trim().toLowerCase() || prev.email;
     const nextStatus = prev.role === 'owner' ? 'approved' : updates.status || prev.status;
+    const nextContact = updates.contact === undefined ? prev.contact : updates.contact;
 
     if (nextRoll !== prev.roll_number) {
       const dup = this.db
@@ -880,8 +891,8 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     }
 
     this.db
-      .prepare('UPDATE students SET display_name = ?, roll_number = ?, status = ?, updated_at = ? WHERE id = ?')
-      .run(nextName, nextRoll, nextStatus, new Date().toISOString(), studentId);
+      .prepare('UPDATE students SET display_name = ?, roll_number = ?, email = ?, contact = ?, status = ?, updated_at = ? WHERE id = ?')
+      .run(nextName, nextRoll, nextEmail, nextContact, nextStatus, new Date().toISOString(), studentId);
 
     const updated = (await this.getStudentById(studentId))!;
     this.logAudit(
@@ -889,10 +900,67 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       prev.status !== updated.status ? `student_${updated.status}` : 'student_updated',
       'students',
       studentId,
-      { display_name: prev.display_name, roll_number: prev.roll_number, status: prev.status },
-      { display_name: updated.display_name, roll_number: updated.roll_number, status: updated.status }
+      { display_name: prev.display_name, roll_number: prev.roll_number, email: prev.email, contact: prev.contact, status: prev.status },
+      { display_name: updated.display_name, roll_number: updated.roll_number, email: updated.email, contact: updated.contact, status: updated.status }
     );
     return updated;
+  }
+
+  async updateOwnStudentProfile(
+    studentId: string,
+    updates: { display_name?: string; contact?: string | null; profile_photo_path?: string | null }
+  ): Promise<StudentProfile> {
+    const prev = await this.getStudentById(studentId);
+    if (!prev) throw new Error('Student profile not found');
+    this.db
+      .prepare('UPDATE students SET display_name = ?, contact = ?, profile_photo_path = ?, updated_at = ? WHERE id = ?')
+      .run(
+        updates.display_name?.trim() || prev.display_name,
+        updates.contact === undefined ? prev.contact : updates.contact,
+        updates.profile_photo_path === undefined ? prev.profile_photo_path ?? null : updates.profile_photo_path,
+        new Date().toISOString(),
+        studentId
+      );
+    const updated = (await this.getStudentById(studentId))!;
+    this.logAudit(
+      studentId,
+      'student_profile_updated',
+      'students',
+      studentId,
+      { display_name: prev.display_name, contact: prev.contact },
+      { display_name: updated.display_name, contact: updated.contact }
+    );
+    return updated;
+  }
+
+  async removeStudentByOwner(actorId: string, studentId: string, reason?: string): Promise<StudentProfile> {
+    const prev = await this.getStudentById(studentId);
+    if (!prev) throw new Error('Student not found');
+    if (prev.role === 'owner') throw new Error('The owner account is protected and cannot be removed.');
+    if (prev.roll_number.startsWith('REMOVED-')) throw new Error('This student account was already removed.');
+    const ownerEmail = process.env.OWNER_EMAIL?.trim().toLowerCase();
+    if (ownerEmail && prev.email?.toLowerCase() === ownerEmail) {
+      throw new Error('The configured owner account is protected and cannot be removed.');
+    }
+    if (prev.profile_photo_path) {
+      await this.storage.deleteObject('student-avatars', prev.profile_photo_path).catch(() => undefined);
+    }
+    const removedRoll = `REMOVED-${studentId.replace(/-/g, '').slice(0, 16)}`;
+    this.db
+      .prepare(`UPDATE students SET firebase_uid = NULL, email = NULL, contact = NULL,
+        profile_photo_path = NULL, display_name = 'Former student', roll_number = ?,
+        password_hash = ?, status = 'suspended', updated_at = ? WHERE id = ?`)
+      .run(removedRoll, hashPassword(crypto.randomUUID()), new Date().toISOString(), studentId);
+    this.logAudit(
+      actorId,
+      'student_account_removed',
+      'students',
+      studentId,
+      { status: prev.status },
+      { status: 'suspended', personal_data: 'anonymized' },
+      reason ?? 'Sign-in revoked and profile anonymized; academic history retained.'
+    );
+    return (await this.getStudentById(studentId))!;
   }
 
   async listSubjects(): Promise<SubjectRecord[]> {
@@ -2409,16 +2477,16 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     return list.find((a) => a.id === archiveId)!;
   }
 
-  async listAuditLogs(limit: number = 100): Promise<AuditLogRecord[]> {
+  async listAuditLogs(limit: number = 100, offset: number = 0): Promise<AuditLogRecord[]> {
     const rows = this.db
       .prepare(
         `SELECT l.*, st.display_name AS actor_name, st.role AS actor_role
          FROM audit_logs l
          JOIN students st ON st.id = l.actor_id
          ORDER BY l.created_at DESC
-         LIMIT ?`
+         LIMIT ? OFFSET ?`
       )
-      .all(Math.max(1, Math.min(300, limit))) as Array<Record<string, unknown>>;
+      .all(Math.max(1, Math.min(300, limit)), Math.max(0, Math.trunc(offset))) as Array<Record<string, unknown>>;
 
     return rows.map((r) => ({
       id: String(r.id),

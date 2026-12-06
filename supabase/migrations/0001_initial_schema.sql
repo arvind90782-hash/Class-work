@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS public.classes (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name TEXT NOT NULL UNIQUE,
   description TEXT,
-  invite_code TEXT NOT NULL DEFAULT 'KVS5E-NX26',
+  invite_code TEXT NOT NULL DEFAULT encode(gen_random_bytes(12), 'hex'),
   academic_year TEXT NOT NULL DEFAULT '2026-27',
   timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS public.classes (
 
 -- Upgrade-safe column additions if an older classes table already existed
 ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS description TEXT;
-ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS invite_code TEXT NOT NULL DEFAULT 'KVS5E-NX26';
+ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS invite_code TEXT NOT NULL DEFAULT encode(gen_random_bytes(12), 'hex');
+ALTER TABLE public.classes ALTER COLUMN invite_code SET DEFAULT encode(gen_random_bytes(12), 'hex');
 ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS academic_year TEXT NOT NULL DEFAULT '2026-27';
 ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata';
 ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
@@ -34,8 +35,8 @@ BEGIN
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'classes' AND column_name = 'invite_code_hash'
   ) THEN
-    EXECUTE 'ALTER TABLE public.classes ALTER COLUMN invite_code_hash SET DEFAULT crypt(''KVS5E-NX26'', gen_salt(''bf''))';
-    EXECUTE 'UPDATE public.classes SET invite_code_hash = crypt(''KVS5E-NX26'', gen_salt(''bf'')) WHERE invite_code_hash IS NULL';
+    EXECUTE 'ALTER TABLE public.classes ALTER COLUMN invite_code_hash SET DEFAULT crypt(encode(gen_random_bytes(12), ''hex''), gen_salt(''bf''))';
+    EXECUTE 'UPDATE public.classes SET invite_code_hash = crypt(encode(gen_random_bytes(12), ''hex''), gen_salt(''bf'')) WHERE invite_code_hash IS NULL';
   END IF;
 END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_classes_name ON public.classes (name);
@@ -52,6 +53,7 @@ CREATE TABLE IF NOT EXISTS public.students (
   roll_number TEXT NOT NULL CHECK (char_length(trim(roll_number)) BETWEEN 1 AND 24),
   email TEXT UNIQUE,
   contact TEXT,
+  profile_photo_path TEXT,
   role TEXT NOT NULL DEFAULT 'student' CHECK (role IN ('owner', 'student')),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'suspended')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -64,10 +66,12 @@ ALTER TABLE public.students ADD COLUMN IF NOT EXISTS auth_user_id UUID UNIQUE RE
 ALTER TABLE public.students ADD COLUMN IF NOT EXISTS firebase_uid TEXT UNIQUE;
 ALTER TABLE public.students ADD COLUMN IF NOT EXISTS email TEXT UNIQUE;
 ALTER TABLE public.students ADD COLUMN IF NOT EXISTS contact TEXT;
+ALTER TABLE public.students ADD COLUMN IF NOT EXISTS profile_photo_path TEXT;
 ALTER TABLE public.students ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'student';
 ALTER TABLE public.students ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending';
 ALTER TABLE public.students ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE public.students ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE public.students ALTER COLUMN id SET DEFAULT gen_random_uuid();
 DO $$
 BEGIN
   IF EXISTS (
@@ -508,10 +512,34 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON public.audit_logs (created_
 CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON public.audit_logs (entity_type, entity_id);
 
 -- ------------------------------------------------------------------------------
+-- Repair UUID primary-key defaults on existing Classwork tables. Older versions
+-- may have UUID ids marked NOT NULL without a generator; inserts then fail with
+-- "null value in column id" when the application correctly omits the id.
+DO $$
+DECLARE
+  v_table_name TEXT;
+BEGIN
+  FOREACH v_table_name IN ARRAY ARRAY[
+    'classes', 'students', 'subjects', 'tasks', 'submissions',
+    'submission_pages', 'notebook_page_selections', 'page_version_history',
+    'reports', 'daily_pdf_archives', 'audit_logs'
+  ] LOOP
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND information_schema.columns.table_name = v_table_name
+        AND column_name = 'id'
+        AND data_type = 'uuid'
+    ) THEN
+      EXECUTE format('ALTER TABLE public.%I ALTER COLUMN id SET DEFAULT gen_random_uuid()', v_table_name);
+    END IF;
+  END LOOP;
+END $$;
+
 -- Seed: Class 5 & Exactly Six Subjects
 -- ------------------------------------------------------------------------------
-INSERT INTO public.classes (name, description, invite_code, academic_year, timezone)
-VALUES ('Class 5', 'Private Class 5 Digital Notebook and School Work Archive', 'CLASS5-ARCHIVE', '2026-27', 'Asia/Kolkata')
+INSERT INTO public.classes (name, description, academic_year, timezone)
+VALUES ('Class 5', 'Private Class 5 Digital Notebook and School Work Archive', '2026-27', 'Asia/Kolkata')
 ON CONFLICT (name) DO NOTHING;
 
 INSERT INTO public.subjects (class_id, name, short_name, code, sort_order)
@@ -635,6 +663,7 @@ BEGIN
       AND (
         COALESCE(qual, '') || COALESCE(with_check, '') LIKE '%notebook-pages%'
         OR COALESCE(qual, '') || COALESCE(with_check, '') LIKE '%pdf-archives%'
+        OR COALESCE(qual, '') || COALESCE(with_check, '') LIKE '%student-avatars%'
       )
   LOOP
     EXECUTE format('DROP POLICY IF EXISTS %I ON %I.%I', policy_row.policyname, policy_row.schemaname, policy_row.tablename);
@@ -648,8 +677,8 @@ CREATE POLICY "classes_owner_manage" ON public.classes
   FOR ALL USING (public.is_platform_owner()) WITH CHECK (public.is_platform_owner());
 
 -- students
-CREATE POLICY "students_read_own_or_approved" ON public.students
-  FOR SELECT USING (auth_user_id = auth.uid() OR public.is_approved_member());
+CREATE POLICY "students_read_own_or_owner" ON public.students
+  FOR SELECT USING (auth_user_id = auth.uid() OR public.is_platform_owner());
 CREATE POLICY "students_owner_manage" ON public.students
   FOR ALL USING (public.is_platform_owner()) WITH CHECK (public.is_platform_owner());
 
@@ -742,8 +771,13 @@ CREATE POLICY "audit_logs_owner_insert" ON public.audit_logs
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 VALUES
   ('notebook-pages', 'notebook-pages', FALSE, 15728640, ARRAY['image/jpeg', 'image/png', 'image/webp']),
-  ('pdf-archives', 'pdf-archives', FALSE, 52428800, ARRAY['application/pdf'])
-ON CONFLICT (id) DO NOTHING;
+  ('pdf-archives', 'pdf-archives', FALSE, 52428800, ARRAY['application/pdf']),
+  ('student-avatars', 'student-avatars', FALSE, 3145728, ARRAY['image/jpeg', 'image/png', 'image/webp'])
+ON CONFLICT (id) DO UPDATE SET
+  name = EXCLUDED.name,
+  public = FALSE,
+  file_size_limit = EXCLUDED.file_size_limit,
+  allowed_mime_types = EXCLUDED.allowed_mime_types;
 
 CREATE POLICY "private_notebook_pages_select" ON storage.objects
   FOR SELECT USING (bucket_id = 'notebook-pages' AND public.is_approved_member());
@@ -760,3 +794,29 @@ CREATE POLICY "private_pdf_archives_select" ON storage.objects
 CREATE POLICY "private_pdf_archives_manage_owner" ON storage.objects
   FOR ALL USING (bucket_id = 'pdf-archives' AND public.is_platform_owner())
   WITH CHECK (bucket_id = 'pdf-archives' AND public.is_platform_owner());
+
+CREATE POLICY "private_student_avatars_read_self_or_owner" ON storage.objects
+  FOR SELECT USING (
+    bucket_id = 'student-avatars'
+    AND (
+      public.is_platform_owner()
+      OR EXISTS (
+        SELECT 1 FROM public.students s
+        WHERE s.auth_user_id = auth.uid()
+          AND s.id::text = split_part(name, '/', 1)
+      )
+    )
+  );
+
+CREATE POLICY "private_student_avatars_insert_self_or_owner" ON storage.objects
+  FOR INSERT WITH CHECK (
+    bucket_id = 'student-avatars'
+    AND (
+      public.is_platform_owner()
+      OR EXISTS (
+        SELECT 1 FROM public.students s
+        WHERE s.auth_user_id = auth.uid()
+          AND s.id::text = split_part(name, '/', 1)
+      )
+    )
+  );

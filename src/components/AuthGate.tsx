@@ -23,7 +23,7 @@ export function AuthGate({
 }: {
   session: AuthSessionResponse;
   sessionError?: string | null;
-  onAuthenticated: (user: StudentProfile) => Promise<void>;
+  onAuthenticated: (user: StudentProfile, token: string) => Promise<void>;
   onRefreshSession: () => Promise<void>;
 }) {
   const needsOwnerSetup = !session.infrastructure.ownerBootstrapped;
@@ -53,7 +53,7 @@ export function AuthGate({
 
   // First-time owner setup state (non-secret defaults only; password is always chosen by owner or set via Secrets)
   const [ownerName, setOwnerName] = useState('Nishant singh');
-  const [ownerEmail, setOwnerEmail] = useState('classwork.admin@gmail.com');
+  const [ownerEmail, setOwnerEmail] = useState('');
   const [ownerPassword, setOwnerPassword] = useState('');
   const [showOwnerPassword, setShowOwnerPassword] = useState(false);
   const [initialInviteCode, setInitialInviteCode] = useState('KVS5E-NX26');
@@ -156,7 +156,7 @@ export function AuthGate({
         });
         setDisplayName(res.firebaseUser.name || fb.displayName || '');
       } else {
-        await onAuthenticated(res.user);
+        await onAuthenticated(res.user, res.token);
       }
     } catch (err) {
       setError(formatAuthError(err));
@@ -179,7 +179,7 @@ export function AuthGate({
         contact: pendingFirebaseJoin.contact.trim(),
       });
       setPendingFirebaseJoin(null);
-      await onAuthenticated(res.user);
+      await onAuthenticated(res.user, res.token);
     } catch (err) {
       setError(formatAuthError(err));
     } finally {
@@ -195,7 +195,7 @@ export function AuthGate({
       const trimmedId = identifier.trim();
       try {
         const res = await api.login({ identifier: trimmedId, password: loginPassword });
-        await onAuthenticated(res.user);
+        await onAuthenticated(res.user, res.token);
         return;
       } catch (localErr) {
         if (trimmedId.includes('@') && firebaseReady) {
@@ -212,7 +212,7 @@ export function AuthGate({
               setDisplayName(res.firebaseUser.name || fb.displayName || '');
               return;
             }
-            await onAuthenticated(res.user);
+            await onAuthenticated(res.user, res.token);
             return;
           } catch {
             throw localErr;
@@ -239,7 +239,7 @@ export function AuthGate({
         contact: studentContact.trim(),
         password: studentPassword,
       });
-      await onAuthenticated(res.user);
+      await onAuthenticated(res.user, res.token);
     } catch (err) {
       setError(formatAuthError(err));
     } finally {
@@ -258,7 +258,7 @@ export function AuthGate({
         password: ownerPassword,
         inviteCode: initialInviteCode,
       });
-      await onAuthenticated(res.user);
+      await onAuthenticated(res.user, res.token);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Owner setup failed');
     } finally {
@@ -637,7 +637,7 @@ export function AuthGate({
                           required
                           value={identifier}
                           onChange={(e) => setIdentifier(e.target.value)}
-                          placeholder="e.g. 14 or classwork.admin@gmail.com"
+                          placeholder="e.g. 14 or your owner email"
                           className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
                         />
                       </div>

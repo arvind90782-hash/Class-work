@@ -132,7 +132,7 @@ export function verifySignedStorageSignature(
   return crypto.timingSafeEqual(sigBuf, expectedBuf);
 }
 
-const ALLOWED_BUCKETS = new Set(['notebook-pages', 'pdf-archives']);
+const ALLOWED_BUCKETS = new Set(['notebook-pages', 'pdf-archives', 'student-avatars']);
 
 export function resolveSafeStoragePath(
   baseDir: string,

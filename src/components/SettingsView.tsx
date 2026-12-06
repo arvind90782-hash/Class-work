@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, CheckCircle2, Copy, Eye, EyeOff, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
+import { Camera, Check, CheckCircle2, Copy, Eye, EyeOff, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
 import type { AuthSessionResponse } from '../types/classwork';
 import { api } from '../services/api';
 import { formatIstTimestamp } from '../utils/academicDate';
@@ -8,11 +8,18 @@ import { SchoolEmblem } from './ui/SchoolEmblem';
 export function SettingsView({
   session,
   onLogout,
+  onRefreshSession,
 }: {
   session: AuthSessionResponse;
   onLogout: () => Promise<void>;
+  onRefreshSession: () => Promise<void>;
 }) {
   const user = session.user!;
+  const [profile, setProfile] = useState(user);
+  const [profilePhoto, setProfilePhoto] = useState<File | null>(null);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -26,6 +33,58 @@ export function SettingsView({
   const [pwSuccess, setPwSuccess] = useState<string | null>(null);
 
   const minPwLen = user.role === 'owner' ? 8 : 6;
+
+  React.useEffect(() => {
+    let active = true;
+    api.getMyProfile().then(({ profile: saved }) => {
+      if (active) setProfile(saved);
+    }).catch((err) => {
+      if (active) setProfileError(err instanceof Error ? err.message : 'Unable to load your profile.');
+    });
+    return () => { active = false; };
+  }, [user.id]);
+
+  async function handleSaveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    setProfileBusy(true);
+    setProfileError(null);
+    setProfileSuccess(null);
+    try {
+      const { profile: saved } = await api.updateMyProfile({
+        display_name: profile.display_name,
+        contact: profile.contact,
+      });
+      setProfile(saved);
+      await onRefreshSession();
+      setProfileSuccess('Your profile details are saved. Only you and the archive owner can view them.');
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'Unable to save your profile.');
+    } finally {
+      setProfileBusy(false);
+    }
+  }
+
+  async function handleUploadProfilePhoto() {
+    if (!profilePhoto) return;
+    if (profilePhoto.size > 3 * 1024 * 1024) {
+      setProfileError('Profile photos must be 3 MB or smaller.');
+      return;
+    }
+    setProfileBusy(true);
+    setProfileError(null);
+    setProfileSuccess(null);
+    try {
+      const { profile: saved } = await api.uploadMyProfilePhoto(profilePhoto);
+      setProfile(saved);
+      setProfilePhoto(null);
+      await onRefreshSession();
+      setProfileSuccess('Profile photo updated.');
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'Unable to upload profile photo.');
+    } finally {
+      setProfileBusy(false);
+    }
+  }
 
   async function handlePasswordChange(e: React.FormEvent) {
     e.preventDefault();
@@ -121,6 +180,46 @@ export function SettingsView({
             </dd>
           </div>
         </dl>
+      </section>
+
+      <section className="rounded-xl border border-[#E8E0D5] bg-white p-6 space-y-5">
+        <div>
+          <h2 className="text-base font-bold text-[#603132]">My Private Profile</h2>
+          <p className="mt-1 text-xs text-[#6B5E58]">Only you can view and edit this profile. The class owner can view your contact details for class administration.</p>
+        </div>
+        {profileError ? <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{profileError}</div> : null}
+        {profileSuccess ? <div role="status" className="rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-xs text-green-800">{profileSuccess}</div> : null}
+        <div className="flex items-center gap-4">
+          <div className="h-20 w-20 overflow-hidden rounded-full border border-[#E8E0D5] bg-[#F7F1E8] flex items-center justify-center text-2xl font-bold text-[#603132]">
+            {profile.profile_photo_url ? <img src={profile.profile_photo_url} alt="Your profile" className="h-full w-full object-cover" /> : profile.display_name.slice(0, 1).toUpperCase()}
+          </div>
+          <div className="space-y-2">
+            <label htmlFor="profile-photo-file" className="block text-xs font-medium text-slate-700">Profile photo (JPG, PNG, or WebP; max 3 MB)</label>
+            <input id="profile-photo-file" type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => setProfilePhoto(e.target.files?.[0] || null)} className="block max-w-full text-xs" />
+            <button type="button" disabled={!profilePhoto || profileBusy} onClick={handleUploadProfilePhoto} className="min-h-[36px] inline-flex items-center gap-2 rounded-lg bg-[#603132] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50">
+              <Camera className="h-4 w-4" />{profileBusy ? 'Saving…' : 'Upload photo'}
+            </button>
+          </div>
+        </div>
+        <form onSubmit={handleSaveProfile} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label htmlFor="profile-display-name" className="block text-xs font-medium text-slate-700">Display name</label>
+            <input id="profile-display-name" required minLength={2} maxLength={80} value={profile.display_name} onChange={(e) => setProfile((p) => ({ ...p, display_name: e.target.value }))} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3 text-sm" />
+          </div>
+          <div>
+            <label htmlFor="profile-contact" className="block text-xs font-medium text-slate-700">Your email or phone</label>
+            <input id="profile-contact" required value={profile.contact || ''} onChange={(e) => setProfile((p) => ({ ...p, contact: e.target.value }))} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3 text-sm" />
+          </div>
+          {profile.email && !profile.email.endsWith('@class5.classwork.local') ? (
+            <div className="sm:col-span-2">
+              <span className="block text-xs font-medium text-slate-700">Sign-in email (private to you)</span>
+              <span className="mt-1 block text-sm text-slate-600 break-all">{profile.email}</span>
+            </div>
+          ) : null}
+          <div className="sm:col-span-2">
+            <button type="submit" disabled={profileBusy} className="min-h-[40px] rounded-lg bg-[#603132] px-4 py-2 text-xs font-medium text-white disabled:opacity-50">{profileBusy ? 'Saving…' : 'Save profile details'}</button>
+          </div>
+        </form>
       </section>
 
       {/* Change Password */}

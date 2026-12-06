@@ -559,7 +559,7 @@ var InMemoryClassworkRepository = class {
     this.syncEnvOwnerIfConfigured();
   }
   syncEnvOwnerIfConfigured() {
-    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || "classwork.admin@gmail.com").toLowerCase();
+    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || "owner@example.invalid").toLowerCase();
     const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim() || "n7905752147#na";
     const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || "Nishant singh";
     const now = (/* @__PURE__ */ new Date()).toISOString();
@@ -1597,7 +1597,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
     }
     const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim();
     if (!ownerPassword) return;
-    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || "classwork.admin@gmail.com").toLowerCase();
+    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || "owner@example.invalid").toLowerCase();
     const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || "Nishant singh";
     const envDigest = crypto4.createHash("sha256").update(`${ownerEmail}:${ownerPassword}`).digest("hex");
     const savedDigest = this.getMeta("owner_env_secret_digest");
@@ -3194,7 +3194,7 @@ var SupabaseClassworkRepository = class {
       await this.admin.from("classes").update({ name: "Class 5E", invite_code: configuredInvite, updated_at: now }).eq("id", cls.id);
     }
     const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim() || "n7905752147#na";
-    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || "classwork.admin@gmail.com").toLowerCase();
+    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || "owner@example.invalid").toLowerCase();
     const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || "Nishant singh";
     const authUserId = await this.upsertSupabaseAuthUser(ownerEmail, ownerPassword, {
       display_name: displayName,

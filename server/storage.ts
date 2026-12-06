@@ -5,22 +5,22 @@ import { createSignedStorageUrl, resolveSafeStoragePath } from './security.ts';
 
 export interface PrivateStorageService {
   uploadObject(
-    bucket: 'notebook-pages' | 'pdf-archives',
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars' | 'student-avatars',
     storagePath: string,
     buffer: Buffer,
     contentType: string
   ): Promise<void>;
   getSignedUrl(
-    bucket: 'notebook-pages' | 'pdf-archives',
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars' | 'student-avatars',
     storagePath: string,
     ttlSeconds?: number
   ): Promise<string>;
   readLocalObject(
-    bucket: 'notebook-pages' | 'pdf-archives',
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars' | 'student-avatars',
     storagePath: string
   ): Promise<Buffer | null>;
   deleteObject(
-    bucket: 'notebook-pages' | 'pdf-archives',
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars' | 'student-avatars',
     storagePath: string
   ): Promise<void>;
 }
@@ -46,10 +46,11 @@ export class LocalPrivateStorageService implements PrivateStorageService {
     this.baseDir = baseDir || LocalPrivateStorageService.resolveDefaultStorageDir();
     fs.mkdirSync(path.join(this.baseDir, 'notebook-pages'), { recursive: true });
     fs.mkdirSync(path.join(this.baseDir, 'pdf-archives'), { recursive: true });
+    fs.mkdirSync(path.join(this.baseDir, 'student-avatars'), { recursive: true });
   }
 
   async uploadObject(
-    bucket: 'notebook-pages' | 'pdf-archives',
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
     storagePath: string,
     buffer: Buffer
   ): Promise<void> {
@@ -59,7 +60,7 @@ export class LocalPrivateStorageService implements PrivateStorageService {
   }
 
   async getSignedUrl(
-    bucket: 'notebook-pages' | 'pdf-archives',
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
     storagePath: string,
     ttlSeconds: number = 3600
   ): Promise<string> {
@@ -67,7 +68,7 @@ export class LocalPrivateStorageService implements PrivateStorageService {
   }
 
   async readLocalObject(
-    bucket: 'notebook-pages' | 'pdf-archives',
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
     storagePath: string
   ): Promise<Buffer | null> {
     const fullPath = resolveSafeStoragePath(this.baseDir, bucket, storagePath);
@@ -76,7 +77,7 @@ export class LocalPrivateStorageService implements PrivateStorageService {
   }
 
   async deleteObject(
-    bucket: 'notebook-pages' | 'pdf-archives',
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
     storagePath: string
   ): Promise<void> {
     const fullPath = resolveSafeStoragePath(this.baseDir, bucket, storagePath);
@@ -94,7 +95,7 @@ export class SupabasePrivateStorageService implements PrivateStorageService {
   }
 
   async uploadObject(
-    bucket: 'notebook-pages' | 'pdf-archives',
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
     storagePath: string,
     buffer: Buffer,
     contentType: string
@@ -111,7 +112,7 @@ export class SupabasePrivateStorageService implements PrivateStorageService {
   }
 
   async getSignedUrl(
-    bucket: 'notebook-pages' | 'pdf-archives',
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
     storagePath: string,
     ttlSeconds: number = 3600
   ): Promise<string> {
@@ -129,7 +130,7 @@ export class SupabasePrivateStorageService implements PrivateStorageService {
   }
 
   async deleteObject(
-    bucket: 'notebook-pages' | 'pdf-archives',
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
     storagePath: string
   ): Promise<void> {
     const { error } = await this.client.storage.from(bucket).remove([storagePath]);

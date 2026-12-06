@@ -123,8 +123,13 @@ export interface ClassworkRepository {
   updateStudentByOwner(
     actorId: string,
     studentId: string,
-    updates: { display_name?: string; roll_number?: string; status?: AccountStatus }
+    updates: { display_name?: string; roll_number?: string; email?: string; contact?: string | null; status?: AccountStatus }
   ): Promise<StudentProfile>;
+  updateOwnStudentProfile(
+    studentId: string,
+    updates: { display_name?: string; contact?: string | null; profile_photo_path?: string | null }
+  ): Promise<StudentProfile>;
+  removeStudentByOwner(actorId: string, studentId: string, reason?: string): Promise<StudentProfile>;
 
   // Subjects
   listSubjects(): Promise<SubjectRecord[]>;
@@ -234,5 +239,5 @@ export interface ClassworkRepository {
   updatePdfArchiveStatus(actorId: string, archiveId: string, status: PdfArchiveStatus): Promise<PdfArchiveRecord>;
 
   // Audit Logs
-  listAuditLogs(limit?: number): Promise<AuditLogRecord[]>;
+  listAuditLogs(limit?: number, offset?: number): Promise<AuditLogRecord[]>;
 }
