@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Database, Flame, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Eye, EyeOff, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
 import type { AuthSessionResponse } from '../types/classwork';
 import { api } from '../services/api';
-import { isFirebaseClientConfigured } from '../services/firebase';
 import { formatIstTimestamp } from '../utils/academicDate';
 import { SchoolEmblem } from './ui/SchoolEmblem';
 
@@ -14,13 +13,14 @@ export function SettingsView({
   onLogout: () => Promise<void>;
 }) {
   const user = session.user!;
-  const infra = session.infrastructure;
-  const firebaseClientOk = isFirebaseClientConfigured();
-  const firebaseFullOk = firebaseClientOk && infra.firebaseConfigured;
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [pwBusy, setPwBusy] = useState(false);
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwSuccess, setPwSuccess] = useState<string | null>(null);
@@ -55,13 +55,20 @@ export function SettingsView({
     }
   }
 
+  function handleCopyInviteCode() {
+    if (!session.classInfo.invite_code) return;
+    navigator.clipboard.writeText(session.classInfo.invite_code);
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 2500);
+  }
+
   return (
     <div className="max-w-4xl space-y-6">
       <div className="flex items-center gap-3.5">
         <SchoolEmblem size="md" />
         <div>
           <p className="text-xs font-semibold text-[#B45309]">
-            संग्रह · Account &amp; Archive Configuration
+            संग्रह · Account &amp; Archive Settings
           </p>
           <h1 className="mt-0.5 font-display text-2xl sm:text-3xl font-bold text-[#603132]">
             Settings
@@ -150,45 +157,75 @@ export function SettingsView({
             <label htmlFor="settings-current-pw" className="block text-xs font-medium text-[#4A3E3A]">
               Current Password
             </label>
-            <input
-              id="settings-current-pw"
-              type="password"
-              required
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              placeholder="Enter current password"
-              className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
-            />
+            <div className="relative mt-1.5">
+              <input
+                id="settings-current-pw"
+                type={showCurrentPassword ? 'text' : 'password'}
+                required
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Enter current password"
+                className="w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 pr-11 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowCurrentPassword((prev) => !prev)}
+                aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8C7B73] hover:text-[#603132] transition-colors"
+              >
+                {showCurrentPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
           <div>
             <label htmlFor="settings-new-pw" className="block text-xs font-medium text-[#4A3E3A]">
               New Password (min {minPwLen} chars)
             </label>
-            <input
-              id="settings-new-pw"
-              type="password"
-              required
-              minLength={minPwLen}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Choose new password"
-              className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
-            />
+            <div className="relative mt-1.5">
+              <input
+                id="settings-new-pw"
+                type={showNewPassword ? 'text' : 'password'}
+                required
+                minLength={minPwLen}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Choose new password"
+                className="w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 pr-11 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowNewPassword((prev) => !prev)}
+                aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8C7B73] hover:text-[#603132] transition-colors"
+              >
+                {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
           <div>
             <label htmlFor="settings-confirm-pw" className="block text-xs font-medium text-[#4A3E3A]">
               Confirm New Password
             </label>
-            <input
-              id="settings-confirm-pw"
-              type="password"
-              required
-              minLength={minPwLen}
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Re-enter new password"
-              className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
-            />
+            <div className="relative mt-1.5">
+              <input
+                id="settings-confirm-pw"
+                type={showConfirmPassword ? 'text' : 'password'}
+                required
+                minLength={minPwLen}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter new password"
+                className="w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 pr-11 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirmPassword((prev) => !prev)}
+                aria-label={showConfirmPassword ? 'Hide confirmed password' : 'Show confirmed password'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8C7B73] hover:text-[#603132] transition-colors"
+              >
+                {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
           <div className="sm:col-span-3 pt-1">
             <button
@@ -225,108 +262,69 @@ export function SettingsView({
           <div>
             <dt className="text-xs text-[#6B5E58]">Academic Timezone</dt>
             <dd className="mt-1 font-mono text-xs font-semibold text-[#603132]">
-              {session.classInfo.timezone || 'Asia/Kolkata'}
+              Indian Standard Time (IST)
             </dd>
           </div>
         </dl>
         {user.role === 'owner' && session.classInfo.invite_code ? (
-          <div className="pt-3 border-t border-[#F2ECE3]">
-            <p className="text-xs text-[#6B5E58]">Universal Class 5E Invite ID (Owner &amp; Members)</p>
-            <p className="mt-1 font-mono text-sm font-bold text-[#603132]">
-              {session.classInfo.invite_code}
-            </p>
-          </div>
-        ) : null}
-      </section>
-
-      {/* Firebase Authentication Diagnostics */}
-      <section className="rounded-xl border border-[#E8E0D5] bg-white p-6 space-y-4">
-        <div className="flex items-start gap-3">
-          <Flame className="w-5 h-5 text-[#FF9939] shrink-0 mt-0.5" />
-          <div>
-            <h2 className="text-base font-bold text-[#603132]">
-              Firebase Authentication Integration
-            </h2>
-            <p className="mt-1 text-xs text-[#6B5E58] leading-relaxed">
-              {firebaseFullOk
-                ? `Connected to Firebase project ${infra.firebaseProjectId}. Google Sign-In and Firebase Email authentication are cryptographically verified on the server using Google's public X.509 certificates.`
-                : 'Firebase client and server verification hooks are installed and ready. Add your VITE_FIREBASE_* keys (and FIREBASE_PROJECT_ID) in AI Studio Secrets or Vercel Environment Variables to activate Google & Firebase Email login alongside Class 5E Roll-Number sign-in.'}
-            </p>
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-[#E8E0D5] bg-[#FAF8F5] p-4 space-y-1.5 text-xs">
-          <p className="font-semibold text-[#603132]">
-            Firebase Status:{' '}
-            <span className={firebaseFullOk ? 'text-[#128807]' : 'text-[#B45309]'}>
-              {firebaseFullOk
-                ? `Active (${infra.firebaseProjectId})`
-                : 'Awaiting VITE_FIREBASE_* Environment Variables'}
-            </span>
-          </p>
-          <p className="text-[#6B5E58]">
-            Required public web config keys:{' '}
-            <span className="font-mono text-[#2C1B1B]">
-              VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_APP_ID, FIREBASE_PROJECT_ID
-            </span>
-          </p>
-        </div>
-      </section>
-
-      {/* Supabase Backend & Deployment Diagnostics */}
-      <section className="rounded-xl border border-[#E8E0D5] bg-white p-6 space-y-4">
-        <div className="flex items-start gap-3">
-          <Database className="w-5 h-5 text-[#603132] shrink-0 mt-0.5" />
-          <div>
-            <h2 className="text-base font-bold text-[#603132]">
-              Supabase Database &amp; Private Storage Configuration
-            </h2>
-            <p className="mt-1 text-xs text-[#6B5E58] leading-relaxed">
-              {infra.supabaseConfigured
-                ? 'Connected to your live Supabase PostgreSQL database, Row Level Security policies, and Private Storage buckets.'
-                : infra.supabaseSchemaPending
-                  ? 'Supabase credentials are configured, and the app is running seamlessly on local private storage while waiting for the Supabase database schema migration to be executed.'
-                  : 'Supabase credentials are not configured in this environment yet. संग्रह (Sangrah) is running on its local 11-table SQLite relational database and private signed-URL storage so every workflow operates end-to-end.'}
-            </p>
-          </div>
-        </div>
-
-        {infra.supabaseSchemaPending ? (
-          <div className="rounded-lg border border-[#FF9939]/50 bg-[#FFF8F0] p-4 text-xs text-[#7C2D12] space-y-1.5">
-            <p className="font-bold">Action to Enable Live Supabase Cloud Tables</p>
-            <p className="leading-relaxed">
-              Open your Supabase SQL Editor and run{' '}
-              <span className="font-mono font-semibold">supabase/migrations/0001_initial_schema.sql</span>{' '}
-              to add all required Sangrah tables and columns, then restart the app. Until then, all logins, uploads, Digital Notebook curation, and PDFs work smoothly via local private storage.
-            </p>
-          </div>
-        ) : null}
-
-        <div className="rounded-lg border border-[#E8E0D5] bg-[#FAF8F5] p-4 space-y-2 text-xs">
-          <p className="font-semibold text-[#603132]">
-            Active Persistence Mode:{' '}
-            <span className="font-mono text-[#2C1B1B]">
-              {infra.mode === 'supabase'
-                ? 'Supabase Postgres + Private Storage'
-                : 'Local SQLite + Private Signed-URL Storage'}
-            </span>
-          </p>
-
-          {infra.missingEnvVars.length > 0 ? (
+          <div className="pt-3 border-t border-[#F2ECE3] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
-              <p className="text-[#B45309] font-semibold">Missing Supabase Environment Variables:</p>
-              <p className="mt-1 font-mono text-[#4A3E3A]">{infra.missingEnvVars.join(', ')}</p>
+              <p className="text-xs text-[#6B5E58]">Universal Class 5E Invite Code</p>
+              <p className="mt-1 font-mono text-base font-bold text-[#603132]">
+                {session.classInfo.invite_code}
+              </p>
             </div>
-          ) : null}
+            <button
+              type="button"
+              onClick={handleCopyInviteCode}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#603132] bg-[#FAF8F5] border border-[#D7B56D] hover:bg-[#F5EFE6] rounded-lg transition-colors whitespace-nowrap self-start sm:self-auto"
+            >
+              {copiedCode ? <Check className="w-3.5 h-3.5 text-[#128807]" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedCode ? 'Copied to Clipboard' : 'Copy Invite Code'}</span>
+            </button>
+          </div>
+        ) : null}
+      </section>
 
-          <p className="text-[#6B5E58] leading-relaxed pt-1">
-            To deploy on Vercel with Supabase &amp; Firebase: run{' '}
-            <span className="font-mono text-[#603132]">
-              supabase/migrations/0001_initial_schema.sql
-            </span>{' '}
-            in your Supabase SQL Editor, then configure your environment variables in Secrets / Vercel Project Settings. See{' '}
-            <span className="font-mono text-[#603132]">SETUP.md</span> for step-by-step instructions.
-          </p>
+      {/* Archive Security & Privacy Safeguards */}
+      <section className="rounded-xl border border-[#E8E0D5] bg-white p-6 space-y-4">
+        <div className="flex items-start gap-3">
+          <ShieldCheck className="w-5 h-5 text-[#128807] shrink-0 mt-0.5" />
+          <div>
+            <h2 className="text-base font-bold text-[#603132]">
+              Archive Security &amp; Privacy Safeguards
+            </h2>
+            <p className="mt-1 text-xs text-[#6B5E58] leading-relaxed">
+              संग्रह is built with privacy-by-design principles for Class 5E students.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs">
+          <div className="rounded-lg border border-[#E8E0D5] bg-[#FAF8F5] p-3.5 space-y-1">
+            <p className="font-semibold text-[#603132]">Private Encrypted Storage</p>
+            <p className="text-[#6B5E58] leading-relaxed">
+              Notebook photographs and PDF archives use time-limited signed links. No files are accessible publicly.
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#E8E0D5] bg-[#FAF8F5] p-3.5 space-y-1">
+            <p className="font-semibold text-[#603132]">Minimum Data Collection</p>
+            <p className="text-[#6B5E58] leading-relaxed">
+              Only student roll numbers and display names are stored. No phone numbers, home addresses, or trackers.
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#E8E0D5] bg-[#FAF8F5] p-3.5 space-y-1">
+            <p className="font-semibold text-[#603132]">Server-Verified Authentication</p>
+            <p className="text-[#6B5E58] leading-relaxed">
+              Accounts use salted scrypt cryptographic hashing. Only approved Class 5E students can enter.
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#E8E0D5] bg-[#FAF8F5] p-3.5 space-y-1">
+            <p className="font-semibold text-[#603132]">Independent Student Project</p>
+            <p className="text-[#6B5E58] leading-relaxed">
+              Operated independently by Class 5E students of KV New Cantt Prayagraj. Not an official school or KVS portal.
+            </p>
+          </div>
         </div>
       </section>
     </div>

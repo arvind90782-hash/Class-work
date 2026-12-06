@@ -310,7 +310,7 @@ export function UploadWorkView({
             Upload Schoolwork
           </h1>
           <p className="mt-1.5 text-sm text-[#6B5E58] leading-relaxed">
-            Photograph clear notebook pages in order. Your student identity and upload timestamp are recorded automatically in Asia/Kolkata time.
+            Photograph clear notebook pages in order. Your student identity and upload timestamp are recorded automatically in Indian Standard Time (IST).
           </p>
         </div>
         <div className="hidden md:block md:col-span-4 border-l border-[#E8E0D5]">
@@ -391,7 +391,7 @@ export function UploadWorkView({
 
             <div>
               <label htmlFor="upload-date" className="block text-xs font-medium text-[#4A3E3A]">
-                Academic Work Date (Asia/Kolkata)
+                Academic Work Date (IST)
               </label>
               <input
                 id="upload-date"

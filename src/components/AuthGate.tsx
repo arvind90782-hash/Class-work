@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, KeyRound, Lock, LogOut, Mail, RefreshCw, ShieldCheck, UserPlus } from 'lucide-react';
+import { Clock, Eye, EyeOff, Lock, LogOut, RefreshCw, ShieldCheck, UserPlus } from 'lucide-react';
 import type { AuthSessionResponse, StudentProfile } from '../types/classwork';
 import userSchoolHero from '../assets/images/user_school_hero.png';
 import { api } from '../services/api';
@@ -31,15 +31,14 @@ export function AuthGate({
   // Sign in state
   const [identifier, setIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
-  const [useFirebaseEmail, setUseFirebaseEmail] = useState(false);
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
 
   // Join Class 5E student state
-  const [inviteCode, setInviteCode] = useState('');
+  const [inviteCode, setInviteCode] = useState('KVS5E-NX26');
   const [displayName, setDisplayName] = useState('');
   const [rollNumber, setRollNumber] = useState('');
   const [studentPassword, setStudentPassword] = useState('');
-  const [studentEmailForFirebase, setStudentEmailForFirebase] = useState('');
-  const [joinWithFirebaseEmail, setJoinWithFirebaseEmail] = useState(false);
+  const [showStudentPassword, setShowStudentPassword] = useState(false);
 
   // Post-Firebase sign-in Class 5E join completion state
   const [pendingFirebaseJoin, setPendingFirebaseJoin] = useState<{
@@ -52,6 +51,7 @@ export function AuthGate({
   const [ownerName, setOwnerName] = useState('Nishant singh');
   const [ownerEmail, setOwnerEmail] = useState('classwork.admin@gmail.com');
   const [ownerPassword, setOwnerPassword] = useState('');
+  const [showOwnerPassword, setShowOwnerPassword] = useState(false);
   const [initialInviteCode, setInitialInviteCode] = useState('KVS5E-NX26');
 
   useEffect(() => {
@@ -186,24 +186,33 @@ export function AuthGate({
     setError(null);
     setBusy(true);
     try {
-      if (useFirebaseEmail && firebaseReady) {
-        const fb = await signInWithFirebaseEmail(identifier, loginPassword);
-        const res = await api.firebaseLogin(fb.idToken);
-        if (res.needsClassJoin) {
-          setPendingFirebaseJoin({
-            idToken: fb.idToken,
-            email: res.firebaseUser.email || fb.email,
-            name: res.firebaseUser.name || fb.displayName,
-          });
-          setDisplayName(res.firebaseUser.name || fb.displayName || '');
-          return;
-        }
+      const trimmedId = identifier.trim();
+      try {
+        const res = await api.login({ identifier: trimmedId, password: loginPassword });
         await onAuthenticated(res.user);
         return;
+      } catch (localErr) {
+        if (trimmedId.includes('@') && firebaseReady) {
+          try {
+            const fb = await signInWithFirebaseEmail(trimmedId, loginPassword);
+            const res = await api.firebaseLogin(fb.idToken);
+            if (res.needsClassJoin) {
+              setPendingFirebaseJoin({
+                idToken: fb.idToken,
+                email: res.firebaseUser.email || fb.email,
+                name: res.firebaseUser.name || fb.displayName,
+              });
+              setDisplayName(res.firebaseUser.name || fb.displayName || '');
+              return;
+            }
+            await onAuthenticated(res.user);
+            return;
+          } catch {
+            throw localErr;
+          }
+        }
+        throw localErr;
       }
-
-      const res = await api.login({ identifier, password: loginPassword });
-      await onAuthenticated(res.user);
     } catch (err) {
       setError(formatAuthError(err));
     } finally {
@@ -216,22 +225,10 @@ export function AuthGate({
     setError(null);
     setBusy(true);
     try {
-      if (joinWithFirebaseEmail && firebaseReady && studentEmailForFirebase.trim()) {
-        const fb = await registerWithFirebaseEmail(studentEmailForFirebase, studentPassword);
-        const res = await api.firebaseJoin({
-          idToken: fb.idToken,
-          inviteCode,
-          displayName,
-          rollNumber,
-        });
-        await onAuthenticated(res.user);
-        return;
-      }
-
       const res = await api.registerStudent({
-        inviteCode,
-        displayName,
-        rollNumber,
+        inviteCode: inviteCode.trim(),
+        displayName: displayName.trim(),
+        rollNumber: rollNumber.trim(),
         password: studentPassword,
       });
       await onAuthenticated(res.user);
@@ -321,7 +318,7 @@ export function AuthGate({
               Student-made Class 5E initiative · Not an official KVS or school portal
             </p>
             <p>
-              {session.classInfo.name || 'Class 5E'} · Academic Year {session.classInfo.academic_year || '2026-27'} · {session.classInfo.timezone || 'Asia/Kolkata'}
+              {session.classInfo.name || 'Class 5E'} · Academic Year {session.classInfo.academic_year || '2026-27'} · Indian Standard Time (IST)
             </p>
           </div>
         </div>
@@ -336,13 +333,13 @@ export function AuthGate({
               <form onSubmit={handleCompleteFirebaseJoin} className="space-y-4">
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-wider text-[#128807]">
-                    Firebase Account Verified
+                    Google Account Verified
                   </p>
                   <h2 className="mt-1 text-lg font-bold text-[#603132]">
                     Complete Class 5E Registration
                   </h2>
                   <p className="mt-1 text-xs text-[#6B5E58] leading-relaxed">
-                    Signed in as <strong className="text-[#2C1B1B]">{pendingFirebaseJoin.email || 'Firebase user'}</strong>. Enter the private Class 5E invite code and your roll number so the owner can approve your account.
+                    Signed in as <strong className="text-[#2C1B1B]">{pendingFirebaseJoin.email || 'Google Account'}</strong>. Enter the Class 5E invite code (KVS5E-NX26) and your roll number so the owner can approve your account.
                   </p>
                 </div>
 
@@ -524,16 +521,26 @@ export function AuthGate({
                       <label htmlFor="owner-password" className="block text-xs font-medium text-[#4A3E3A]">
                         Owner Password (min 8 characters)
                       </label>
-                      <input
-                        id="owner-password"
-                        type="password"
-                        required
-                        minLength={8}
-                        value={ownerPassword}
-                        onChange={(e) => setOwnerPassword(e.target.value)}
-                        placeholder="Choose a strong password"
-                        className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
-                      />
+                      <div className="relative mt-1.5">
+                        <input
+                          id="owner-password"
+                          type={showOwnerPassword ? 'text' : 'password'}
+                          required
+                          minLength={8}
+                          value={ownerPassword}
+                          onChange={(e) => setOwnerPassword(e.target.value)}
+                          placeholder="Choose a strong password"
+                          className="w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 pr-11 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowOwnerPassword((prev) => !prev)}
+                          aria-label={showOwnerPassword ? 'Hide password' : 'Show password'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8C7B73] hover:text-[#603132] transition-colors"
+                        >
+                          {showOwnerPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
                     </div>
 
                     <div>
@@ -566,18 +573,76 @@ export function AuthGate({
                   </form>
                 ) : null}
 
-                {/* Sign In Form (Firebase Google + Firebase Email + Roll Number/Owner Password) */}
+                {/* Sign In Form */}
                 {mode === 'signin' ? (
                   <div className="mt-6 space-y-5">
                     <div>
                       <h2 className="text-lg font-bold text-[#603132]">Sign In to संग्रह</h2>
                       <p className="mt-1 text-xs text-[#6B5E58]">
-                        Sign in with Google via Firebase or with your Class 5E roll number and password.
+                        Sign in with your Class 5E roll number or admin email.
                       </p>
                     </div>
 
+                    <form onSubmit={handleSignIn} className="space-y-4">
+                      <div>
+                        <label htmlFor="login-identifier" className="block text-xs font-medium text-[#4A3E3A]">
+                          Roll Number or Admin Email
+                        </label>
+                        <input
+                          id="login-identifier"
+                          type="text"
+                          required
+                          value={identifier}
+                          onChange={(e) => setIdentifier(e.target.value)}
+                          placeholder="e.g. 14 or classwork.admin@gmail.com"
+                          className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="login-password" className="block text-xs font-medium text-[#4A3E3A]">
+                          Password
+                        </label>
+                        <div className="relative mt-1.5">
+                          <input
+                            id="login-password"
+                            type={showLoginPassword ? 'text' : 'password'}
+                            required
+                            value={loginPassword}
+                            onChange={(e) => setLoginPassword(e.target.value)}
+                            placeholder="Enter your password"
+                            className="w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 pr-11 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowLoginPassword((prev) => !prev)}
+                            aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8C7B73] hover:text-[#603132] transition-colors"
+                          >
+                            {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="w-full min-h-[44px] rounded-lg bg-[#603132] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#4A2526] transition-colors disabled:opacity-50"
+                      >
+                        {busy ? 'Signing in...' : 'Sign In to Class 5E'}
+                      </button>
+                    </form>
+
                     {firebaseReady ? (
                       <>
+                        <div className="relative flex items-center pt-1">
+                          <div className="flex-1 border-t border-[#E8E0D5]" />
+                          <span className="px-3 text-[11px] font-medium text-[#8C7B73]">
+                            or continue with Google
+                          </span>
+                          <div className="flex-1 border-t border-[#E8E0D5]" />
+                        </div>
+
                         <button
                           type="button"
                           disabled={busy}
@@ -602,81 +667,23 @@ export function AuthGate({
                               d="M12 4.76c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.61l4 3.1C6.23 6.87 8.88 4.76 12 4.76Z"
                             />
                           </svg>
-                          <span>Continue with Google (Firebase)</span>
+                          <span>Continue with Google</span>
                         </button>
-
-                        <div className="relative flex items-center">
-                          <div className="flex-1 border-t border-[#E8E0D5]" />
-                          <span className="px-3 text-[11px] font-medium text-[#8C7B73]">
-                            or use Class 5E credentials
-                          </span>
-                          <div className="flex-1 border-t border-[#E8E0D5]" />
-                        </div>
                       </>
                     ) : null}
 
-                    <form onSubmit={handleSignIn} className="space-y-4">
-                      {firebaseReady ? (
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-[#6B5E58] font-medium">Login method</span>
-                          <button
-                            type="button"
-                            onClick={() => setUseFirebaseEmail((v) => !v)}
-                            className="inline-flex items-center gap-1 text-[#603132] font-semibold hover:underline"
-                          >
-                            {useFirebaseEmail ? (
-                              <>
-                                <KeyRound className="w-3.5 h-3.5" />
-                                <span>Switch to Roll No. / Password</span>
-                              </>
-                            ) : (
-                              <>
-                                <Mail className="w-3.5 h-3.5" />
-                                <span>Use Firebase Email Login</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      ) : null}
-
-                      <div>
-                        <label htmlFor="login-identifier" className="block text-xs font-medium text-[#4A3E3A]">
-                          {useFirebaseEmail ? 'Firebase Email Address' : 'Roll Number or Owner Email'}
-                        </label>
-                        <input
-                          id="login-identifier"
-                          type={useFirebaseEmail ? 'email' : 'text'}
-                          required
-                          value={identifier}
-                          onChange={(e) => setIdentifier(e.target.value)}
-                          placeholder={useFirebaseEmail ? 'student@example.com' : 'e.g. 14 or classwork.admin@gmail.com'}
-                          className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
-                        />
-                      </div>
-
-                      <div>
-                        <label htmlFor="login-password" className="block text-xs font-medium text-[#4A3E3A]">
-                          Password
-                        </label>
-                        <input
-                          id="login-password"
-                          type="password"
-                          required
-                          value={loginPassword}
-                          onChange={(e) => setLoginPassword(e.target.value)}
-                          placeholder="Enter your password"
-                          className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
-                        />
-                      </div>
-
+                    <div className="text-center pt-1">
                       <button
-                        type="submit"
-                        disabled={busy}
-                        className="w-full min-h-[44px] rounded-lg bg-[#603132] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#4A2526] transition-colors disabled:opacity-50"
+                        type="button"
+                        onClick={() => {
+                          setError(null);
+                          setMode('join');
+                        }}
+                        className="text-xs text-[#603132] font-semibold hover:underline"
                       >
-                        {busy ? 'Signing in...' : useFirebaseEmail ? 'Sign In with Firebase Email' : 'Sign In'}
+                        New to Class 5E? Join using invite code
                       </button>
-                    </form>
+                    </div>
                   </div>
                 ) : null}
 
@@ -686,20 +693,9 @@ export function AuthGate({
                     <div>
                       <h2 className="text-lg font-bold text-[#603132]">Join Class 5E Archive</h2>
                       <p className="mt-1 text-xs text-[#6B5E58] leading-relaxed">
-                        Enter the private invite code, your name, and your Class 5E roll number. We never collect phone numbers or home addresses.
+                        Enter the Class 5E invite code (default: KVS5E-NX26), your name, and your roll number.
                       </p>
                     </div>
-
-                    {firebaseReady ? (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={handleFirebaseGoogleSignIn}
-                        className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-lg border border-[#D7B56D] bg-[#FAF8F5] px-4 py-2 text-xs font-semibold text-[#603132] hover:bg-[#F5EFE6] transition-colors"
-                      >
-                        <span>Join with Google Account (Firebase)</span>
-                      </button>
-                    ) : null}
 
                     <form onSubmit={handleRegister} className="space-y-4">
                       <div>
@@ -712,7 +708,7 @@ export function AuthGate({
                           required
                           value={inviteCode}
                           onChange={(e) => setInviteCode(e.target.value)}
-                          placeholder="Enter Class 5E invite ID (e.g. KVS5E-NX26)"
+                          placeholder="e.g. KVS5E-NX26"
                           className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm font-mono text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
                         />
                       </div>
@@ -748,49 +744,30 @@ export function AuthGate({
                         </div>
                       </div>
 
-                      {firebaseReady ? (
-                        <label className="flex items-center gap-2 text-xs text-[#4A3E3A] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={joinWithFirebaseEmail}
-                            onChange={(e) => setJoinWithFirebaseEmail(e.target.checked)}
-                            className="h-4 w-4 rounded border-[#D7B56D] text-[#603132]"
-                          />
-                          <span>Also register an email with Firebase Authentication</span>
-                        </label>
-                      ) : null}
-
-                      {joinWithFirebaseEmail && firebaseReady ? (
-                        <div>
-                          <label htmlFor="join-email" className="block text-xs font-medium text-[#4A3E3A]">
-                            Email Address (for Firebase sign-in)
-                          </label>
-                          <input
-                            id="join-email"
-                            type="email"
-                            required
-                            value={studentEmailForFirebase}
-                            onChange={(e) => setStudentEmailForFirebase(e.target.value)}
-                            placeholder="student@example.com"
-                            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
-                          />
-                        </div>
-                      ) : null}
-
                       <div>
                         <label htmlFor="join-password" className="block text-xs font-medium text-[#4A3E3A]">
                           Create Password (min 6 characters)
                         </label>
-                        <input
-                          id="join-password"
-                          type="password"
-                          required
-                          minLength={6}
-                          value={studentPassword}
-                          onChange={(e) => setStudentPassword(e.target.value)}
-                          placeholder="Choose a password you will remember"
-                          className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
-                        />
+                        <div className="relative mt-1.5">
+                          <input
+                            id="join-password"
+                            type={showStudentPassword ? 'text' : 'password'}
+                            required
+                            minLength={6}
+                            value={studentPassword}
+                            onChange={(e) => setStudentPassword(e.target.value)}
+                            placeholder="Choose a password you will remember"
+                            className="w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 pr-11 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowStudentPassword((prev) => !prev)}
+                            aria-label={showStudentPassword ? 'Hide password' : 'Show password'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8C7B73] hover:text-[#603132] transition-colors"
+                          >
+                            {showStudentPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
                       </div>
 
                       <button
@@ -802,6 +779,40 @@ export function AuthGate({
                         <span>{busy ? 'Submitting request...' : 'Request Access to Class 5E'}</span>
                       </button>
                     </form>
+
+                    {firebaseReady ? (
+                      <>
+                        <div className="relative flex items-center pt-1">
+                          <div className="flex-1 border-t border-[#E8E0D5]" />
+                          <span className="px-3 text-[11px] font-medium text-[#8C7B73]">
+                            or join using Google account
+                          </span>
+                          <div className="flex-1 border-t border-[#E8E0D5]" />
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={handleFirebaseGoogleSignIn}
+                          className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-lg border border-[#D7B56D] bg-[#FAF8F5] px-4 py-2 text-xs font-semibold text-[#603132] hover:bg-[#F5EFE6] transition-colors"
+                        >
+                          <span>Continue with Google</span>
+                        </button>
+                      </>
+                    ) : null}
+
+                    <div className="text-center pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError(null);
+                          setMode('signin');
+                        }}
+                        className="text-xs text-[#603132] font-semibold hover:underline"
+                      >
+                        Already registered? Sign in to your account
+                      </button>
+                    </div>
                   </div>
                 ) : null}
               </>
@@ -809,14 +820,7 @@ export function AuthGate({
           </div>
 
           <p className="mt-4 text-center text-xs text-[#6B5E58] leading-relaxed">
-            {session.infrastructure.supabaseConfigured
-              ? 'Connected to Supabase Cloud. '
-              : session.infrastructure.supabaseSchemaPending
-                ? 'Active in Local Private Archive mode until Supabase migration 0001_initial_schema.sql is applied. '
-                : 'Running in Local Private Archive mode. '}
-            {firebaseReady
-              ? 'Firebase Authentication active.'
-              : 'Roll-number & owner email login active.'}
+            Private Class 5E workspace · Only approved classmates can view notebook pages.
           </p>
         </div>
       </div>

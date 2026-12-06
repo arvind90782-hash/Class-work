@@ -54,6 +54,7 @@ const FALLBACK_DEFAULT_SESSION: AuthSessionResponse = {
     firebaseProjectId: null,
     ownerBootstrapped: true,
     missingEnvVars: [],
+    timezone: 'Asia/Kolkata',
   },
 };
 

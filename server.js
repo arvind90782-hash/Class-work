@@ -343,9 +343,22 @@ function parseCookieHeader(cookieHeader) {
 }
 
 // server/storage.ts
-var LocalPrivateStorageService = class {
-  constructor(baseDir = path2.resolve(process.cwd(), ".classwork_storage")) {
-    this.baseDir = baseDir;
+var LocalPrivateStorageService = class _LocalPrivateStorageService {
+  static resolveDefaultStorageDir() {
+    if (process.env.CLASSWORK_STORAGE_DIR) return process.env.CLASSWORK_STORAGE_DIR;
+    if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+      return path2.join("/tmp", ".classwork_storage");
+    }
+    try {
+      const defaultDir = path2.resolve(process.cwd(), ".classwork_storage");
+      fs.mkdirSync(defaultDir, { recursive: true });
+      return defaultDir;
+    } catch {
+      return path2.join("/tmp", ".classwork_storage");
+    }
+  }
+  constructor(baseDir) {
+    this.baseDir = baseDir || _LocalPrivateStorageService.resolveDefaultStorageDir();
     fs.mkdirSync(path2.join(this.baseDir, "notebook-pages"), { recursive: true });
     fs.mkdirSync(path2.join(this.baseDir, "pdf-archives"), { recursive: true });
   }
@@ -505,14 +518,28 @@ var DEFAULT_SUBJECTS = [
   { name: "Computer", short_name: "Computer", code: "CMP", sort_order: 5 },
   { name: "Music", short_name: "Music", code: "MUS", sort_order: 6 }
 ];
-var SqliteClassworkRepository = class {
-  constructor(storage, missingEnvVars, dbFilePath = path3.resolve(process.cwd(), ".classwork_data", "classwork.db"), options) {
+var SqliteClassworkRepository = class _SqliteClassworkRepository {
+  static resolveDefaultDbPath() {
+    if (process.env.CLASSWORK_DB_PATH) return process.env.CLASSWORK_DB_PATH;
+    if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+      return path3.join("/tmp", ".classwork_data", "classwork.db");
+    }
+    try {
+      const defaultDir = path3.resolve(process.cwd(), ".classwork_data");
+      fs2.mkdirSync(defaultDir, { recursive: true });
+      return path3.join(defaultDir, "classwork.db");
+    } catch {
+      return path3.join("/tmp", ".classwork_data", "classwork.db");
+    }
+  }
+  constructor(storage, missingEnvVars, dbFilePath, options) {
     this.storage = storage;
     this.missingEnvVars = missingEnvVars;
     this.supabaseSchemaPending = Boolean(options?.supabaseSchemaPending);
     this.supabaseSchemaMessage = options?.supabaseSchemaMessage ?? null;
-    fs2.mkdirSync(path3.dirname(dbFilePath), { recursive: true });
-    this.db = new DatabaseSync(dbFilePath);
+    const resolvedDbPath = dbFilePath || _SqliteClassworkRepository.resolveDefaultDbPath();
+    fs2.mkdirSync(path3.dirname(resolvedDbPath), { recursive: true });
+    this.db = new DatabaseSync(resolvedDbPath);
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.initializeSchema();
@@ -4555,10 +4582,13 @@ function createApiApp() {
 async function startServer() {
   const app = createApiApp();
   const isProd = process.env.NODE_ENV === "production";
-  const port = Number(process.env.PORT) || 3e3;
+  const port = !isProd ? 3e3 : Number(process.env.PORT) || 3e3;
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === "true" ? false : void 0
+      },
       appType: "spa"
     });
     app.use(vite.middlewares);

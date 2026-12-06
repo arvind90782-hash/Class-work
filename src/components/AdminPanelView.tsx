@@ -737,7 +737,7 @@ export function AdminPanelView({
         <section className="rounded-xl border border-[#E8E0D5] bg-white overflow-hidden">
           <div className="px-5 py-4 border-b border-[#F2ECE3]">
             <h3 className="text-sm font-semibold text-[#603132]">
-              Owner Audit Trail (Asia/Kolkata)
+              Owner Audit Trail (IST)
             </h3>
             <p className="text-xs text-slate-500">
               Chronological record of student approvals, academic date edits, page selections, merges, and PDF publications.

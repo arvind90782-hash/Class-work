@@ -8,11 +8,14 @@ import { createApiApp } from './server/app';
 async function startServer() {
   const app = createApiApp();
   const isProd = process.env.NODE_ENV === 'production';
-  const port = Number(process.env.PORT) || 3000;
+  const port = !isProd ? 3000 : (Number(process.env.PORT) || 3000);
 
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
