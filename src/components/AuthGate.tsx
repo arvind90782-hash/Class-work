@@ -17,10 +17,12 @@ type AuthMode = 'signin' | 'join' | 'owner_setup';
 
 export function AuthGate({
   session,
+  sessionError,
   onAuthenticated,
   onRefreshSession,
 }: {
   session: AuthSessionResponse;
+  sessionError?: string | null;
   onAuthenticated: (user: StudentProfile) => Promise<void>;
   onRefreshSession: () => Promise<void>;
 }) {
@@ -333,6 +335,19 @@ export function AuthGate({
       {/* Right Authentication Card */}
       <div className="lg:col-span-7 flex items-center justify-center p-5 sm:p-8 lg:p-12">
         <div className="w-full max-w-md">
+          {sessionError ? (
+            <div role="alert" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+              <p className="font-semibold">The sign-in service needs attention</p>
+              <p className="mt-1 break-words text-xs leading-relaxed">{sessionError}</p>
+              <button
+                type="button"
+                onClick={onRefreshSession}
+                className="mt-3 min-h-[36px] rounded-lg border border-amber-500 px-3 py-1.5 text-xs font-semibold hover:bg-amber-100"
+              >
+                Retry connection
+              </button>
+            </div>
+          ) : null}
           <div className="rounded-2xl border border-[#E8E0D5] bg-white p-6 sm:p-8 shadow-xs">
             {/* Post-Firebase Class 5E Join Completion Step */}
             {pendingFirebaseJoin ? (

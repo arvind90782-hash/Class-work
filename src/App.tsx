@@ -176,6 +176,7 @@ export default function App() {
       <>
         <AuthGate
           session={activeSession}
+          sessionError={sessionError}
           onAuthenticated={async () => {
             await refreshSession();
           }}
