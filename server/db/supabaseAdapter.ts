@@ -66,6 +66,25 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     this.storage = storage;
   }
 
+  private async getSignedUrlIfPresent(
+    bucket: 'notebook-pages' | 'pdf-archives',
+    storagePath: string
+  ): Promise<string> {
+    try {
+      return await this.storage.getSignedUrl(bucket, storagePath, 3600);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // Legacy uploads can leave database metadata behind after their Storage
+      // object was removed or was never migrated. Keep listings available while
+      // rendering that attachment as unavailable.
+      if (/object not found|not found/i.test(message)) {
+        console.warn(`[storage] Missing ${bucket} object referenced by a record; continuing without its signed URL.`);
+        return '';
+      }
+      throw error;
+    }
+  }
+
   private async logAudit(
     actorId: string,
     action: string,
@@ -1241,7 +1260,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           height: Number(p.height ?? 0),
           rotation: Number(p.rotation ?? 0),
           created_at: String(p.created_at),
-          signed_url: await this.storage.getSignedUrl('notebook-pages', String(p.storage_path), 3600),
+          signed_url: await this.getSignedUrlIfPresent('notebook-pages', String(p.storage_path)),
           contributor_id: String(row.contributor_id),
           contributor_name: String(contributor.display_name ?? ''),
           contributor_roll: String(contributor.roll_number ?? ''),
@@ -1750,7 +1769,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         generated_by_name: String(((r.generator as Record<string, unknown>) || {}).display_name ?? ''),
         published_at: String(r.published_at),
         created_at: String(r.created_at),
-        signed_url: await this.storage.getSignedUrl('pdf-archives', String(r.storage_path), 3600),
+        signed_url: await this.getSignedUrlIfPresent('pdf-archives', String(r.storage_path)),
       }))
     );
   }
