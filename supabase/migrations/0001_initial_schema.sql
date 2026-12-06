@@ -26,6 +26,7 @@ ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS academic_year TEXT NOT NULL 
 ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata';
 ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+CREATE UNIQUE INDEX IF NOT EXISTS idx_classes_name ON public.classes (name);
 
 -- ------------------------------------------------------------------------------
 -- 2. students (includes the sole owner/admin account with role = 'owner')
