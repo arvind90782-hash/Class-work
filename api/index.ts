@@ -1,4 +1,4 @@
-import { createApiApp } from '../server/app';
+import { createApiApp } from '../server/app.ts';
 
 let appInstance: any = null;
 

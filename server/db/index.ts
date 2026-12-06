@@ -3,11 +3,11 @@ import {
   LocalPrivateStorageService,
   SupabasePrivateStorageService,
   type PrivateStorageService,
-} from '../storage';
-import { InMemoryClassworkRepository } from './memoryAdapter';
-import { isSqliteSupported, SqliteClassworkRepository } from './sqliteAdapter';
-import { SupabaseClassworkRepository } from './supabaseAdapter';
-import type { ClassworkRepository } from './types';
+} from '../storage.ts';
+import { InMemoryClassworkRepository } from './memoryAdapter.ts';
+import { isSqliteSupported, SqliteClassworkRepository } from './sqliteAdapter.ts';
+import { SupabaseClassworkRepository } from './supabaseAdapter.ts';
+import type { ClassworkRepository } from './types.ts';
 
 export interface BackendServices {
   repo: ClassworkRepository;
@@ -17,6 +17,14 @@ export interface BackendServices {
 
 let cachedServices: BackendServices | null = null;
 let initPromise: Promise<BackendServices> | null = null;
+
+function isVercelRuntime(): boolean {
+  return process.env.VERCEL === '1' || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
+}
+
+function backendUnavailable(message: string): Error & { statusCode: number } {
+  return Object.assign(new Error(message), { statusCode: 503 });
+}
 
 function createFallbackRepository(
   storage: LocalPrivateStorageService,
@@ -44,6 +52,10 @@ async function initializeBackendServices(): Promise<BackendServices> {
     if (!supabaseAnonKey) missingEnvVars.push('SUPABASE_ANON_KEY');
     if (!supabaseServiceRoleKey) missingEnvVars.push('SUPABASE_SERVICE_ROLE_KEY');
 
+    if (isVercelRuntime() && missingEnvVars.length > 0) {
+      throw backendUnavailable(`Missing required Vercel environment variables: ${missingEnvVars.join(', ')}.`);
+    }
+
     if (missingEnvVars.length === 0 && supabaseUrl && supabaseAnonKey && supabaseServiceRoleKey) {
       const adminClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
         auth: { autoRefreshToken: false, persistSession: false },
@@ -64,8 +76,11 @@ async function initializeBackendServices(): Promise<BackendServices> {
           return cachedServices;
         }
 
+        if (isVercelRuntime()) {
+          throw backendUnavailable(`Supabase is connected, but its schema is not ready: ${schemaCheck.reason}`);
+        }
         console.warn(
-          `[Sangrah] Supabase credentials detected, but required database schema is not yet applied (${schemaCheck.reason}). Falling back cleanly to local/memory archive until schema migration is executed.`
+          `[Sangrah] Supabase credentials detected, but required database schema is not yet applied (${schemaCheck.reason}). Using local storage for development until the migration is executed.`
         );
         const localStorage = new LocalPrivateStorageService();
         const localRepo = createFallbackRepository(localStorage, [], {
@@ -75,6 +90,11 @@ async function initializeBackendServices(): Promise<BackendServices> {
         cachedServices = { repo: localRepo, storage: localStorage, mode: 'local_sqlite' };
         return cachedServices;
       } catch (err) {
+        if (isVercelRuntime()) {
+          throw backendUnavailable(
+            `Unable to initialize the Supabase backend: ${err instanceof Error ? err.message : 'unknown error'}`
+          );
+        }
         const reason = err instanceof Error ? err.message : 'Unable to connect to Supabase';
         console.warn(
           `[Sangrah] Supabase initialization check failed (${reason}). Falling back cleanly to local/memory archive.`
@@ -95,6 +115,11 @@ async function initializeBackendServices(): Promise<BackendServices> {
     return cachedServices;
   } catch (fatalErr) {
     console.error('[Sangrah Fatal Backend Service Initialization Error]:', fatalErr);
+    if (isVercelRuntime()) {
+      throw fatalErr instanceof Error
+        ? backendUnavailable(fatalErr.message)
+        : backendUnavailable('Supabase backend initialization failed.');
+    }
     const storage = new LocalPrivateStorageService();
     const repo = new InMemoryClassworkRepository(storage, []);
     cachedServices = { repo, storage, mode: 'local_sqlite' };

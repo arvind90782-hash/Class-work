@@ -25,23 +25,23 @@ import type {
   SubmissionRecord,
   TaskRecord,
   TaskStatus,
-} from '../../src/types/classwork';
-import { formatIstTimestamp, getTodayIstDate } from '../../src/utils/academicDate';
+} from '../../src/types/classwork.ts';
+import { formatIstTimestamp, getTodayIstDate } from '../../src/utils/academicDate.ts';
 import {
   checkTaskFinalisationEligibility,
   deriveEffectiveSlotStatus,
   normalizeRotation,
-} from '../../src/utils/notebookRules';
-import { getConfiguredFirebaseProjectId } from '../firebaseAuth';
-import { hashPassword, verifyPassword } from '../security';
-import type { PrivateStorageService } from '../storage';
+} from '../../src/utils/notebookRules.ts';
+import { getConfiguredFirebaseProjectId } from '../firebaseAuth.ts';
+import { hashPassword, verifyPassword } from '../security.ts';
+import type { PrivateStorageService } from '../storage.ts';
 import type {
   ClassworkRepository,
   CreateSubmissionInput,
   CreateTaskInput,
   SubmissionFilterOptions,
   TaskFilterOptions,
-} from './types';
+} from './types.ts';
 
 let DatabaseSyncClass: any = null;
 try {

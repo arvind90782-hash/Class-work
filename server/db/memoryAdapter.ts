@@ -22,18 +22,18 @@ import type {
   TaskRecord,
   TaskStatus,
   UserRole,
-} from '../../src/types/classwork';
-import { formatIstTimestamp, getTodayIstDate } from '../../src/utils/academicDate';
-import { getConfiguredFirebaseProjectId } from '../firebaseAuth';
-import { hashPassword, verifyPassword } from '../security';
-import type { PrivateStorageService } from '../storage';
+} from '../../src/types/classwork.ts';
+import { formatIstTimestamp, getTodayIstDate } from '../../src/utils/academicDate.ts';
+import { getConfiguredFirebaseProjectId } from '../firebaseAuth.ts';
+import { hashPassword, verifyPassword } from '../security.ts';
+import type { PrivateStorageService } from '../storage.ts';
 import type {
   ClassworkRepository,
   CreateSubmissionInput,
   CreateTaskInput,
   SubmissionFilterOptions,
   TaskFilterOptions,
-} from './types';
+} from './types.ts';
 
 const DEFAULT_SUBJECTS = [
   { name: 'English', short_name: 'English', code: 'ENG', sort_order: 1 },
@@ -121,8 +121,10 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
   }
 
   private syncEnvOwnerIfConfigured(): void {
+    const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim();
+    if (!ownerPassword) return;
+
     const ownerEmail = (process.env.OWNER_EMAIL?.trim() || 'classwork.admin@gmail.com').toLowerCase();
-    const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim() || 'n7905752147#na';
     const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || 'Nishant singh';
     const now = new Date().toISOString();
 

@@ -2,12 +2,12 @@ import crypto from 'node:crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
-import type { StudentProfile } from '../src/types/classwork';
-import { getTodayIstDate, isValidAcademicDate } from '../src/utils/academicDate';
-import { normalizeRotation } from '../src/utils/notebookRules';
-import { findSimilarTasks } from '../src/utils/taskIntelligence';
-import { ensureBackendServices, getBackendServices } from './db';
-import { verifyFirebaseIdToken } from './firebaseAuth';
+import type { StudentProfile } from '../src/types/classwork.ts';
+import { getTodayIstDate, isValidAcademicDate } from '../src/utils/academicDate.ts';
+import { normalizeRotation } from '../src/utils/notebookRules.ts';
+import { findSimilarTasks } from '../src/utils/taskIntelligence.ts';
+import { ensureBackendServices, getBackendServices } from './db/index.ts';
+import { verifyFirebaseIdToken } from './firebaseAuth.ts';
 import {
   createSessionToken,
   parseCookieHeader,
@@ -15,7 +15,7 @@ import {
   validatePdfMagicBytes,
   verifySessionToken,
   verifySignedStorageSignature,
-} from './security';
+} from './security.ts';
 
 const SESSION_COOKIE_NAME = 'classwork_session';
 
@@ -1281,7 +1281,11 @@ export function createApiApp(): express.Express {
   // Multer & Express error handler
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     const message = err instanceof Error ? err.message : 'Unexpected server error';
-    res.status(400).json({ error: message });
+    const statusCode =
+      err && typeof err === 'object' && 'statusCode' in err && Number.isInteger(err.statusCode)
+        ? Number(err.statusCode)
+        : 400;
+    res.status(statusCode).json({ error: message });
   });
 
   return app;

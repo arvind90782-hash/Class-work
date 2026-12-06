@@ -24,22 +24,22 @@ import type {
   SubmissionRecord,
   TaskRecord,
   TaskStatus,
-} from '../../src/types/classwork';
-import { formatIstTimestamp, getTodayIstDate } from '../../src/utils/academicDate';
+} from '../../src/types/classwork.ts';
+import { formatIstTimestamp, getTodayIstDate } from '../../src/utils/academicDate.ts';
 import {
   checkTaskFinalisationEligibility,
   deriveEffectiveSlotStatus,
   normalizeRotation,
-} from '../../src/utils/notebookRules';
-import { getConfiguredFirebaseProjectId } from '../firebaseAuth';
-import type { PrivateStorageService } from '../storage';
+} from '../../src/utils/notebookRules.ts';
+import { getConfiguredFirebaseProjectId } from '../firebaseAuth.ts';
+import type { PrivateStorageService } from '../storage.ts';
 import type {
   ClassworkRepository,
   CreateSubmissionInput,
   CreateTaskInput,
   SubmissionFilterOptions,
   TaskFilterOptions,
-} from './types';
+} from './types.ts';
 
 function syntheticStudentEmail(rollNumber: string): string {
   const safe = rollNumber.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -193,7 +193,8 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         .eq('id', cls.id);
     }
 
-    const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim() || 'n7905752147#na';
+    const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim();
+    if (!ownerPassword) return;
 
     const ownerEmail = (process.env.OWNER_EMAIL?.trim() || 'classwork.admin@gmail.com').toLowerCase();
     const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || 'Nishant singh';

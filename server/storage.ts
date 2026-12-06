@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { createSignedStorageUrl, resolveSafeStoragePath } from './security';
+import { createSignedStorageUrl, resolveSafeStoragePath } from './security.ts';
 
 export interface PrivateStorageService {
   uploadObject(

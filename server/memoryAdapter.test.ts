@@ -4,6 +4,8 @@ import { InMemoryClassworkRepository } from './db/memoryAdapter';
 import { LocalPrivateStorageService } from './storage';
 
 test('InMemoryClassworkRepository initializes, authenticates owner, registers student, and lists tasks', async () => {
+  const previousOwnerPassword = process.env.OWNER_INITIAL_PASSWORD;
+  process.env.OWNER_INITIAL_PASSWORD = 'MemoryTestOwnerPass1!';
   const storage = new LocalPrivateStorageService();
   const repo = new InMemoryClassworkRepository(storage, []);
 
@@ -17,7 +19,7 @@ test('InMemoryClassworkRepository initializes, authenticates owner, registers st
   assert.equal(hasOwner, true);
 
   // Authenticate owner
-  const ownerUser = await repo.authenticateUser('classwork.admin@gmail.com', 'n7905752147#na');
+  const ownerUser = await repo.authenticateUser('classwork.admin@gmail.com', 'MemoryTestOwnerPass1!');
   assert.ok(ownerUser);
   assert.equal(ownerUser.role, 'owner');
   assert.equal(ownerUser.display_name, 'Nishant singh');
@@ -66,4 +68,7 @@ test('InMemoryClassworkRepository initializes, authenticates owner, registers st
   const summary = await repo.getDashboardSummary('2026-03-01', true);
   assert.equal(summary.todayTaskCount, 1);
   assert.equal(summary.subjects.length, 6);
+
+  if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
+  else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
 });
