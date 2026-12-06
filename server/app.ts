@@ -7,6 +7,7 @@ import { getTodayIstDate, isValidAcademicDate } from '../src/utils/academicDate.
 import { normalizeRotation } from '../src/utils/notebookRules.ts';
 import { findSimilarTasks } from '../src/utils/taskIntelligence.ts';
 import { ensureBackendServices, getBackendServices } from './db/index.ts';
+import { validateUploadPageMetadata } from './db/submissionPageValidation.ts';
 import type { PrivateStorageService } from './storage.ts';
 import { verifyFirebaseIdToken } from './firebaseAuth.ts';
 import {
@@ -894,15 +895,28 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        let pageMeta: Array<{ width?: number; height?: number; rotation?: number }> = [];
+        let rawPageMeta: unknown;
         try {
-          pageMeta = JSON.parse(String(req.body.pageMeta || '[]'));
+          rawPageMeta = JSON.parse(String(req.body.pageMeta || 'null'));
         } catch {
-          pageMeta = [];
+          res.status(400).json({ error: 'Page metadata is invalid JSON. Please reselect the photos and try again.' });
+          return;
+        }
+        let pageMeta: ReturnType<typeof validateUploadPageMetadata>;
+        try {
+          pageMeta = validateUploadPageMetadata(rawPageMeta, files.length);
+        } catch {
+          res.status(400).json({ error: 'Each photo must include valid width, height, and rotation metadata.' });
+          return;
         }
 
         // Validate real image magic bytes before saving anything
         for (const f of files) {
+          const actualFileSize = f.buffer?.byteLength;
+          if (actualFileSize === undefined || !Number.isSafeInteger(actualFileSize) || actualFileSize <= 0 || actualFileSize > 12 * 1024 * 1024) {
+            res.status(400).json({ error: `Photo "${f.originalname}" has invalid file size metadata.` });
+            return;
+          }
           if (!validateImageMagicBytes(f.buffer, f.mimetype)) {
             res.status(400).json({
               error: `File "${f.originalname}" failed image integrity validation. Upload genuine JPEG, PNG, or WebP photos.`,
@@ -945,17 +959,17 @@ export function createApiApp(): express.Express {
         const uploadedPages = files.map((f, idx) => {
           const ext = extFromMime(f.mimetype);
           const storagePath = `class5/${academicDate}/${taskId}/${batchId}_p${idx + 1}.${ext}`;
-          const meta = pageMeta[idx] || {};
+          const meta = pageMeta[idx];
           return {
             pageNumber: idx + 1,
             storageBucket: 'notebook-pages' as const,
             storagePath,
             originalFilename: f.originalname.slice(0, 140),
             mimeType: f.mimetype,
-            fileSizeBytes: f.size,
-            width: Number(meta.width) || 1200,
-            height: Number(meta.height) || 1600,
-            rotation: normalizeRotation(Number(meta.rotation) || 0),
+            fileSizeBytes: f.buffer.byteLength,
+            width: meta.width,
+            height: meta.height,
+            rotation: normalizeRotation(meta.rotation),
           };
         });
         for (let start = 0; start < files.length; start += 4) {

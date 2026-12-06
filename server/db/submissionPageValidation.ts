@@ -1,0 +1,61 @@
+import { z } from 'zod';
+import { normalizeRotation } from '../../src/utils/notebookRules.ts';
+
+const submissionPageSchema = z.object({
+  pageNumber: z.number().int().positive(),
+  storageBucket: z.literal('notebook-pages'),
+  storagePath: z.string().trim().min(1).max(1024),
+  originalFilename: z.string().trim().min(1).max(140),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  fileSizeBytes: z.number().int().positive().max(15 * 1024 * 1024),
+  width: z.number().int().positive().max(20_000),
+  height: z.number().int().positive().max(20_000),
+  rotation: z.number().finite(),
+});
+
+export type ValidSubmissionPage = z.infer<typeof submissionPageSchema> & {
+  rotation: 0 | 90 | 180 | 270;
+};
+
+export function toSubmissionPageInsertRow(submissionId: string, page: ValidSubmissionPage) {
+  return {
+    submission_id: submissionId,
+    page_number: page.pageNumber,
+    storage_bucket: page.storageBucket,
+    storage_path: page.storagePath,
+    original_filename: page.originalFilename,
+    mime_type: page.mimeType,
+    file_size: page.fileSizeBytes,
+    file_size_bytes: page.fileSizeBytes,
+    width: page.width,
+    height: page.height,
+    rotation: page.rotation,
+  };
+}
+
+/** Reject incomplete metadata before writing any database rows; never invent file metadata. */
+export function validateSubmissionPages(value: unknown): ValidSubmissionPage[] {
+  const pages = z.array(submissionPageSchema).min(1).max(20).parse(value);
+  const seenPageNumbers = new Set<number>();
+  for (const page of pages) {
+    if (seenPageNumbers.has(page.pageNumber)) {
+      throw new Error(`Duplicate submission page number: ${page.pageNumber}.`);
+    }
+    seenPageNumbers.add(page.pageNumber);
+  }
+  return pages.map((page) => ({ ...page, rotation: normalizeRotation(page.rotation) }));
+}
+
+export function validateUploadPageMetadata(value: unknown, expectedCount: number): Array<{
+  width: number;
+  height: number;
+  rotation: 0 | 90 | 180 | 270;
+}> {
+  const schema = z.array(z.object({
+    width: z.number().int().positive().max(20_000),
+    height: z.number().int().positive().max(20_000),
+    rotation: z.number().finite(),
+  })).length(expectedCount).max(20);
+  const metadata = schema.parse(value);
+  return metadata.map((page) => ({ ...page, rotation: normalizeRotation(page.rotation) }));
+}

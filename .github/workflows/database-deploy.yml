@@ -1,0 +1,81 @@
+name: Database migration deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Protected GitHub Environment to deploy to
+        required: true
+        type: choice
+        options: [staging, production]
+      mode:
+        description: Review the plan first; apply only in a separate run with its matching hash
+        required: true
+        type: choice
+        options: [review, apply]
+      confirm:
+        description: For apply mode only, type APPLY
+        required: false
+        type: string
+      expected_plan_sha256:
+        description: For apply mode, paste the SHA-256 shown by the review run
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: ${{ inputs.confirm == 'APPLY' }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.5.0
+      - name: Require verified migration baseline
+        env:
+          MIGRATION_BASELINE_VERIFIED: ${{ vars.MIGRATION_BASELINE_VERIFIED }}
+        run: |
+          if [ "$MIGRATION_BASELINE_VERIFIED" != "true" ]; then
+            echo "Refusing deployment: reconcile and verify remote migration history before enabling this environment."
+            exit 1
+          fi
+      - name: Capture remote migration history and migration plan
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          test -n "$SUPABASE_ACCESS_TOKEN" && test -n "$SUPABASE_DB_PASSWORD" && test -n "$SUPABASE_PROJECT_REF"
+          supabase migration list --remote "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+          set -o pipefail
+          supabase db push --remote "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD" --dry-run 2>&1 | tee migration-plan.txt
+          PLAN_HASH="$(sha256sum migration-plan.txt | cut -d ' ' -f 1)"
+          echo "sha256=$PLAN_HASH" >> "$GITHUB_OUTPUT"
+          echo "Migration plan SHA-256: $PLAN_HASH"
+        id: plan
+      - uses: actions/upload-artifact@v4
+        with:
+          name: migration-plan-${{ inputs.target }}
+          path: migration-plan.txt
+          retention-days: 7
+      - name: Require a separate matching-plan confirmation
+        if: ${{ inputs.mode == 'apply' }}
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          EXPECTED_PLAN_SHA256: ${{ inputs.expected_plan_sha256 }}
+          ACTUAL_PLAN_SHA256: ${{ steps.plan.outputs.sha256 }}
+        run: |
+          test "$CONFIRM" = "APPLY" || { echo "Type APPLY to continue."; exit 1; }
+          test -n "$EXPECTED_PLAN_SHA256" || { echo "Provide the hash from a completed review run."; exit 1; }
+          test "$EXPECTED_PLAN_SHA256" = "$ACTUAL_PLAN_SHA256" || { echo "Migration plan changed since review; inspect a new review run."; exit 1; }
+      - name: Apply migrations after plan review
+        if: ${{ inputs.mode == 'apply' }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: supabase db push --remote "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  "project_id": "sangrah",
+  "api": {
+    "enabled": true,
+    "schemas": ["public", "graphql_public"],
+    "extra_search_path": ["public", "extensions"],
+    "max_rows": 1000
+  },
+  "db": {
+    "port": 54322,
+    "shadow_port": 54320,
+    "migrations": { "enabled": true },
+    "seed": { "enabled": false }
+  },
+  "studio": { "enabled": true, "port": 54323 },
+  "auth": {
+    "enabled": true,
+    "site_url": "http://127.0.0.1:3000",
+    "additional_redirect_urls": ["http://localhost:3000", "http://127.0.0.1:3000"],
+    "enable_signup": true
+  },
+  "storage": { "enabled": true, "file_size_limit": "50MiB" }
+}

@@ -40,6 +40,7 @@ import type {
   SubmissionFilterOptions,
   TaskFilterOptions,
 } from './types.ts';
+import { toSubmissionPageInsertRow, validateSubmissionPages } from './submissionPageValidation.ts';
 
 function syntheticStudentEmail(rollNumber: string): string {
   const safe = rollNumber.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -94,14 +95,16 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     newValue: Record<string, unknown> | null,
     note?: string | null
   ): Promise<void> {
-    const { data: actor } = await this.admin
+    const { data: actor, error: actorError } = await this.admin
       .from('students')
       .select('class_id')
       .eq('id', actorId)
       .maybeSingle();
-    await this.admin.from('audit_logs').insert({
+    if (actorError) throw new Error(`Unable to resolve audit actor class: ${actorError.message}`);
+    if (!actor?.class_id) throw new Error('Cannot write audit event: actor has no class scope.');
+    const { error: auditError } = await this.admin.from('audit_logs').insert({
       actor_id: actorId,
-      class_id: actor?.class_id ?? null,
+      class_id: actor.class_id,
       action,
       entity_type: entityType,
       entity_id: entityId,
@@ -109,6 +112,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       new_value: newValue,
       note: note ?? null,
     });
+    if (auditError) throw new Error(`Unable to write audit event: ${auditError.message}`);
   }
 
   async verifySchemaReady(): Promise<{ ok: boolean; reason?: string }> {
@@ -123,7 +127,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       { table: 'page_version_history', columns: 'id, selection_id, task_id, slot_number, previous_submission_page_id, new_submission_page_id, previous_rotation, new_rotation, action_type, changed_by, reason, created_at' },
       { table: 'reports', columns: 'id, task_id, submission_id, submission_page_id, reported_by, reason_category, details, status, owner_note, reviewed_by, reviewed_at, created_at' },
       { table: 'daily_pdf_archives', columns: 'id, class_id, pdf_type, subject_id, academic_date, title, version_number, status, storage_bucket, storage_path, file_size_bytes, page_count, task_count, missing_pages_count, generation_warnings, generated_by, published_at, created_at' },
-      { table: 'audit_logs', columns: 'id, actor_id, action, entity_type, entity_id, previous_value, new_value, note, created_at' },
+      { table: 'audit_logs', columns: 'id, actor_id, class_id, action, entity_type, entity_id, previous_value, new_value, note, created_at' },
     ];
 
     const timeoutPromise = new Promise<{ ok: boolean; reason: string }>((resolve) =>
@@ -1077,10 +1081,11 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   }
 
   private async ensureTaskSlots(taskId: string, minSlots: number): Promise<void> {
-    const { data } = await this.admin
+    const { data, error: readError } = await this.admin
       .from('notebook_page_selections')
       .select('slot_number')
       .eq('task_id', taskId);
+    if (readError) throw new Error(`Unable to inspect notebook page slots: ${readError.message}`);
     const existing = new Set((data ?? []).map((d) => Number(d.slot_number)));
     const toInsert = [];
     for (let slot = 1; slot <= minSlots; slot++) {
@@ -1094,8 +1099,17 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       }
     }
     if (toInsert.length > 0) {
-      await this.admin.from('notebook_page_selections').insert(toInsert);
+      const { error } = await this.admin.from('notebook_page_selections').insert(toInsert);
+      if (error) throw new Error(`Unable to create notebook page slots: ${error.message}`);
     }
+  }
+
+  private async rollbackSubmissionWrite(submissionId: string, storagePaths: string[]): Promise<void> {
+    const { error } = await this.admin.from('submissions').delete().eq('id', submissionId);
+    if (error) console.error('[submission cleanup] Could not roll back submission metadata:', error);
+    await this.storage.deleteObjects('notebook-pages', storagePaths).catch((cleanupError) => {
+      console.error('[submission cleanup] Could not remove page objects after metadata insert failed:', cleanupError);
+    });
   }
 
   async getTaskDetail(taskId: string, isOwner: boolean): Promise<TaskRecord | null> {
@@ -1376,6 +1390,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
 
   async createSubmission(input: CreateSubmissionInput): Promise<SubmissionRecord> {
     if (!input.confirmationChecked) throw new Error('Confirmation checkbox is required.');
+    const pagesToInsert = validateSubmissionPages(input.pages);
     const { data: sub, error } = await this.admin
       .from('submissions')
       .insert({
@@ -1389,31 +1404,21 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       .single();
     if (error || !sub) throw new Error(error?.message || 'Failed to create submission');
 
-    const { data: insertedPages, error: pageErr } = await this.admin.from('submission_pages').insert(
-      input.pages.map((p) => ({
-        submission_id: sub.id,
-        page_number: p.pageNumber,
-        storage_bucket: p.storageBucket,
-        storage_path: p.storagePath,
-        original_filename: p.originalFilename,
-        mime_type: p.mimeType,
-        file_size: p.fileSizeBytes,
-        file_size_bytes: p.fileSizeBytes,
-        width: p.width,
-        height: p.height,
-        rotation: normalizeRotation(p.rotation),
-      }))
-    ).select('*');
+    const { data: insertedPages, error: pageErr } = await this.admin
+      .from('submission_pages')
+      .insert(pagesToInsert.map((page) => toSubmissionPageInsertRow(sub.id, page)))
+      .select('*');
     if (pageErr) {
-      const { error: rollbackError } = await this.admin.from('submissions').delete().eq('id', sub.id);
-      if (rollbackError) console.error('[submission cleanup] Could not roll back submission metadata:', rollbackError);
-      await this.storage.deleteObjects('notebook-pages', input.pages.map((page) => page.storagePath)).catch((cleanupError) => {
-        console.error('[submission cleanup] Could not remove page objects after metadata insert failed:', cleanupError);
-      });
+      await this.rollbackSubmissionWrite(sub.id, pagesToInsert.map((page) => page.storagePath));
       throw new Error(pageErr.message);
     }
 
-    await this.ensureTaskSlots(input.taskId, input.pages.length);
+    try {
+      await this.ensureTaskSlots(input.taskId, pagesToInsert.length);
+    } catch (error) {
+      await this.rollbackSubmissionWrite(sub.id, pagesToInsert.map((page) => page.storagePath));
+      throw error;
+    }
     const { data: contributor } = await this.admin
       .from('students')
       .select('display_name, roll_number')
@@ -1573,15 +1578,54 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   }
 
   async deleteSubmissionByOwner(actorId: string, submissionId: string, reason?: string): Promise<void> {
-    const { data: pages } = await this.admin
-      .from('submission_pages')
-      .select('storage_path')
-      .eq('submission_id', submissionId);
-    await this.admin.from('submissions').delete().eq('id', submissionId);
-    for (const p of pages ?? []) {
-      await this.storage.deleteObject('notebook-pages', String(p.storage_path)).catch(() => {});
+    const { data, error } = await this.admin.rpc('admin_delete_submission', {
+      p_actor_id: actorId,
+      p_submission_id: submissionId,
+      p_reason: reason ?? null,
+    });
+    if (error) {
+      const functionUnavailable = error.code === 'PGRST202' || /function .*admin_delete_submission.*not found|could not find the function/i.test(error.message);
+      if (!functionUnavailable) throw new Error(error.message);
+
+      // Keep already-deployed instances functional until migration 0009 reaches
+      // their database; the migration RPC makes this path transactional.
+      const { data: submission, error: submissionError } = await this.admin
+        .from('submissions')
+        .select('task_id')
+        .eq('id', submissionId)
+        .single();
+      if (submissionError || !submission) throw new Error(submissionError?.message || 'Submission not found.');
+      const { data: task, error: taskError } = await this.admin
+        .from('tasks')
+        .select('class_id')
+        .eq('id', submission.task_id)
+        .single();
+      if (taskError || !task?.class_id) throw new Error(taskError?.message || 'Submission task has no class scope.');
+      const { data: actor, error: actorError } = await this.admin
+        .from('students')
+        .select('class_id, role, status')
+        .eq('id', actorId)
+        .single();
+      if (actorError || !actor || actor.role !== 'owner' || actor.status !== 'approved' || actor.class_id !== task.class_id) {
+        throw new Error(actorError?.message || 'Owner authorization and matching class scope are required.');
+      }
+      const { data: pages, error: pageError } = await this.admin
+        .from('submission_pages')
+        .select('storage_bucket, storage_path')
+        .eq('submission_id', submissionId);
+      if (pageError) throw new Error(`Unable to read submission files before deletion: ${pageError.message}`);
+      const { error: deleteError } = await this.admin.from('submissions').delete().eq('id', submissionId);
+      if (deleteError) throw new Error(`Unable to delete submission: ${deleteError.message}`);
+      await this.logAudit(actorId, 'submission_deleted', 'submissions', submissionId, null, {
+        pages_deleted: pages?.length ?? 0,
+      }, reason ?? null);
+      await this.removeTaskStorageObjects({
+        page_objects: (pages ?? []).map((page) => ({ bucket: page.storage_bucket, path: page.storage_path })),
+      });
+      return;
     }
-    await this.logAudit(actorId, 'submission_deleted', 'submissions', submissionId, null, null, reason ?? null);
+    if (!data || typeof data !== 'object') throw new Error('Submission deletion did not return a cleanup receipt. Apply migration 0009 first.');
+    await this.removeTaskStorageObjects({ page_objects: (data as Record<string, unknown>).page_objects });
   }
 
   async permanentlyDeleteSubmissionsByOwner(actorId: string, submissionIds: string[], reason?: string): Promise<number> {

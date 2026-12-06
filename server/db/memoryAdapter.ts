@@ -34,6 +34,7 @@ import type {
   SubmissionFilterOptions,
   TaskFilterOptions,
 } from './types.ts';
+import { validateSubmissionPages } from './submissionPageValidation.ts';
 
 const DEFAULT_SUBJECTS = [
   { name: 'English', short_name: 'English', code: 'ENG', sort_order: 1 },
@@ -798,6 +799,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
   }
 
   async createSubmission(input: CreateSubmissionInput): Promise<SubmissionRecord> {
+    const pagesToInsert = validateSubmissionPages(input.pages);
     const subId = crypto.randomUUID();
     const now = new Date().toISOString();
     const contributor = this.students.get(input.contributorId);
@@ -819,7 +821,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     };
 
     const pages: SubmissionPageRecord[] = [];
-    for (const p of input.pages) {
+    for (const p of pagesToInsert) {
       const pageId = crypto.randomUUID();
       const signedUrl = await this.storage.getSignedUrl('notebook-pages', p.storagePath, 3600);
       const pageRecord: StoredSubmissionPage = {
