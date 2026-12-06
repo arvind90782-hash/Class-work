@@ -110,11 +110,14 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       { table: 'classes', columns: 'id, name, invite_code, academic_year, timezone' },
       { table: 'students', columns: 'id, auth_user_id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status' },
       { table: 'subjects', columns: 'id, class_id, name, short_name, code, sort_order, is_active' },
-      { table: 'tasks', columns: 'id, class_id, subject_id, academic_date, title, status' },
-      { table: 'submissions', columns: 'id, task_id, contributor_id, academic_date, is_hidden' },
-      { table: 'submission_pages', columns: 'id, submission_id, page_number, storage_path' },
-      { table: 'notebook_page_selections', columns: 'id, task_id, slot_number, slot_status' },
-      { table: 'daily_pdf_archives', columns: 'id, class_id, pdf_type, storage_path' },
+      { table: 'tasks', columns: 'id, class_id, subject_id, academic_date, title, chapter, exercise, page_numbers, question_numbers, instructions, status, expected_page_count, created_by, finalised_by, finalised_at, merged_into_task_id, created_at, updated_at' },
+      { table: 'submissions', columns: 'id, task_id, contributor_id, academic_date, notes, confirmation_checked, is_hidden, hidden_reason, submitted_at' },
+      { table: 'submission_pages', columns: 'id, submission_id, page_number, storage_bucket, storage_path, original_filename, mime_type, file_size_bytes, width, height, rotation, created_at' },
+      { table: 'notebook_page_selections', columns: 'id, task_id, slot_number, selected_submission_page_id, rotation_override, slot_status, include_in_compilation, selected_by, note, updated_at' },
+      { table: 'page_version_history', columns: 'id, selection_id, task_id, slot_number, previous_submission_page_id, new_submission_page_id, previous_rotation, new_rotation, action_type, changed_by, reason, created_at' },
+      { table: 'reports', columns: 'id, task_id, submission_id, submission_page_id, reported_by, reason_category, details, status, owner_note, reviewed_by, reviewed_at, created_at' },
+      { table: 'daily_pdf_archives', columns: 'id, class_id, pdf_type, subject_id, academic_date, title, version_number, status, storage_bucket, storage_path, file_size_bytes, page_count, task_count, missing_pages_count, generation_warnings, generated_by, published_at, created_at' },
+      { table: 'audit_logs', columns: 'id, actor_id, action, entity_type, entity_id, previous_value, new_value, note, created_at' },
     ];
 
     const timeoutPromise = new Promise<{ ok: boolean; reason: string }>((resolve) =>

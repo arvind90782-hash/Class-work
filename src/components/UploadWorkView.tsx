@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Eye,
   GitMerge,
+  ImagePlus,
   RotateCw,
   Trash2,
   Upload,
@@ -69,7 +70,8 @@ export function UploadWorkView({
   const [formError, setFormError] = useState<string | null>(null);
   const [previewImg, setPreviewImg] = useState<PreparedNotebookImage | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const submitLockRef = useRef(false);
 
   useEffect(() => {
@@ -173,9 +175,8 @@ export function UploadWorkView({
       }
     } finally {
       setProcessingImages(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
+      if (cameraInputRef.current) cameraInputRef.current.value = '';
+      if (galleryInputRef.current) galleryInputRef.current.value = '';
     }
   }
 
@@ -603,39 +604,67 @@ export function UploadWorkView({
                 Select or photograph multiple pages (JPEG, PNG, WebP). Rotate sideways photos and verify page order before uploading.
               </p>
             </div>
-            <div>
+            <div className="flex flex-wrap gap-2">
               <input
-                ref={fileInputRef}
-                id="notebook-file-input"
+                ref={cameraInputRef}
+                id="notebook-camera-input"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                capture="environment"
+                onChange={(e) => {
+                  void handleFileSelect(e.currentTarget.files);
+                  e.currentTarget.value = '';
+                }}
+                className="sr-only"
+              />
+              <input
+                ref={galleryInputRef}
+                id="notebook-gallery-input"
                 type="file"
                 accept="image/jpeg,image/png,image/webp"
                 multiple
-                onChange={(e) => handleFileSelect(e.target.files)}
+                onChange={(e) => {
+                  void handleFileSelect(e.currentTarget.files);
+                  e.currentTarget.value = '';
+                }}
                 className="sr-only"
               />
-              <label
-                htmlFor="notebook-file-input"
-                className="min-h-[44px] inline-flex items-center gap-2 rounded-lg bg-[#603132] px-4 py-2 text-sm font-semibold text-white hover:bg-[#4A2526] transition-colors cursor-pointer whitespace-nowrap"
+              <button
+                type="button"
+                disabled={processingImages}
+                onClick={() => cameraInputRef.current?.click()}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-lg bg-[#603132] px-4 py-2 text-sm font-semibold text-white hover:bg-[#4A2526] disabled:opacity-50 whitespace-nowrap"
               >
                 <Camera className="w-4 h-4" />
-                <span>{processingImages ? 'Optimising photos...' : 'Capture / Select Photos'}</span>
-              </label>
+                <span>{processingImages ? 'Optimising photos...' : 'Take Photo'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={processingImages}
+                onClick={() => galleryInputRef.current?.click()}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-[#D7B56D] bg-[#FBF6EA] px-4 py-2 text-sm font-semibold text-[#603132] hover:bg-[#F5EFE6] disabled:opacity-50 whitespace-nowrap"
+              >
+                <ImagePlus className="w-4 h-4" />
+                <span>Choose from Gallery</span>
+              </button>
             </div>
           </div>
 
           {images.length === 0 ? (
-            <label
-              htmlFor="notebook-file-input"
-              className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#D7B56D] bg-[#FAF8F5] px-6 py-10 text-center cursor-pointer hover:border-[#603132] hover:bg-[#F5EFE6]/60 transition-colors"
+            <div
+              className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#D7B56D] bg-[#FAF8F5] px-6 py-10 text-center"
             >
-              <Upload className="w-7 h-7 text-[#603132]" />
+              <div className="flex items-center gap-3 text-[#603132]">
+                <Camera className="w-6 h-6" />
+                <Upload className="w-6 h-6" />
+              </div>
               <p className="mt-3 text-sm font-semibold text-[#603132]">
-                Tap to take notebook photographs or choose from gallery
+                Use Take Photo or Choose from Gallery above
               </p>
               <p className="mt-1 text-xs text-[#6B5E58]">
                 Up to 20 pages · Automatic gentle compression keeps handwriting crisp
               </p>
-            </label>
+            </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {images.map((img, idx) => (
