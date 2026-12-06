@@ -53,16 +53,10 @@ UPDATE public.students SET id = gen_random_uuid() WHERE id IS NULL;
 UPDATE public.students SET class_id=(SELECT id FROM public.classes ORDER BY created_at NULLS FIRST LIMIT 1) WHERE class_id IS NULL;
 UPDATE public.students SET display_name='Student' WHERE display_name IS NULL OR trim(display_name)='';
 UPDATE public.students SET roll_number='LEGACY-' || upper(substr(replace(id::text, '-', ''), 1, 8)) WHERE roll_number IS NULL OR trim(roll_number)='';
-UPDATE public.students SET role = 'student' WHERE role IS NULL OR role NOT IN ('owner', 'student');
-UPDATE public.students SET status = 'pending' WHERE status IS NULL OR status NOT IN ('pending', 'approved', 'suspended');
 UPDATE public.students SET created_at = NOW() WHERE created_at IS NULL;
 UPDATE public.students SET updated_at = NOW() WHERE updated_at IS NULL;
 ALTER TABLE public.students ALTER COLUMN id SET DEFAULT gen_random_uuid();
 ALTER TABLE public.students ALTER COLUMN id SET NOT NULL;
-ALTER TABLE public.students ALTER COLUMN role SET DEFAULT 'student';
-ALTER TABLE public.students ALTER COLUMN role SET NOT NULL;
-ALTER TABLE public.students ALTER COLUMN status SET DEFAULT 'pending';
-ALTER TABLE public.students ALTER COLUMN status SET NOT NULL;
 ALTER TABLE public.students ALTER COLUMN created_at SET DEFAULT NOW();
 ALTER TABLE public.students ALTER COLUMN created_at SET NOT NULL;
 ALTER TABLE public.students ALTER COLUMN updated_at SET DEFAULT NOW();
@@ -139,15 +133,12 @@ END $$;
 UPDATE public.tasks t SET class_id=s.class_id FROM public.subjects s WHERE t.subject_id=s.id AND t.class_id IS NULL;
 UPDATE public.tasks SET class_id=(SELECT id FROM public.classes ORDER BY created_at NULLS FIRST LIMIT 1) WHERE class_id IS NULL;
 UPDATE public.tasks SET subject_id=(SELECT id FROM public.subjects WHERE class_id=tasks.class_id ORDER BY sort_order LIMIT 1) WHERE subject_id IS NULL;
-UPDATE public.tasks SET created_by=(SELECT id FROM public.students WHERE role='owner' ORDER BY created_at LIMIT 1) WHERE created_by IS NULL;
+UPDATE public.tasks SET created_by=(SELECT id FROM public.students WHERE role::text='owner' ORDER BY created_at LIMIT 1) WHERE created_by IS NULL;
 UPDATE public.tasks SET academic_date=CURRENT_DATE WHERE academic_date IS NULL;
 UPDATE public.tasks SET title='Classwork' WHERE title IS NULL OR trim(title)='';
-UPDATE public.tasks SET status = 'awaiting_review' WHERE status IS NULL OR status NOT IN ('awaiting_review', 'in_progress', 'needs_attention', 'finalised');
 UPDATE public.tasks SET expected_page_count = 1 WHERE expected_page_count IS NULL OR expected_page_count < 1;
 UPDATE public.tasks SET created_at = NOW() WHERE created_at IS NULL;
 UPDATE public.tasks SET updated_at = NOW() WHERE updated_at IS NULL;
-ALTER TABLE public.tasks ALTER COLUMN status SET DEFAULT 'awaiting_review';
-ALTER TABLE public.tasks ALTER COLUMN status SET NOT NULL;
 ALTER TABLE public.tasks ALTER COLUMN expected_page_count SET DEFAULT 1;
 ALTER TABLE public.tasks ALTER COLUMN expected_page_count SET NOT NULL;
 ALTER TABLE public.tasks ALTER COLUMN created_at SET DEFAULT NOW();
@@ -173,7 +164,7 @@ BEGIN
 END $$;
 UPDATE public.submissions SET id=gen_random_uuid() WHERE id IS NULL;
 UPDATE public.submissions SET task_id=(SELECT id FROM public.tasks ORDER BY created_at LIMIT 1) WHERE task_id IS NULL;
-UPDATE public.submissions SET contributor_id=(SELECT id FROM public.students WHERE role='owner' ORDER BY created_at LIMIT 1) WHERE contributor_id IS NULL;
+UPDATE public.submissions SET contributor_id=(SELECT id FROM public.students WHERE role::text='owner' ORDER BY created_at LIMIT 1) WHERE contributor_id IS NULL;
 UPDATE public.submissions s SET academic_date = t.academic_date FROM public.tasks t WHERE s.task_id=t.id AND s.academic_date IS NULL;
 UPDATE public.submissions SET academic_date = CURRENT_DATE WHERE academic_date IS NULL;
 UPDATE public.submissions SET confirmation_checked = TRUE WHERE confirmation_checked IS NULL;
@@ -291,15 +282,12 @@ WITH numbered_slots AS (
 UPDATE public.notebook_page_selections p SET slot_number=n.next_slot_number
 FROM numbered_slots n WHERE p.id=n.id;
 UPDATE public.notebook_page_selections SET rotation_override = 0 WHERE rotation_override IS NULL OR rotation_override NOT IN (0,90,180,270);
-UPDATE public.notebook_page_selections SET slot_status = 'awaiting_review' WHERE slot_status IS NULL OR slot_status NOT IN ('awaiting_review','available_alternatives','selected','needs_replacement','missing','finalised');
 UPDATE public.notebook_page_selections SET include_in_compilation = TRUE WHERE include_in_compilation IS NULL;
 UPDATE public.notebook_page_selections SET updated_at = NOW() WHERE updated_at IS NULL;
 ALTER TABLE public.notebook_page_selections ALTER COLUMN slot_number SET NOT NULL;
 ALTER TABLE public.notebook_page_selections ALTER COLUMN slot_number SET DEFAULT 1;
 ALTER TABLE public.notebook_page_selections ALTER COLUMN rotation_override SET DEFAULT 0;
 ALTER TABLE public.notebook_page_selections ALTER COLUMN rotation_override SET NOT NULL;
-ALTER TABLE public.notebook_page_selections ALTER COLUMN slot_status SET DEFAULT 'awaiting_review';
-ALTER TABLE public.notebook_page_selections ALTER COLUMN slot_status SET NOT NULL;
 ALTER TABLE public.notebook_page_selections ALTER COLUMN include_in_compilation SET DEFAULT TRUE;
 ALTER TABLE public.notebook_page_selections ALTER COLUMN include_in_compilation SET NOT NULL;
 ALTER TABLE public.notebook_page_selections ALTER COLUMN updated_at SET DEFAULT NOW();
@@ -329,21 +317,18 @@ BEGIN
 END $$;
 UPDATE public.page_version_history SET id=gen_random_uuid() WHERE id IS NULL;
 UPDATE public.page_version_history SET selection_id=(SELECT id FROM public.notebook_page_selections WHERE task_id=page_version_history.task_id ORDER BY slot_number LIMIT 1) WHERE selection_id IS NULL;
-UPDATE public.page_version_history SET changed_by=(SELECT id FROM public.students WHERE role='owner' ORDER BY created_at LIMIT 1) WHERE changed_by IS NULL;
+UPDATE public.page_version_history SET changed_by=(SELECT id FROM public.students WHERE role::text='owner' ORDER BY created_at LIMIT 1) WHERE changed_by IS NULL;
 UPDATE public.page_version_history h SET task_id=s.task_id, slot_number=s.slot_number FROM public.notebook_page_selections s WHERE h.selection_id=s.id AND (h.task_id IS NULL OR h.slot_number IS NULL);
 UPDATE public.page_version_history SET task_id=(SELECT id FROM public.tasks ORDER BY created_at LIMIT 1) WHERE task_id IS NULL;
 UPDATE public.page_version_history SET slot_number=1 WHERE slot_number IS NULL OR slot_number < 1;
 UPDATE public.page_version_history SET previous_rotation=0 WHERE previous_rotation IS NULL OR previous_rotation NOT IN (0,90,180,270);
 UPDATE public.page_version_history SET new_rotation=0 WHERE new_rotation IS NULL OR new_rotation NOT IN (0,90,180,270);
-UPDATE public.page_version_history SET action_type='replace' WHERE action_type IS NULL OR action_type NOT IN ('select','replace','restore','rotate','remove_from_compilation','mark_missing','mark_needs_replacement','student_suggestion');
 UPDATE public.page_version_history SET created_at=NOW() WHERE created_at IS NULL;
 ALTER TABLE public.page_version_history ALTER COLUMN slot_number SET NOT NULL;
 ALTER TABLE public.page_version_history ALTER COLUMN previous_rotation SET DEFAULT 0;
 ALTER TABLE public.page_version_history ALTER COLUMN previous_rotation SET NOT NULL;
 ALTER TABLE public.page_version_history ALTER COLUMN new_rotation SET DEFAULT 0;
 ALTER TABLE public.page_version_history ALTER COLUMN new_rotation SET NOT NULL;
-ALTER TABLE public.page_version_history ALTER COLUMN action_type SET DEFAULT 'replace';
-ALTER TABLE public.page_version_history ALTER COLUMN action_type SET NOT NULL;
 ALTER TABLE public.page_version_history ALTER COLUMN created_at SET DEFAULT NOW();
 ALTER TABLE public.page_version_history ALTER COLUMN created_at SET NOT NULL;
 
@@ -372,17 +357,11 @@ END $$;
 UPDATE public.reports r SET task_id=s.task_id FROM public.submissions s WHERE r.submission_id=s.id AND r.task_id IS NULL;
 UPDATE public.reports SET id=gen_random_uuid() WHERE id IS NULL;
 UPDATE public.reports SET task_id=(SELECT id FROM public.tasks ORDER BY created_at LIMIT 1) WHERE task_id IS NULL;
-UPDATE public.reports SET reported_by=(SELECT id FROM public.students WHERE role='owner' LIMIT 1) WHERE reported_by IS NULL;
-UPDATE public.reports SET reason_category='other' WHERE reason_category IS NULL OR reason_category NOT IN ('unclear_photo','incomplete_work','wrong_subject_or_date','potential_error','inappropriate','other');
+UPDATE public.reports SET reported_by=(SELECT id FROM public.students WHERE role::text='owner' LIMIT 1) WHERE reported_by IS NULL;
 UPDATE public.reports SET details='Legacy report' WHERE details IS NULL OR char_length(trim(details)) < 3;
-UPDATE public.reports SET status='open' WHERE status IS NULL OR status NOT IN ('open','reviewed','resolved','dismissed');
 UPDATE public.reports SET created_at=NOW() WHERE created_at IS NULL;
-ALTER TABLE public.reports ALTER COLUMN reason_category SET DEFAULT 'other';
-ALTER TABLE public.reports ALTER COLUMN reason_category SET NOT NULL;
 ALTER TABLE public.reports ALTER COLUMN details SET DEFAULT 'Legacy report';
 ALTER TABLE public.reports ALTER COLUMN details SET NOT NULL;
-ALTER TABLE public.reports ALTER COLUMN status SET DEFAULT 'open';
-ALTER TABLE public.reports ALTER COLUMN status SET NOT NULL;
 ALTER TABLE public.reports ALTER COLUMN created_at SET DEFAULT NOW();
 ALTER TABLE public.reports ALTER COLUMN created_at SET NOT NULL;
 
@@ -417,25 +396,21 @@ BEGIN
 END $$;
 UPDATE public.daily_pdf_archives SET id=gen_random_uuid() WHERE id IS NULL;
 UPDATE public.daily_pdf_archives SET class_id=(SELECT id FROM public.classes ORDER BY created_at NULLS FIRST LIMIT 1) WHERE class_id IS NULL;
-UPDATE public.daily_pdf_archives SET pdf_type='daily_combined' WHERE pdf_type IS NULL OR pdf_type NOT IN ('daily_combined','subject_notebook','complete_class_notebook');
 UPDATE public.daily_pdf_archives SET storage_path='legacy/unavailable/' || id::text || '.pdf' WHERE storage_path IS NULL OR storage_path='';
 UPDATE public.daily_pdf_archives SET title='Legacy archive' WHERE title IS NULL OR title='';
 UPDATE public.daily_pdf_archives SET version_number=1 WHERE version_number IS NULL OR version_number < 1;
-UPDATE public.daily_pdf_archives SET status='published' WHERE status IS NULL OR status NOT IN ('draft','published','archived');
 UPDATE public.daily_pdf_archives SET storage_bucket='pdf-archives' WHERE storage_bucket IS NULL OR storage_bucket='';
 UPDATE public.daily_pdf_archives SET file_size_bytes=0 WHERE file_size_bytes IS NULL;
 UPDATE public.daily_pdf_archives SET page_count=0 WHERE page_count IS NULL;
 UPDATE public.daily_pdf_archives SET task_count=0 WHERE task_count IS NULL;
 UPDATE public.daily_pdf_archives SET missing_pages_count=0 WHERE missing_pages_count IS NULL;
 UPDATE public.daily_pdf_archives SET generation_warnings='[]'::jsonb WHERE generation_warnings IS NULL;
-UPDATE public.daily_pdf_archives SET generated_by=(SELECT id FROM public.students WHERE role='owner' LIMIT 1) WHERE generated_by IS NULL;
+UPDATE public.daily_pdf_archives SET generated_by=(SELECT id FROM public.students WHERE role::text='owner' LIMIT 1) WHERE generated_by IS NULL;
 UPDATE public.daily_pdf_archives SET published_at=NOW() WHERE published_at IS NULL;
 UPDATE public.daily_pdf_archives SET created_at=NOW() WHERE created_at IS NULL;
 ALTER TABLE public.daily_pdf_archives ALTER COLUMN title SET NOT NULL;
 ALTER TABLE public.daily_pdf_archives ALTER COLUMN version_number SET DEFAULT 1;
 ALTER TABLE public.daily_pdf_archives ALTER COLUMN version_number SET NOT NULL;
-ALTER TABLE public.daily_pdf_archives ALTER COLUMN status SET DEFAULT 'published';
-ALTER TABLE public.daily_pdf_archives ALTER COLUMN status SET NOT NULL;
 ALTER TABLE public.daily_pdf_archives ALTER COLUMN storage_bucket SET DEFAULT 'pdf-archives';
 ALTER TABLE public.daily_pdf_archives ALTER COLUMN storage_bucket SET NOT NULL;
 ALTER TABLE public.daily_pdf_archives ALTER COLUMN file_size_bytes SET DEFAULT 0;
@@ -471,12 +446,132 @@ BEGIN
   END IF;
 END $$;
 UPDATE public.audit_logs SET id=gen_random_uuid() WHERE id IS NULL;
-UPDATE public.audit_logs SET actor_id=(SELECT id FROM public.students WHERE role='owner' ORDER BY created_at LIMIT 1) WHERE actor_id IS NULL;
+UPDATE public.audit_logs SET actor_id=(SELECT id FROM public.students WHERE role::text='owner' ORDER BY created_at LIMIT 1) WHERE actor_id IS NULL;
 UPDATE public.audit_logs SET action='legacy_event' WHERE action IS NULL OR action='';
 UPDATE public.audit_logs SET entity_type='legacy' WHERE entity_type IS NULL OR entity_type='';
 UPDATE public.audit_logs SET created_at=NOW() WHERE created_at IS NULL;
 ALTER TABLE public.audit_logs ALTER COLUMN created_at SET DEFAULT NOW();
 ALTER TABLE public.audit_logs ALTER COLUMN created_at SET NOT NULL;
+
+-- Older installs used PostgreSQL enums for these statuses. Normalize them to
+-- text so current app states work even if an old enum lacks newer values.
+DO $$
+DECLARE
+  v_target RECORD;
+  v_attnum SMALLINT;
+  v_constraint RECORD;
+BEGIN
+  FOR v_target IN
+    SELECT * FROM (VALUES
+      ('students', 'role'), ('students', 'status'), ('tasks', 'status'),
+      ('notebook_page_selections', 'slot_status'), ('page_version_history', 'action_type'),
+      ('reports', 'reason_category'), ('reports', 'status'),
+      ('daily_pdf_archives', 'pdf_type'), ('daily_pdf_archives', 'status')
+    ) AS targets(table_name, column_name)
+  LOOP
+    v_attnum := NULL;
+    SELECT a.attnum INTO v_attnum
+    FROM pg_attribute a
+    JOIN pg_class t ON t.oid=a.attrelid
+    JOIN pg_namespace n ON n.oid=t.relnamespace
+    WHERE n.nspname='public' AND t.relname=v_target.table_name
+      AND a.attname=v_target.column_name AND NOT a.attisdropped;
+    IF v_attnum IS NOT NULL THEN
+      FOR v_constraint IN
+        SELECT c.conname FROM pg_constraint c
+        WHERE c.conrelid=format('public.%I', v_target.table_name)::regclass
+          AND c.contype='c' AND c.conkey @> ARRAY[v_attnum]::SMALLINT[]
+      LOOP
+        EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I', v_target.table_name, v_constraint.conname);
+      END LOOP;
+      EXECUTE format('ALTER TABLE public.%I ALTER COLUMN %I DROP DEFAULT', v_target.table_name, v_target.column_name);
+      EXECUTE format('ALTER TABLE public.%I ALTER COLUMN %I TYPE TEXT USING %I::text', v_target.table_name, v_target.column_name, v_target.column_name);
+    END IF;
+  END LOOP;
+END $$;
+
+UPDATE public.students SET role=CASE lower(COALESCE(role::text,'')) WHEN 'owner' THEN 'owner' ELSE 'student' END;
+UPDATE public.students SET status=CASE lower(COALESCE(status::text,'')) WHEN 'approved' THEN 'approved' WHEN 'suspended' THEN 'suspended' ELSE 'pending' END;
+UPDATE public.tasks SET status=CASE lower(COALESCE(status::text,''))
+  WHEN 'in_progress' THEN 'in_progress'
+  WHEN 'needs_attention' THEN 'needs_attention'
+  WHEN 'finalised' THEN 'finalised'
+  WHEN 'finalized' THEN 'finalised'
+  ELSE 'awaiting_review' END;
+UPDATE public.notebook_page_selections SET slot_status=CASE lower(COALESCE(slot_status::text,''))
+  WHEN 'available_alternatives' THEN 'available_alternatives'
+  WHEN 'selected' THEN 'selected'
+  WHEN 'needs_replacement' THEN 'needs_replacement'
+  WHEN 'missing' THEN 'missing'
+  WHEN 'finalised' THEN 'finalised'
+  ELSE 'awaiting_review' END;
+UPDATE public.page_version_history SET action_type=CASE lower(COALESCE(action_type::text,''))
+  WHEN 'select' THEN 'select' WHEN 'restore' THEN 'restore' WHEN 'rotate' THEN 'rotate'
+  WHEN 'remove_from_compilation' THEN 'remove_from_compilation' WHEN 'mark_missing' THEN 'mark_missing'
+  WHEN 'mark_needs_replacement' THEN 'mark_needs_replacement' WHEN 'student_suggestion' THEN 'student_suggestion'
+  ELSE 'replace' END;
+UPDATE public.reports SET reason_category=CASE lower(COALESCE(reason_category::text,''))
+  WHEN 'unclear_photo' THEN 'unclear_photo' WHEN 'incomplete_work' THEN 'incomplete_work'
+  WHEN 'wrong_subject_or_date' THEN 'wrong_subject_or_date' WHEN 'potential_error' THEN 'potential_error'
+  WHEN 'inappropriate' THEN 'inappropriate' ELSE 'other' END;
+UPDATE public.reports SET status=CASE lower(COALESCE(status::text,''))
+  WHEN 'reviewed' THEN 'reviewed' WHEN 'resolved' THEN 'resolved' WHEN 'dismissed' THEN 'dismissed' ELSE 'open' END;
+UPDATE public.daily_pdf_archives SET pdf_type=CASE lower(COALESCE(pdf_type::text,''))
+  WHEN 'subject_notebook' THEN 'subject_notebook'
+  WHEN 'complete_class_notebook' THEN 'complete_class_notebook'
+  ELSE 'daily_combined' END;
+UPDATE public.daily_pdf_archives SET status=CASE lower(COALESCE(status::text,''))
+  WHEN 'draft' THEN 'draft' WHEN 'archived' THEN 'archived' ELSE 'published' END;
+
+ALTER TABLE public.students ALTER COLUMN role SET DEFAULT 'student';
+ALTER TABLE public.students ALTER COLUMN role SET NOT NULL;
+ALTER TABLE public.students ALTER COLUMN status SET DEFAULT 'pending';
+ALTER TABLE public.students ALTER COLUMN status SET NOT NULL;
+ALTER TABLE public.tasks ALTER COLUMN status SET DEFAULT 'awaiting_review';
+ALTER TABLE public.tasks ALTER COLUMN status SET NOT NULL;
+ALTER TABLE public.reports ALTER COLUMN status SET DEFAULT 'open';
+ALTER TABLE public.reports ALTER COLUMN reason_category SET DEFAULT 'other';
+ALTER TABLE public.reports ALTER COLUMN reason_category SET NOT NULL;
+ALTER TABLE public.reports ALTER COLUMN status SET NOT NULL;
+ALTER TABLE public.notebook_page_selections ALTER COLUMN slot_status SET DEFAULT 'awaiting_review';
+ALTER TABLE public.notebook_page_selections ALTER COLUMN slot_status SET NOT NULL;
+ALTER TABLE public.page_version_history ALTER COLUMN action_type SET DEFAULT 'replace';
+ALTER TABLE public.page_version_history ALTER COLUMN action_type SET NOT NULL;
+ALTER TABLE public.daily_pdf_archives ALTER COLUMN pdf_type SET DEFAULT 'daily_combined';
+ALTER TABLE public.daily_pdf_archives ALTER COLUMN pdf_type SET NOT NULL;
+ALTER TABLE public.daily_pdf_archives ALTER COLUMN status SET DEFAULT 'published';
+ALTER TABLE public.daily_pdf_archives ALTER COLUMN status SET NOT NULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.students'::regclass AND conname='students_role_supported_values') THEN
+    ALTER TABLE public.students ADD CONSTRAINT students_role_supported_values CHECK (role IN ('owner','student'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.students'::regclass AND conname='students_status_supported_values') THEN
+    ALTER TABLE public.students ADD CONSTRAINT students_status_supported_values CHECK (status IN ('pending','approved','suspended'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.tasks'::regclass AND conname='tasks_status_supported_values') THEN
+    ALTER TABLE public.tasks ADD CONSTRAINT tasks_status_supported_values CHECK (status IN ('awaiting_review','in_progress','needs_attention','finalised'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.notebook_page_selections'::regclass AND conname='notebook_page_selections_slot_status_supported_values') THEN
+    ALTER TABLE public.notebook_page_selections ADD CONSTRAINT notebook_page_selections_slot_status_supported_values CHECK (slot_status IN ('awaiting_review','available_alternatives','selected','needs_replacement','missing','finalised'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.page_version_history'::regclass AND conname='page_version_history_action_type_supported_values') THEN
+    ALTER TABLE public.page_version_history ADD CONSTRAINT page_version_history_action_type_supported_values CHECK (action_type IN ('select','replace','restore','rotate','remove_from_compilation','mark_missing','mark_needs_replacement','student_suggestion'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.reports'::regclass AND conname='reports_reason_category_supported_values') THEN
+    ALTER TABLE public.reports ADD CONSTRAINT reports_reason_category_supported_values CHECK (reason_category IN ('unclear_photo','incomplete_work','wrong_subject_or_date','potential_error','inappropriate','other'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.reports'::regclass AND conname='reports_status_supported_values') THEN
+    ALTER TABLE public.reports ADD CONSTRAINT reports_status_supported_values CHECK (status IN ('open','reviewed','resolved','dismissed'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.daily_pdf_archives'::regclass AND conname='daily_pdf_archives_status_supported_values') THEN
+    ALTER TABLE public.daily_pdf_archives ADD CONSTRAINT daily_pdf_archives_status_supported_values CHECK (status IN ('draft','published','archived'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.daily_pdf_archives'::regclass AND conname='daily_pdf_archives_pdf_type_supported_values') THEN
+    ALTER TABLE public.daily_pdf_archives ADD CONSTRAINT daily_pdf_archives_pdf_type_supported_values CHECK (pdf_type IN ('daily_combined','subject_notebook','complete_class_notebook'));
+  END IF;
+END $$;
 
 -- Every current Supabase insert that omits a primary key relies on this default.
 DO $$
