@@ -37,6 +37,15 @@ type NavTab =
   | 'admin'
   | 'settings';
 
+const NAV_TABS: NavTab[] = [
+  'dashboard', 'daily', 'upload', 'notebook', 'submissions', 'contributions', 'admin', 'settings',
+];
+
+function getInitialTab(): NavTab {
+  const requested = new URLSearchParams(window.location.search).get('section') as NavTab | null;
+  return requested && NAV_TABS.includes(requested) ? requested : 'dashboard';
+}
+
 const FALLBACK_DEFAULT_SESSION: AuthSessionResponse = {
   authenticated: false,
   user: null,
@@ -64,7 +73,7 @@ export default function App() {
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
 
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<NavTab>(getInitialTab);
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIstDate());
 
   // Cross-view contextual navigation handoffs
@@ -79,6 +88,25 @@ export default function App() {
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  function navigateToTab(tab: NavTab) {
+    setActiveTab(tab);
+    const url = new URL(window.location.href);
+    if (tab === 'dashboard') url.searchParams.delete('section');
+    else url.searchParams.set('section', tab);
+    window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+  }
+
+  useEffect(() => {
+    const syncTabFromUrl = () => {
+      const requested = getInitialTab();
+      setActiveTab(requested);
+    };
+    window.addEventListener('popstate', syncTabFromUrl);
+    return () => window.removeEventListener('popstate', syncTabFromUrl);
+  }, []);
 
   const pushToast = useCallback((type: 'success' | 'error' | 'info', text: string) => {
     const id = crypto.randomUUID();
@@ -126,7 +154,7 @@ export default function App() {
       setMemoryBearerToken(null);
       await api.logout().catch(() => undefined);
       await signOutFirebase().catch(() => undefined);
-      setActiveTab('dashboard');
+      navigateToTab('dashboard');
       await refreshSession();
       pushToast('info', 'Your sign-in expired. Please sign in again.');
     };
@@ -140,24 +168,24 @@ export default function App() {
     await api.logout();
     setMobileDrawerOpen(false);
     await refreshSession();
-    setActiveTab('dashboard');
+    navigateToTab('dashboard');
     pushToast('info', 'Signed out of संग्रह (Sangrah).');
   }
 
   function handleOpenSubjectDaily(subjectId: string) {
     setDailySubjectFilter(subjectId);
-    setActiveTab('daily');
+    navigateToTab('daily');
   }
 
   function handleOpenSubjectNotebook(subjectId: string) {
     setNotebookSubjectId(subjectId);
     setNotebookTaskId('');
-    setActiveTab('notebook');
+    navigateToTab('notebook');
   }
 
   function handleOpenTaskInNotebook(taskId: string) {
     setNotebookTaskId(taskId);
-    setActiveTab('notebook');
+    navigateToTab('notebook');
   }
 
   function handleUploadForTask(subjectId: string, taskId: string, academicDate: string) {
@@ -166,7 +194,7 @@ export default function App() {
       taskId: taskId || undefined,
       date: academicDate || selectedDate,
     });
-    setActiveTab('upload');
+    navigateToTab('upload');
   }
 
   if (loadingSession) {
@@ -252,9 +280,10 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => {
                   if (item.id === 'upload') setUploadContext({ date: selectedDate });
-                  setActiveTab(item.id);
+                  navigateToTab(item.id);
                 }}
                 className={`w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
                   active
@@ -317,7 +346,7 @@ export default function App() {
             type="button"
             onClick={() => {
               setUploadContext({ date: selectedDate });
-              setActiveTab('upload');
+              navigateToTab('upload');
             }}
             aria-label="Quick upload schoolwork"
             className="min-h-[36px] px-3 text-xs font-semibold text-white bg-[#603132] rounded-lg whitespace-nowrap shrink-0"
@@ -333,13 +362,13 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-label="Navigation menu"
-          className="lg:hidden fixed inset-0 z-50 flex"
+          className="lg:hidden fixed inset-0 z-50 flex drawer-arrive"
         >
           <div
             className="fixed inset-0 bg-[#2C1B1B]/55"
             onClick={() => setMobileDrawerOpen(false)}
           />
-          <div className="relative w-72 max-w-[82vw] bg-[#603132] text-white flex flex-col h-full z-10">
+          <div className="relative w-72 max-w-[82vw] bg-[#603132] text-white flex flex-col h-full z-10 drawer-panel-arrive">
             <div className="kvs-tricolour-rule shrink-0" />
             <div className="px-4 py-3.5 border-b border-white/12 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -366,9 +395,10 @@ export default function App() {
                   <button
                     key={item.id}
                     type="button"
+                    aria-current={active ? 'page' : undefined}
                     onClick={() => {
                       if (item.id === 'upload') setUploadContext({ date: selectedDate });
-                      setActiveTab(item.id);
+                      navigateToTab(item.id);
                       setMobileDrawerOpen(false);
                     }}
                     className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2 rounded-lg text-sm font-medium ${
@@ -429,7 +459,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setUploadContext({ date: selectedDate });
-                  setActiveTab('upload');
+                  navigateToTab('upload');
                 }}
                 className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#603132] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#4A2526] transition-colors whitespace-nowrap shrink-0"
               >
@@ -441,6 +471,7 @@ export default function App() {
         </header>
 
         <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
+          <div key={activeTab} className="section-enter" data-section={activeTab}>
           {activeTab === 'dashboard' ? (
             <DashboardView
               user={user}
@@ -448,7 +479,7 @@ export default function App() {
               onChangeDate={setSelectedDate}
               onNavigate={(tab) => {
                 if (tab === 'upload') setUploadContext({ date: selectedDate });
-                setActiveTab(tab);
+                navigateToTab(tab);
               }}
               onOpenSubjectDaily={handleOpenSubjectDaily}
               onOpenSubjectNotebook={handleOpenSubjectNotebook}
@@ -480,7 +511,7 @@ export default function App() {
                 setSelectedDate(academicDate);
                 setNotebookTaskId(taskId);
                 setUploadContext({});
-                setActiveTab('notebook');
+                navigateToTab('notebook');
               }}
             />
           ) : null}
@@ -505,7 +536,7 @@ export default function App() {
               onOpenInNotebook={handleOpenTaskInNotebook}
               onGoUpload={() => {
                 setUploadContext({ date: selectedDate });
-                setActiveTab('upload');
+                navigateToTab('upload');
               }}
             />
           ) : null}
@@ -519,7 +550,7 @@ export default function App() {
               onOpenInNotebook={handleOpenTaskInNotebook}
               onGoUpload={() => {
                 setUploadContext({ date: selectedDate });
-                setActiveTab('upload');
+                navigateToTab('upload');
               }}
             />
           ) : null}
@@ -538,6 +569,7 @@ export default function App() {
           {activeTab === 'settings' ? (
             <SettingsView session={activeSession} onLogout={handleLogout} onRefreshSession={refreshSession} />
           ) : null}
+          </div>
         </main>
       </div>
 
@@ -568,9 +600,10 @@ export default function App() {
             <button
               key={id}
               type="button"
+              aria-current={active ? 'page' : undefined}
               onClick={() => {
                 if (id === 'upload') setUploadContext({ date: selectedDate });
-                setActiveTab(id);
+                navigateToTab(id);
               }}
               className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
                 active ? 'text-[#603132] font-semibold' : 'text-[#6B5E58]'
