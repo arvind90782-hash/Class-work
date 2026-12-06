@@ -84,23 +84,28 @@
 
 /* Section transitions follow the existing warm paper and maroon visual system. */
 .section-enter {
-  animation: section-wipe-forward 540ms cubic-bezier(.2,.8,.2,1) both;
+  animation: section-wipe-forward 680ms cubic-bezier(.5,.005,.075,.985) both;
   transform-origin: center;
-  will-change: clip-path, transform, opacity;
+  will-change: clip-path, transform, opacity, filter;
 }
 
 .section-enter[data-direction="backward"] {
   animation-name: section-wipe-backward;
 }
 
-.section-enter > *:not(.animate-pulse):not(.animate-spin):not(.animate-bounce):not(.animate-ping) {
-  animation: content-arrive 460ms cubic-bezier(.2,.75,.25,1) both;
+.section-enter > * > *:not(.animate-pulse):not(.animate-spin):not(.animate-bounce):not(.animate-ping) {
+  animation: content-arrive 680ms cubic-bezier(.5,.005,.075,.985) both;
+  will-change: opacity, transform, filter;
 }
 
-.section-enter > *:nth-child(2):not(.animate-pulse):not(.animate-spin):not(.animate-bounce):not(.animate-ping) { animation-delay: 45ms; }
-.section-enter > *:nth-child(3):not(.animate-pulse):not(.animate-spin):not(.animate-bounce):not(.animate-ping) { animation-delay: 85ms; }
-.section-enter > *:nth-child(4):not(.animate-pulse):not(.animate-spin):not(.animate-bounce):not(.animate-ping) { animation-delay: 125ms; }
-.section-enter > *:nth-child(n + 5):not(.animate-pulse):not(.animate-spin):not(.animate-bounce):not(.animate-ping) { animation-delay: 160ms; }
+.section-enter[data-direction="backward"] > * > *:not(.animate-pulse):not(.animate-spin):not(.animate-bounce):not(.animate-ping) {
+  animation-name: content-arrive-backward;
+}
+
+.section-enter > * > *:nth-child(2):not(.animate-pulse):not(.animate-spin):not(.animate-bounce):not(.animate-ping) { animation-delay: 55ms; }
+.section-enter > * > *:nth-child(3):not(.animate-pulse):not(.animate-spin):not(.animate-bounce):not(.animate-ping) { animation-delay: 105ms; }
+.section-enter > * > *:nth-child(4):not(.animate-pulse):not(.animate-spin):not(.animate-bounce):not(.animate-ping) { animation-delay: 155ms; }
+.section-enter > * > *:nth-child(n + 5):not(.animate-pulse):not(.animate-spin):not(.animate-bounce):not(.animate-ping) { animation-delay: 195ms; }
 
 nav button[aria-current="page"] svg {
   animation: nav-icon-arrive 360ms cubic-bezier(.2,.75,.25,1) both;
@@ -137,8 +142,15 @@ main section, main article {
 }
 
 @keyframes content-arrive {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateX(24px) translateY(5px) scale(.992); filter: blur(4px); }
+  68% { opacity: 1; filter: blur(0); }
+  to { opacity: 1; transform: translateX(0) translateY(0) scale(1); filter: blur(0); }
+}
+
+@keyframes content-arrive-backward {
+  from { opacity: 0; transform: translateX(-24px) translateY(5px) scale(.992); filter: blur(4px); }
+  68% { opacity: 1; filter: blur(0); }
+  to { opacity: 1; transform: translateX(0) translateY(0) scale(1); filter: blur(0); }
 }
 
 @keyframes nav-icon-arrive {
