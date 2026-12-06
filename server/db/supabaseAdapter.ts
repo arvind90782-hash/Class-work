@@ -112,7 +112,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       { table: 'subjects', columns: 'id, class_id, name, short_name, code, sort_order, is_active' },
       { table: 'tasks', columns: 'id, class_id, subject_id, academic_date, title, chapter, exercise, page_numbers, question_numbers, instructions, status, expected_page_count, created_by, finalised_by, finalised_at, merged_into_task_id, created_at, updated_at' },
       { table: 'submissions', columns: 'id, task_id, contributor_id, academic_date, notes, confirmation_checked, is_hidden, hidden_reason, submitted_at' },
-      { table: 'submission_pages', columns: 'id, submission_id, page_number, storage_bucket, storage_path, original_filename, mime_type, file_size_bytes, width, height, rotation, created_at' },
+      { table: 'submission_pages', columns: 'id, submission_id, page_number, storage_bucket, storage_path, original_filename, mime_type, file_size, file_size_bytes, width, height, rotation, created_at' },
       { table: 'notebook_page_selections', columns: 'id, task_id, slot_number, selected_submission_page_id, rotation_override, slot_status, include_in_compilation, selected_by, note, updated_at' },
       { table: 'page_version_history', columns: 'id, selection_id, task_id, slot_number, previous_submission_page_id, new_submission_page_id, previous_rotation, new_rotation, action_type, changed_by, reason, created_at' },
       { table: 'reports', columns: 'id, task_id, submission_id, submission_page_id, reported_by, reason_category, details, status, owner_note, reviewed_by, reviewed_at, created_at' },
@@ -1368,13 +1368,24 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         storage_path: p.storagePath,
         original_filename: p.originalFilename,
         mime_type: p.mimeType,
+        file_size: p.fileSizeBytes,
         file_size_bytes: p.fileSizeBytes,
         width: p.width,
         height: p.height,
         rotation: normalizeRotation(p.rotation),
       }))
     );
-    if (pageErr) throw new Error(pageErr.message);
+    if (pageErr) {
+      await this.admin.from('submissions').delete().eq('id', sub.id);
+      await Promise.all(
+        input.pages.map((page) =>
+          this.storage.deleteObject(page.storageBucket, page.storagePath).catch((cleanupError) => {
+            console.error('[submission cleanup] Could not remove a page object after metadata insert failed:', cleanupError);
+          })
+        )
+      );
+      throw new Error(pageErr.message);
+    }
 
     await this.ensureTaskSlots(input.taskId, input.pages.length);
     const list = await this.listSubmissions({ includeHidden: true }, true);
