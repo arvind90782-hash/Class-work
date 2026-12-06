@@ -1,20 +1,22 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Sangrah — Class 5E Digital Notebook
 
-# Run and deploy your AI Studio app
+Student-made archive for Class 5E schoolwork, notebook pages, submissions, and study PDFs. This is an independent project, not an official school or KVS portal.
 
-This contains everything you need to run your app locally.
+## Run locally
 
-View your app in AI Studio: https://ai.studio/apps/1f66a2a0-a8ea-41c3-9ed5-72064581f412
+Use Node.js 26.x, matching the Vercel project runtime.
 
-## Run Locally
+```powershell
+npm install
+Copy-Item .env.example .env
+npm run dev
+```
 
-**Prerequisites:**  Node.js
+Fill in the local `.env` values before signing in. Keep `.env` out of Git. See [SETUP.md](SETUP.md) for required Supabase migrations, Firebase sign-in setup, and Vercel configuration.
 
+## Checks
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+```powershell
+npm test
+npm run build
+```
