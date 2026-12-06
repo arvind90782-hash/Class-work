@@ -94,8 +94,14 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     newValue: Record<string, unknown> | null,
     note?: string | null
   ): Promise<void> {
+    const { data: actor } = await this.admin
+      .from('students')
+      .select('class_id')
+      .eq('id', actorId)
+      .maybeSingle();
     await this.admin.from('audit_logs').insert({
       actor_id: actorId,
+      class_id: actor?.class_id ?? null,
       action,
       entity_type: entityType,
       entity_id: entityId,
