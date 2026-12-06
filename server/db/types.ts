@@ -173,6 +173,7 @@ export interface ClassworkRepository {
     submissionId: string,
     updates: { is_hidden: boolean; hidden_reason?: string | null }
   ): Promise<SubmissionRecord>;
+  approveSubmissionByOwner(actorId: string, submissionId: string): Promise<{ taskId: string; finalised: boolean }>;
   deleteSubmissionByOwner(actorId: string, submissionId: string, reason?: string): Promise<void>;
   permanentlyDeleteSubmissionsByOwner(actorId: string, submissionIds: string[], reason?: string): Promise<number>;
 

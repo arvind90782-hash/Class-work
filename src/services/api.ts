@@ -288,6 +288,10 @@ export const api = {
   },
 
   // Submissions
+  approveSubmission(submissionId: string): Promise<{ taskId: string; finalised: boolean }> {
+    return requestJson(`/api/submissions/${encodeURIComponent(submissionId)}/approve`, { method: 'POST' });
+  },
+
   listSubmissions(
     params: Record<string, string | undefined> = {}
   ): Promise<{ submissions: SubmissionRecord[] }> {

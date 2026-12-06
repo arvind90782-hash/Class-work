@@ -880,6 +880,34 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     return list.sort((a, b) => b.submitted_at.localeCompare(a.submitted_at));
   }
 
+  async approveSubmissionByOwner(actorId: string, submissionId: string): Promise<{ taskId: string; finalised: boolean }> {
+    const submission = this.submissions.get(submissionId);
+    if (!submission) throw new Error('Submission not found');
+    if (submission.is_hidden) throw new Error('Unhide this submission before approving it.');
+    if (!submission.pages.length) throw new Error('This submission has no saved page records to approve.');
+    for (const page of submission.pages) {
+      await this.selectNotebookPage(actorId, 'owner', submission.task_id, page.page_number, {
+        submissionPageId: page.id,
+        rotationOverride: page.rotation,
+        slotStatus: 'selected',
+        includeInCompilation: true,
+        actionType: 'select',
+        reason: `Owner approved submission ${submissionId}`,
+      });
+    }
+    const task = this.tasks.get(submission.task_id);
+    const selections = Array.from(this.notebookSelections.values()).filter((slot) => slot.task_id === submission.task_id);
+    const hasMissingIncluded = selections.some((slot) => slot.include_in_compilation && !slot.selected_submission_page_id);
+    const finalised = !hasMissingIncluded && selections.length > 0;
+    if (task) {
+      task.status = finalised ? 'finalised' : 'in_progress';
+      task.finalised_by = finalised ? actorId : null;
+      task.finalised_at = finalised ? new Date().toISOString() : null;
+      task.updated_at = new Date().toISOString();
+    }
+    return { taskId: submission.task_id, finalised };
+  }
+
   async moderateSubmissionByOwner(
     actorId: string,
     submissionId: string,

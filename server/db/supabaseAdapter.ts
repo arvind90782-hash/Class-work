@@ -1533,6 +1533,24 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     return hydrated;
   }
 
+  async approveSubmissionByOwner(actorId: string, submissionId: string): Promise<{ taskId: string; finalised: boolean }> {
+    const { data, error } = await this.admin.rpc('admin_approve_submission', {
+      p_actor_id: actorId,
+      p_submission_id: submissionId,
+    });
+    if (error) {
+      if (error.code === 'PGRST202' || /admin_approve_submission.*not found/i.test(error.message)) {
+        throw new Error('Notebook approval is not enabled in the database yet. Run supabase/migrations/0008_submission_approval_and_subject_safety.sql.');
+      }
+      throw new Error(error.message);
+    }
+    const result = data as Record<string, unknown> | null;
+    if (!result || typeof result.task_id !== 'string') {
+      throw new Error('Approval did not return task details. Apply migration 0008 first.');
+    }
+    return { taskId: result.task_id, finalised: result.finalised === true };
+  }
+
   async moderateSubmissionByOwner(
     actorId: string,
     submissionId: string,

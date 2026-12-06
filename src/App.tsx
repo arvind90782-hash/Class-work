@@ -567,6 +567,7 @@ export default function App() {
               subjects={subjects}
               onRefreshSession={refreshSession}
               onRefreshSubjects={refreshSubjects}
+              onOpenTaskInNotebook={handleOpenTaskInNotebook}
               onToast={pushToast}
             />
           ) : null}

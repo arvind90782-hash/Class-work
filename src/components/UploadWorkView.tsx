@@ -42,7 +42,9 @@ export function UploadWorkView({
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
   onUploadComplete: (taskId: string, academicDate: string) => void;
 }) {
-  const [subjectId, setSubjectId] = useState(initialSubjectId || subjects[0]?.id || '');
+  // Do not silently default to the first subject (English). Requiring an
+  // explicit choice prevents work from being filed under the wrong subject.
+  const [subjectId, setSubjectId] = useState(initialSubjectId || '');
   const [taskMode, setTaskMode] = useState<'new' | 'existing'>(
     initialTaskId ? 'existing' : 'new'
   );
@@ -73,12 +75,6 @@ export function UploadWorkView({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const submitLockRef = useRef(false);
-
-  useEffect(() => {
-    if (!subjectId && subjects[0]?.id) {
-      setSubjectId(subjects[0].id);
-    }
-  }, [subjects, subjectId]);
 
   useEffect(() => {
     if (initialSubjectId) setSubjectId(initialSubjectId);
@@ -375,6 +371,7 @@ export function UploadWorkView({
               </label>
               <select
                 id="upload-subject"
+                required
                 value={subjectId}
                 onChange={(e) => {
                   setSubjectId(e.target.value);
@@ -382,6 +379,7 @@ export function UploadWorkView({
                 }}
                 className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] bg-white px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
               >
+                <option value="" disabled>Select a subject before uploading</option>
                 {subjects.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}

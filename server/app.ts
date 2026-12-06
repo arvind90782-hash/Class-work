@@ -1021,6 +1021,16 @@ export function createApiApp(): express.Express {
     }
   );
 
+  app.post('/api/submissions/:id/approve', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const result = await repo.approveSubmissionByOwner(req.authUser!.id, String(req.params.id));
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to approve work' });
+    }
+  });
+
   app.delete('/api/submissions/:id', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const { repo } = getBackendServices();

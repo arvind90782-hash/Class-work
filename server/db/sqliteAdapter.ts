@@ -1859,6 +1859,29 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     return this.hydrateSubmissionRows(subRows);
   }
 
+  async approveSubmissionByOwner(actorId: string, submissionId: string): Promise<{ taskId: string; finalised: boolean }> {
+    const submission = (await this.listSubmissions({ includeHidden: true }, true)).find((item) => item.id === submissionId);
+    if (!submission) throw new Error('Submission not found');
+    if (submission.is_hidden) throw new Error('Unhide this submission before approving it.');
+    if (!submission.pages.length) throw new Error('This submission has no saved page records to approve.');
+    for (const page of submission.pages) {
+      await this.selectNotebookPage(actorId, 'owner', submission.task_id, page.page_number, {
+        submissionPageId: page.id,
+        rotationOverride: page.rotation,
+        slotStatus: 'selected',
+        includeInCompilation: true,
+        actionType: 'select',
+        reason: `Owner approved submission ${submissionId}`,
+      });
+    }
+    const task = await this.getTaskDetail(submission.task_id, true);
+    if (!task) throw new Error('Task not found after approval.');
+    const finalisation = checkTaskFinalisationEligibility(task.selections ?? []);
+    const finalised = finalisation.canFinalise;
+    await this.finaliseTaskByOwner(actorId, task.id, finalised);
+    return { taskId: task.id, finalised };
+  }
+
   async moderateSubmissionByOwner(
     actorId: string,
     submissionId: string,

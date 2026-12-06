@@ -34,6 +34,7 @@ export function AdminPanelView({
   subjects,
   onRefreshSession,
   onRefreshSubjects,
+  onOpenTaskInNotebook,
   onToast,
 }: {
   user: StudentProfile;
@@ -43,6 +44,7 @@ export function AdminPanelView({
   subjects: SubjectRecord[];
   onRefreshSession: () => Promise<void>;
   onRefreshSubjects: () => Promise<void>;
+  onOpenTaskInNotebook: (taskId: string) => void;
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const [tab, setTab] = useState<AdminTab>('students');
@@ -96,6 +98,7 @@ export function AdminPanelView({
   const [selectedSubmissionIds, setSelectedSubmissionIds] = useState<string[]>([]);
   const [confirmBulkDeleteSubs, setConfirmBulkDeleteSubs] = useState(false);
   const [deletingSubs, setDeletingSubs] = useState(false);
+  const [approvingSubmissionId, setApprovingSubmissionId] = useState<string | null>(null);
   const [pdfStudioOpen, setPdfStudioOpen] = useState(false);
 
   useEffect(() => {
@@ -334,6 +337,25 @@ export function AdminPanelView({
       await loadAllAdminData();
     } finally {
       setDeletingSubs(false);
+    }
+  }
+
+  async function handleApproveSubmission(submission: SubmissionRecord) {
+    setApprovingSubmissionId(submission.id);
+    try {
+      const result = await api.approveSubmission(submission.id);
+      onToast(
+        'success',
+        result.finalised
+          ? 'Work approved and published in the Digital Notebook. The task is fully finalised.'
+          : 'Work approved and its pages are now selected in the Digital Notebook. Review any remaining page slots to finish the task.'
+      );
+      await loadAllAdminData();
+      onOpenTaskInNotebook(submission.task_id);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to approve work');
+    } finally {
+      setApprovingSubmissionId(null);
     }
   }
 
@@ -853,9 +875,27 @@ export function AdminPanelView({
                         {sub.contributor_name} (Roll {sub.contributor_roll}) · {sub.pages.length} pages ·{' '}
                         {formatIstTimestamp(sub.submitted_at)}
                       </p>
+                      <p className="mt-1 text-[11px] text-slate-500">Review page choices in Digital Notebook, then finalise the task to confirm the curated set.</p>
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={approvingSubmissionId === sub.id || sub.is_hidden || sub.pages.length === 0}
+                        title={sub.pages.length === 0 ? 'No saved page records are available for this submission.' : undefined}
+                        onClick={() => handleApproveSubmission(sub)}
+                        className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-[#128807] hover:bg-[#0E6E05] rounded-lg disabled:opacity-45"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>{approvingSubmissionId === sub.id ? 'Approving…' : 'Approve to notebook'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenTaskInNotebook(sub.task_id)}
+                        className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 border border-[#E8E0D5] hover:bg-slate-50 rounded-lg"
+                      >
+                        <span>Review pages</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => handleToggleHideSubmission(sub)}

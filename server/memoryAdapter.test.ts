@@ -148,3 +148,52 @@ test('owner can permanently bulk-delete selected tasks and audit each deletion',
   if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
   else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
 });
+
+test('owner approval selects submitted pages into the live notebook and finalises complete work', async () => {
+  const previousOwnerPassword = process.env.OWNER_INITIAL_PASSWORD;
+  process.env.OWNER_INITIAL_PASSWORD = 'MemoryTestOwnerPass4!';
+  const storage = new LocalPrivateStorageService();
+  const repo = new InMemoryClassworkRepository(storage, []);
+  const cls = await repo.getClassRecord();
+  const owner = await repo.authenticateUser('owner@example.invalid', 'MemoryTestOwnerPass4!');
+  assert.ok(owner);
+  const evs = (await repo.listSubjects()).find((subject) => subject.code === 'EVS');
+  assert.ok(evs);
+  const task = await repo.createTask({
+    classId: cls.id,
+    subjectId: evs.id,
+    academicDate: '2026-03-04',
+    title: 'TWAU task to approve',
+    expectedPageCount: 1,
+    createdBy: owner.id,
+  });
+  const storagePath = `${task.id}/approval-page.jpg`;
+  await storage.uploadObject('notebook-pages', storagePath, Buffer.from('test image'));
+  const submission = await repo.createSubmission({
+    taskId: task.id,
+    contributorId: owner.id,
+    academicDate: task.academic_date,
+    confirmationChecked: true,
+    pages: [{
+      pageNumber: 1,
+      storageBucket: 'notebook-pages',
+      storagePath,
+      originalFilename: 'page.jpg',
+      mimeType: 'image/jpeg',
+      fileSizeBytes: 10,
+      width: 1200,
+      height: 1600,
+      rotation: 0,
+    }],
+  });
+
+  const result = await repo.approveSubmissionByOwner(owner.id, submission.id);
+  assert.equal(result.taskId, task.id);
+  assert.equal(result.finalised, true);
+  const detail = await repo.getTaskDetail(task.id, true);
+  assert.equal(detail?.status, 'finalised');
+  assert.equal(detail?.selections?.[0]?.selected_submission_page_id, submission.pages[0].id);
+
+  if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
+  else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
+});
