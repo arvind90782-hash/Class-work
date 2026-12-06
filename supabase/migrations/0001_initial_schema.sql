@@ -26,6 +26,18 @@ ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS academic_year TEXT NOT NULL 
 ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata';
 ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE public.classes ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+-- Older Classwork databases require this legacy column. The current app reads
+-- invite_code, while the default keeps legacy NOT NULL inserts valid during upgrade.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'classes' AND column_name = 'invite_code_hash'
+  ) THEN
+    EXECUTE 'ALTER TABLE public.classes ALTER COLUMN invite_code_hash SET DEFAULT crypt(''KVS5E-NX26'', gen_salt(''bf''))';
+    EXECUTE 'UPDATE public.classes SET invite_code_hash = crypt(''KVS5E-NX26'', gen_salt(''bf'')) WHERE invite_code_hash IS NULL';
+  END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_classes_name ON public.classes (name);
 
 -- ------------------------------------------------------------------------------
