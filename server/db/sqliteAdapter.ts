@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import type {
   AccountStatus,
   AuditLogRecord,
@@ -43,6 +43,19 @@ import type {
   TaskFilterOptions,
 } from './types';
 
+let DatabaseSyncClass: any = null;
+try {
+  const req = createRequire(import.meta.url);
+  const sqlite = req('node:sqlite');
+  DatabaseSyncClass = sqlite.DatabaseSync;
+} catch {
+  DatabaseSyncClass = null;
+}
+
+export function isSqliteSupported(): boolean {
+  return typeof DatabaseSyncClass === 'function';
+}
+
 const DEFAULT_SUBJECTS = [
   { name: 'English', short_name: 'English', code: 'ENG', sort_order: 1 },
   {
@@ -58,7 +71,7 @@ const DEFAULT_SUBJECTS = [
 ] as const;
 
 export class SqliteClassworkRepository implements ClassworkRepository {
-  private readonly db: DatabaseSync;
+  private readonly db: any;
   private readonly storage: PrivateStorageService;
   private readonly missingEnvVars: string[];
   private readonly supabaseSchemaPending: boolean;
@@ -84,15 +97,26 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     dbFilePath?: string,
     options?: { supabaseSchemaPending?: boolean; supabaseSchemaMessage?: string | null }
   ) {
+    if (!DatabaseSyncClass) {
+      throw new Error('Native SQLite is not supported in this Node.js runtime.');
+    }
     this.storage = storage;
     this.missingEnvVars = missingEnvVars;
     this.supabaseSchemaPending = Boolean(options?.supabaseSchemaPending);
     this.supabaseSchemaMessage = options?.supabaseSchemaMessage ?? null;
     const resolvedDbPath = dbFilePath || SqliteClassworkRepository.resolveDefaultDbPath();
-    fs.mkdirSync(path.dirname(resolvedDbPath), { recursive: true });
-    this.db = new DatabaseSync(resolvedDbPath);
-    this.db.exec('PRAGMA foreign_keys = ON;');
-    this.db.exec('PRAGMA journal_mode = WAL;');
+    try {
+      fs.mkdirSync(path.dirname(resolvedDbPath), { recursive: true });
+      this.db = new DatabaseSyncClass(resolvedDbPath);
+    } catch {
+      this.db = new DatabaseSyncClass(':memory:');
+    }
+    try {
+      this.db.exec('PRAGMA foreign_keys = ON;');
+      this.db.exec('PRAGMA journal_mode = WAL;');
+    } catch {
+      // WAL journal mode may not be allowed on in-memory or certain filesystems
+    }
     this.initializeSchema();
     this.ensureSeedStructure();
     this.syncEnvOwnerIfConfigured();

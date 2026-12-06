@@ -1,0 +1,1067 @@
+import crypto from 'node:crypto';
+import type {
+  AccountStatus,
+  AuditLogRecord,
+  ClassRecord,
+  DashboardSummary,
+  InfrastructureStatus,
+  NotebookPageSelectionRecord,
+  PageSlotStatus,
+  PageVersionHistoryRecord,
+  PdfArchiveRecord,
+  PdfArchiveStatus,
+  PdfArchiveType,
+  PdfCompilationPayload,
+  ReportCategory,
+  ReportRecord,
+  ReportStatus,
+  StudentProfile,
+  SubjectRecord,
+  SubmissionPageRecord,
+  SubmissionRecord,
+  TaskRecord,
+  TaskStatus,
+  UserRole,
+} from '../../src/types/classwork';
+import { formatIstTimestamp, getTodayIstDate } from '../../src/utils/academicDate';
+import { getConfiguredFirebaseProjectId } from '../firebaseAuth';
+import { hashPassword, verifyPassword } from '../security';
+import type { PrivateStorageService } from '../storage';
+import type {
+  ClassworkRepository,
+  CreateSubmissionInput,
+  CreateTaskInput,
+  SubmissionFilterOptions,
+  TaskFilterOptions,
+} from './types';
+
+const DEFAULT_SUBJECTS = [
+  { name: 'English', short_name: 'English', code: 'ENG', sort_order: 1 },
+  {
+    name: 'EVS / TWAU — The World Around Us',
+    short_name: 'EVS / TWAU',
+    code: 'EVS',
+    sort_order: 2,
+  },
+  { name: 'Hindi', short_name: 'Hindi', code: 'HIN', sort_order: 3 },
+  { name: 'Mathematics', short_name: 'Mathematics', code: 'MAT', sort_order: 4 },
+  { name: 'Computer', short_name: 'Computer', code: 'CMP', sort_order: 5 },
+  { name: 'Music', short_name: 'Music', code: 'MUS', sort_order: 6 },
+] as const;
+
+interface StoredStudent extends StudentProfile {
+  password_hash: string;
+  firebase_uid?: string | null;
+}
+
+interface StoredSubmissionPage extends SubmissionPageRecord {
+  submission_id: string;
+}
+
+export class InMemoryClassworkRepository implements ClassworkRepository {
+  private readonly storage: PrivateStorageService;
+  private readonly missingEnvVars: string[];
+  private readonly supabaseSchemaPending: boolean;
+  private readonly supabaseSchemaMessage: string | null;
+
+  private classRecord: ClassRecord;
+  private students = new Map<string, StoredStudent>();
+  private subjects = new Map<string, SubjectRecord>();
+  private tasks = new Map<string, TaskRecord>();
+  private submissions = new Map<string, SubmissionRecord>();
+  private submissionPages = new Map<string, StoredSubmissionPage>();
+  private notebookSelections = new Map<string, NotebookPageSelectionRecord>();
+  private versionHistory: PageVersionHistoryRecord[] = [];
+  private reports = new Map<string, ReportRecord>();
+  private pdfArchives = new Map<string, PdfArchiveRecord>();
+  private auditLogs: AuditLogRecord[] = [];
+
+  constructor(
+    storage: PrivateStorageService,
+    missingEnvVars: string[],
+    options?: { supabaseSchemaPending?: boolean; supabaseSchemaMessage?: string | null }
+  ) {
+    this.storage = storage;
+    this.missingEnvVars = missingEnvVars;
+    this.supabaseSchemaPending = Boolean(options?.supabaseSchemaPending);
+    this.supabaseSchemaMessage = options?.supabaseSchemaMessage ?? null;
+
+    const now = new Date().toISOString();
+    const classId = 'class-5e-root';
+    const inviteCode = process.env.CLASS_INVITE_CODE?.trim() || 'KVS5E-NX26';
+
+    this.classRecord = {
+      id: classId,
+      name: 'Class 5E',
+      description:
+        'KV New Cantt, Prayagraj (1st Shift) — Student-Made Class 5E Digital Notebook Archive (Not an official KVS portal)',
+      invite_code: inviteCode,
+      academic_year: '2026-27',
+      timezone: 'Asia/Kolkata',
+      created_at: now,
+      updated_at: now,
+    };
+
+    // Seed default subjects
+    for (const s of DEFAULT_SUBJECTS) {
+      const subjectId = `subj-${s.code.toLowerCase()}`;
+      this.subjects.set(subjectId, {
+        id: subjectId,
+        class_id: classId,
+        name: s.name,
+        short_name: s.short_name,
+        code: s.code,
+        sort_order: s.sort_order,
+        is_active: true,
+      });
+    }
+
+    // Seed owner if configured
+    this.syncEnvOwnerIfConfigured();
+  }
+
+  private syncEnvOwnerIfConfigured(): void {
+    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || 'classwork.admin@gmail.com').toLowerCase();
+    const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim() || 'n7905752147#na';
+    const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || 'Nishant singh';
+    const now = new Date().toISOString();
+
+    const existingOwner = Array.from(this.students.values()).find((s) => s.role === 'owner');
+    if (!existingOwner) {
+      const ownerId = 'owner-nishant-singh';
+      this.students.set(ownerId, {
+        id: ownerId,
+        class_id: this.classRecord.id,
+        display_name: displayName,
+        roll_number: 'OWNER',
+        email: ownerEmail,
+        password_hash: hashPassword(ownerPassword),
+        role: 'owner',
+        status: 'approved',
+        created_at: now,
+        updated_at: now,
+      });
+    } else {
+      existingOwner.display_name = displayName;
+      existingOwner.email = ownerEmail;
+      existingOwner.password_hash = hashPassword(ownerPassword);
+      existingOwner.updated_at = now;
+    }
+  }
+
+  private logAudit(
+    actorId: string,
+    action: string,
+    entityType: string,
+    entityId: string | null,
+    previousValue: Record<string, unknown> | null,
+    newValue: Record<string, unknown> | null,
+    note?: string | null
+  ): void {
+    const actor = this.students.get(actorId);
+    this.auditLogs.unshift({
+      id: crypto.randomUUID(),
+      actor_id: actorId,
+      actor_name: actor?.display_name || 'System',
+      actor_role: (actor?.role as UserRole) || 'student',
+      action,
+      entity_type: entityType,
+      entity_id: entityId,
+      previous_value: previousValue,
+      new_value: newValue,
+      note: note ?? null,
+      created_at: new Date().toISOString(),
+    });
+    if (this.auditLogs.length > 500) {
+      this.auditLogs.length = 500;
+    }
+  }
+
+  async getInfrastructureStatus(): Promise<InfrastructureStatus> {
+    const firebaseProjectId = getConfiguredFirebaseProjectId();
+    return {
+      mode: 'local_sqlite',
+      supabaseConfigured: false,
+      supabaseSchemaPending: this.supabaseSchemaPending,
+      supabaseSchemaMessage: this.supabaseSchemaMessage,
+      firebaseConfigured: Boolean(firebaseProjectId),
+      firebaseProjectId,
+      missingEnvVars: this.missingEnvVars,
+      ownerBootstrapped: await this.hasOwnerAccount(),
+      timezone: 'Asia/Kolkata',
+    };
+  }
+
+  async getClassRecord(): Promise<ClassRecord> {
+    return { ...this.classRecord };
+  }
+
+  async updateClassSettings(
+    actorId: string,
+    updates: { name?: string; description?: string | null; academic_year?: string; invite_code?: string }
+  ): Promise<ClassRecord> {
+    const prev = { ...this.classRecord };
+    const now = new Date().toISOString();
+
+    if (updates.name?.trim()) this.classRecord.name = updates.name.trim();
+    if (updates.description !== undefined) this.classRecord.description = updates.description;
+    if (updates.academic_year?.trim()) this.classRecord.academic_year = updates.academic_year.trim();
+    if (updates.invite_code?.trim()) this.classRecord.invite_code = updates.invite_code.trim();
+    this.classRecord.updated_at = now;
+
+    this.logAudit(
+      actorId,
+      'class_settings_updated',
+      'classes',
+      prev.id,
+      { description: prev.description, academic_year: prev.academic_year },
+      { description: this.classRecord.description, academic_year: this.classRecord.academic_year }
+    );
+    return { ...this.classRecord };
+  }
+
+  async hasOwnerAccount(): Promise<boolean> {
+    return Array.from(this.students.values()).some((s) => s.role === 'owner');
+  }
+
+  async bootstrapOwner(input: {
+    displayName: string;
+    email: string;
+    password: string;
+    inviteCode: string;
+  }): Promise<StudentProfile> {
+    if (await this.hasOwnerAccount()) {
+      throw new Error('Platform owner account is already configured. Please sign in with your owner email and password.');
+    }
+    const now = new Date().toISOString();
+    const ownerId = crypto.randomUUID();
+    const normalizedEmail = input.email.trim().toLowerCase();
+
+    if (input.inviteCode.trim()) {
+      this.classRecord.invite_code = input.inviteCode.trim();
+    }
+
+    const owner: StoredStudent = {
+      id: ownerId,
+      class_id: this.classRecord.id,
+      display_name: input.displayName.trim() || 'Nishant singh',
+      roll_number: 'OWNER',
+      email: normalizedEmail,
+      password_hash: hashPassword(input.password),
+      role: 'owner',
+      status: 'approved',
+      created_at: now,
+      updated_at: now,
+    };
+    this.students.set(ownerId, owner);
+
+    const { password_hash: _, firebase_uid: __, ...safe } = owner;
+    return safe;
+  }
+
+  async registerStudent(input: {
+    inviteCode: string;
+    displayName: string;
+    rollNumber: string;
+    password: string;
+  }): Promise<StudentProfile> {
+    if (this.classRecord.invite_code.trim().toUpperCase() !== input.inviteCode.trim().toUpperCase()) {
+      throw new Error('Invalid class invite code. Ask the Class 5 archive owner for the current code.');
+    }
+
+    const normalizedRoll = input.rollNumber.trim().toUpperCase();
+    if (normalizedRoll === 'OWNER') {
+      throw new Error('Roll number "OWNER" is reserved.');
+    }
+
+    const existingRoll = Array.from(this.students.values()).find(
+      (s) => s.roll_number.toUpperCase() === normalizedRoll
+    );
+    if (existingRoll) {
+      throw new Error(`Roll number "${normalizedRoll}" is already registered in Class 5.`);
+    }
+
+    const now = new Date().toISOString();
+    const studentId = crypto.randomUUID();
+    const student: StoredStudent = {
+      id: studentId,
+      class_id: this.classRecord.id,
+      display_name: input.displayName.trim(),
+      roll_number: normalizedRoll,
+      email: null,
+      password_hash: hashPassword(input.password),
+      role: 'student',
+      status: 'pending',
+      created_at: now,
+      updated_at: now,
+    };
+    this.students.set(studentId, student);
+
+    const { password_hash: _, firebase_uid: __, ...safe } = student;
+    return safe;
+  }
+
+  async authenticateUser(identifier: string, password: string): Promise<StudentProfile | null> {
+    const trimmed = identifier.trim();
+    const lower = trimmed.toLowerCase();
+    const upper = trimmed.toUpperCase();
+
+    const student = Array.from(this.students.values()).find(
+      (s) => (s.email && s.email.toLowerCase() === lower) || s.roll_number.toUpperCase() === upper
+    );
+
+    if (!student) return null;
+    if (!verifyPassword(password, student.password_hash)) return null;
+
+    const { password_hash: _, firebase_uid: __, ...safe } = student;
+    return safe;
+  }
+
+  async changePassword(userId: string, currentPassword: string, newPassword: string): Promise<void> {
+    const student = this.students.get(userId);
+    if (!student) throw new Error('Account not found.');
+    if (!verifyPassword(currentPassword, student.password_hash)) {
+      throw new Error('Current password is incorrect.');
+    }
+
+    const minLength = student.role === 'owner' ? 8 : 6;
+    if (newPassword.length < minLength) {
+      throw new Error(`New password must be at least ${minLength} characters long.`);
+    }
+
+    student.password_hash = hashPassword(newPassword);
+    student.updated_at = new Date().toISOString();
+    this.logAudit(userId, 'password_changed', 'students', userId, null, { role: student.role });
+  }
+
+  async findOrLinkFirebaseUser(input: {
+    firebaseUid: string;
+    email: string | null;
+    name: string | null;
+  }): Promise<StudentProfile | null> {
+    const byUid = Array.from(this.students.values()).find((s) => s.firebase_uid === input.firebaseUid);
+    if (byUid) {
+      const { password_hash: _, firebase_uid: __, ...safe } = byUid;
+      return safe;
+    }
+
+    const normalizedEmail = input.email?.trim().toLowerCase();
+    if (normalizedEmail) {
+      const byEmail = Array.from(this.students.values()).find(
+        (s) => s.email && s.email.toLowerCase() === normalizedEmail
+      );
+      if (byEmail) {
+        byEmail.firebase_uid = input.firebaseUid;
+        byEmail.updated_at = new Date().toISOString();
+        const { password_hash: _, firebase_uid: __, ...safe } = byEmail;
+        return safe;
+      }
+    }
+    return null;
+  }
+
+  async registerFirebaseStudent(input: {
+    firebaseUid: string;
+    email: string | null;
+    inviteCode: string;
+    displayName: string;
+    rollNumber: string;
+  }): Promise<StudentProfile> {
+    if (this.classRecord.invite_code.trim().toUpperCase() !== input.inviteCode.trim().toUpperCase()) {
+      throw new Error('Invalid Class 5E invite code. Ask the Sangrah owner for the current code.');
+    }
+
+    const normalizedRoll = input.rollNumber.trim().toUpperCase();
+    if (normalizedRoll === 'OWNER') throw new Error('Roll number "OWNER" is reserved.');
+
+    const existingRoll = Array.from(this.students.values()).find(
+      (s) => s.roll_number.toUpperCase() === normalizedRoll
+    );
+    if (existingRoll) {
+      throw new Error(`Roll number "${normalizedRoll}" is already registered in Class 5E.`);
+    }
+
+    const now = new Date().toISOString();
+    const studentId = crypto.randomUUID();
+    const student: StoredStudent = {
+      id: studentId,
+      firebase_uid: input.firebaseUid,
+      class_id: this.classRecord.id,
+      display_name: input.displayName.trim(),
+      roll_number: normalizedRoll,
+      email: input.email?.trim().toLowerCase() || null,
+      password_hash: hashPassword(crypto.randomBytes(24).toString('hex')),
+      role: 'student',
+      status: 'pending',
+      created_at: now,
+      updated_at: now,
+    };
+    this.students.set(studentId, student);
+
+    const { password_hash: _, firebase_uid: __, ...safe } = student;
+    return safe;
+  }
+
+  async getStudentById(id: string): Promise<StudentProfile | null> {
+    const student = this.students.get(id);
+    if (!student) return null;
+    const { password_hash: _, firebase_uid: __, ...safe } = student;
+    return safe;
+  }
+
+  async listStudents(): Promise<StudentProfile[]> {
+    return Array.from(this.students.values())
+      .sort((a, b) => {
+        if (a.role === 'owner') return -1;
+        if (b.role === 'owner') return 1;
+        return a.roll_number.localeCompare(b.roll_number);
+      })
+      .map(({ password_hash: _, firebase_uid: __, ...safe }) => safe);
+  }
+
+  async updateStudentByOwner(
+    actorId: string,
+    studentId: string,
+    updates: { display_name?: string; roll_number?: string; status?: AccountStatus }
+  ): Promise<StudentProfile> {
+    const student = this.students.get(studentId);
+    if (!student) throw new Error('Student not found');
+    if (student.role === 'owner' && updates.status && updates.status !== 'approved') {
+      throw new Error('The sole owner account cannot be suspended.');
+    }
+
+    if (updates.display_name?.trim()) student.display_name = updates.display_name.trim();
+    if (updates.roll_number?.trim()) student.roll_number = updates.roll_number.trim().toUpperCase();
+    if (updates.status && student.role !== 'owner') student.status = updates.status;
+    student.updated_at = new Date().toISOString();
+
+    const { password_hash: _, firebase_uid: __, ...safe } = student;
+    this.logAudit(actorId, `student_${student.status}`, 'students', studentId, null, safe as unknown as Record<string, unknown>);
+    return safe;
+  }
+
+  async listSubjects(): Promise<SubjectRecord[]> {
+    return Array.from(this.subjects.values()).sort((a, b) => a.sort_order - b.sort_order);
+  }
+
+  async updateSubjectByOwner(
+    actorId: string,
+    subjectId: string,
+    updates: { name?: string; short_name?: string; is_active?: boolean }
+  ): Promise<SubjectRecord> {
+    const subj = this.subjects.get(subjectId);
+    if (!subj) throw new Error('Subject not found');
+
+    if (updates.name?.trim()) subj.name = updates.name.trim();
+    if (updates.short_name?.trim()) subj.short_name = updates.short_name.trim();
+    if (updates.is_active !== undefined) subj.is_active = updates.is_active;
+
+    this.logAudit(actorId, 'subject_updated', 'subjects', subjectId, null, { ...subj });
+    return { ...subj };
+  }
+
+  async getDashboardSummary(selectedDate: string, isOwner: boolean): Promise<DashboardSummary> {
+    const todayIst = getTodayIstDate();
+    const subjects = await this.listSubjects();
+    const allTasks = Array.from(this.tasks.values()).filter((t) => !t.merged_into_task_id);
+
+    const subjectStats = subjects.map((s) => {
+      const subjTasks = allTasks.filter((t) => t.subject_id === s.id);
+      const dateTaskCount = subjTasks.filter((t) => t.academic_date === selectedDate).length;
+      const totalTaskCount = subjTasks.length;
+      const finalisedTaskCount = subjTasks.filter((t) => t.status === 'finalised').length;
+      return {
+        ...s,
+        dateTaskCount,
+        totalTaskCount,
+        finalisedTaskCount,
+        missingPagesCount: 0,
+      };
+    });
+
+    const todayTasks = allTasks.filter((t) => t.academic_date === selectedDate).length;
+    const pendingReview = allTasks.filter((t) => t.status !== 'finalised').length;
+    const openReports = Array.from(this.reports.values()).filter((r) => r.status === 'open').length;
+    const pendingStudents = Array.from(this.students.values()).filter((s) => s.status === 'pending').length;
+
+    const latestSubmissions = (await this.listSubmissions({ includeHidden: isOwner }, isOwner)).slice(0, 6);
+    const recentPdfs = (await this.listPdfArchives(isOwner)).slice(0, 5);
+
+    return {
+      selectedDate,
+      todayIst,
+      subjects: subjectStats,
+      todayTaskCount: todayTasks,
+      pendingReviewCount: pendingReview,
+      missingNotebookPagesCount: 0,
+      openReportsCount: openReports,
+      pendingStudentsCount: pendingStudents,
+      latestSubmissions,
+      recentPdfs,
+      recentDates: [],
+    };
+  }
+
+  async listTasks(filters: TaskFilterOptions, isOwner: boolean): Promise<TaskRecord[]> {
+    let list = Array.from(this.tasks.values());
+    if (!filters.includeMerged) {
+      list = list.filter((t) => !t.merged_into_task_id);
+    }
+    if (filters.subjectId) {
+      list = list.filter((t) => t.subject_id === filters.subjectId);
+    }
+    if (filters.academicDate) {
+      list = list.filter((t) => t.academic_date === filters.academicDate);
+    }
+    if (filters.dateFrom) {
+      list = list.filter((t) => t.academic_date >= filters.dateFrom!);
+    }
+    if (filters.dateTo) {
+      list = list.filter((t) => t.academic_date <= filters.dateTo!);
+    }
+    if (filters.status) {
+      list = list.filter((t) => t.status === filters.status);
+    }
+    if (filters.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      list = list.filter(
+        (t) =>
+          t.title.toLowerCase().includes(q) ||
+          (t.chapter && t.chapter.toLowerCase().includes(q)) ||
+          (t.exercise && t.exercise.toLowerCase().includes(q))
+      );
+    }
+    return list.sort((a, b) => b.academic_date.localeCompare(a.academic_date));
+  }
+
+  async getTaskDetail(taskId: string, isOwner: boolean): Promise<TaskRecord | null> {
+    const task = this.tasks.get(taskId);
+    if (!task) return null;
+    const selections = Array.from(this.notebookSelections.values()).filter((s) => s.task_id === taskId);
+    const submissions = Array.from(this.submissions.values()).filter((s) => s.task_id === taskId);
+    return {
+      ...task,
+      selections,
+      submissions,
+    };
+  }
+
+  async createTask(input: CreateTaskInput): Promise<TaskRecord> {
+    const taskId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const subj = this.subjects.get(input.subjectId);
+    const creator = this.students.get(input.createdBy);
+
+    const task: TaskRecord = {
+      id: taskId,
+      class_id: input.classId,
+      subject_id: input.subjectId,
+      subject_name: subj?.name || 'Subject',
+      subject_short_name: subj?.short_name || 'Subj',
+      subject_code: subj?.code || 'SUB',
+      academic_date: input.academicDate,
+      title: input.title.trim(),
+      chapter: input.chapter?.trim() || null,
+      exercise: input.exercise?.trim() || null,
+      page_numbers: input.pageNumbers?.trim() || null,
+      question_numbers: input.questionNumbers?.trim() || null,
+      instructions: input.instructions?.trim() || null,
+      status: 'awaiting_review',
+      expected_page_count: input.expectedPageCount || 1,
+      created_by: input.createdBy,
+      created_by_name: creator?.display_name || 'Student',
+      finalised_by: null,
+      finalised_at: null,
+      merged_into_task_id: null,
+      created_at: now,
+      updated_at: now,
+      submission_count: 0,
+      total_pages_uploaded: 0,
+      selected_pages_count: 0,
+      missing_pages_count: 0,
+    };
+    this.tasks.set(taskId, task);
+
+    // Create empty initial notebook slots
+    for (let slot = 1; slot <= task.expected_page_count; slot++) {
+      const slotId = crypto.randomUUID();
+      this.notebookSelections.set(slotId, {
+        id: slotId,
+        task_id: taskId,
+        slot_number: slot,
+        selected_submission_page_id: null,
+        rotation_override: 0,
+        slot_status: 'awaiting_review',
+        include_in_compilation: true,
+        selected_by: null,
+        selected_by_name: null,
+        note: null,
+        updated_at: now,
+        alternatives: [],
+        version_history: [],
+      });
+    }
+
+    return task;
+  }
+
+  async updateTaskByOwner(
+    actorId: string,
+    taskId: string,
+    updates: {
+      academic_date?: string;
+      title?: string;
+      chapter?: string | null;
+      exercise?: string | null;
+      page_numbers?: string | null;
+      question_numbers?: string | null;
+      instructions?: string | null;
+      subject_id?: string;
+      date_change_reason?: string;
+    }
+  ): Promise<TaskRecord> {
+    const task = this.tasks.get(taskId);
+    if (!task) throw new Error('Task not found');
+
+    if (updates.title?.trim()) task.title = updates.title.trim();
+    if (updates.academic_date) task.academic_date = updates.academic_date;
+    if (updates.chapter !== undefined) task.chapter = updates.chapter?.trim() || null;
+    if (updates.exercise !== undefined) task.exercise = updates.exercise?.trim() || null;
+    if (updates.page_numbers !== undefined) task.page_numbers = updates.page_numbers?.trim() || null;
+    if (updates.question_numbers !== undefined) task.question_numbers = updates.question_numbers?.trim() || null;
+    if (updates.instructions !== undefined) task.instructions = updates.instructions?.trim() || null;
+    if (updates.subject_id) {
+      const subj = this.subjects.get(updates.subject_id);
+      if (subj) {
+        task.subject_id = subj.id;
+        task.subject_name = subj.name;
+        task.subject_short_name = subj.short_name;
+        task.subject_code = subj.code;
+      }
+    }
+    task.updated_at = new Date().toISOString();
+    return { ...task };
+  }
+
+  async mergeTasksByOwner(
+    actorId: string,
+    sourceTaskId: string,
+    targetTaskId: string,
+    reason?: string
+  ): Promise<TaskRecord> {
+    const source = this.tasks.get(sourceTaskId);
+    const target = this.tasks.get(targetTaskId);
+    if (!source || !target) throw new Error('Source or target task not found');
+
+    source.merged_into_task_id = targetTaskId;
+    source.updated_at = new Date().toISOString();
+
+    // Reassign submissions
+    for (const sub of this.submissions.values()) {
+      if (sub.task_id === sourceTaskId) {
+        sub.task_id = targetTaskId;
+      }
+    }
+
+    target.submission_count = Array.from(this.submissions.values()).filter(
+      (s) => s.task_id === targetTaskId
+    ).length;
+    target.updated_at = new Date().toISOString();
+
+    this.logAudit(actorId, 'task_merged', 'tasks', targetTaskId, { sourceTaskId }, { targetTaskId }, reason);
+    return { ...target };
+  }
+
+  async finaliseTaskByOwner(actorId: string, taskId: string, finalised: boolean): Promise<TaskRecord> {
+    const task = this.tasks.get(taskId);
+    if (!task) throw new Error('Task not found');
+
+    task.status = finalised ? 'finalised' : 'awaiting_review';
+    task.finalised_by = finalised ? actorId : null;
+    task.finalised_at = finalised ? new Date().toISOString() : null;
+    task.updated_at = new Date().toISOString();
+
+    return { ...task };
+  }
+
+  async createSubmission(input: CreateSubmissionInput): Promise<SubmissionRecord> {
+    const subId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const contributor = this.students.get(input.contributorId);
+    const task = this.tasks.get(input.taskId);
+
+    const submission: SubmissionRecord = {
+      id: subId,
+      task_id: input.taskId,
+      contributor_id: input.contributorId,
+      contributor_name: contributor?.display_name || 'Student',
+      contributor_roll: contributor?.roll_number || '',
+      academic_date: input.academicDate,
+      notes: input.notes?.trim() || null,
+      confirmation_checked: true,
+      is_hidden: false,
+      hidden_reason: null,
+      submitted_at: now,
+      pages: [],
+    };
+
+    const pages: SubmissionPageRecord[] = [];
+    for (const p of input.pages) {
+      const pageId = crypto.randomUUID();
+      const signedUrl = await this.storage.getSignedUrl('notebook-pages', p.storagePath, 3600);
+      const pageRecord: StoredSubmissionPage = {
+        id: pageId,
+        submission_id: subId,
+        page_number: p.pageNumber,
+        storage_bucket: 'notebook-pages',
+        storage_path: p.storagePath,
+        original_filename: p.originalFilename,
+        mime_type: p.mimeType,
+        file_size_bytes: p.fileSizeBytes,
+        width: p.width,
+        height: p.height,
+        rotation: p.rotation,
+        created_at: now,
+        signed_url: signedUrl,
+      };
+      this.submissionPages.set(pageId, pageRecord);
+      pages.push(pageRecord);
+    }
+
+    submission.pages = pages;
+    this.submissions.set(subId, submission);
+
+    if (task) {
+      task.submission_count = (task.submission_count || 0) + 1;
+      task.total_pages_uploaded = (task.total_pages_uploaded || 0) + pages.length;
+      task.updated_at = now;
+
+      // Auto-assign first submission pages to empty slots
+      for (const p of pages) {
+        const slot = Array.from(this.notebookSelections.values()).find(
+          (s) => s.task_id === task.id && s.slot_number === p.page_number && !s.selected_submission_page_id
+        );
+        if (slot) {
+          slot.selected_submission_page_id = p.id;
+          slot.slot_status = 'awaiting_review';
+          slot.selected_page = { ...p };
+          slot.updated_at = now;
+        }
+      }
+    }
+
+    return submission;
+  }
+
+  async listSubmissions(filters: SubmissionFilterOptions, isOwner: boolean): Promise<SubmissionRecord[]> {
+    let list = Array.from(this.submissions.values());
+    if (!isOwner || !filters.includeHidden) {
+      list = list.filter((s) => !s.is_hidden);
+    }
+    if (filters.contributorId) {
+      list = list.filter((s) => s.contributor_id === filters.contributorId);
+    }
+    if (filters.academicDate) {
+      list = list.filter((s) => s.academic_date === filters.academicDate);
+    }
+    return list.sort((a, b) => b.submitted_at.localeCompare(a.submitted_at));
+  }
+
+  async moderateSubmissionByOwner(
+    actorId: string,
+    submissionId: string,
+    updates: { is_hidden: boolean; hidden_reason?: string | null }
+  ): Promise<SubmissionRecord> {
+    const sub = this.submissions.get(submissionId);
+    if (!sub) throw new Error('Submission not found');
+
+    sub.is_hidden = updates.is_hidden;
+    sub.hidden_reason = updates.hidden_reason?.trim() || null;
+    return { ...sub };
+  }
+
+  async deleteSubmissionByOwner(actorId: string, submissionId: string, reason?: string): Promise<void> {
+    const sub = this.submissions.get(submissionId);
+    if (!sub) return;
+
+    for (const p of sub.pages || []) {
+      this.submissionPages.delete(p.id);
+      await this.storage.deleteObject('notebook-pages', p.storage_path).catch(() => {});
+    }
+    this.submissions.delete(submissionId);
+    this.logAudit(actorId, 'submission_deleted', 'submissions', submissionId, null, null, reason);
+  }
+
+  async selectNotebookPage(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    taskId: string,
+    slotNumber: number,
+    input: {
+      submissionPageId: string | null;
+      rotationOverride?: number;
+      slotStatus?: PageSlotStatus;
+      includeInCompilation?: boolean;
+      note?: string | null;
+      reason?: string | null;
+      actionType?:
+        | 'select'
+        | 'replace'
+        | 'restore'
+        | 'rotate'
+        | 'remove_from_compilation'
+        | 'mark_missing'
+        | 'mark_needs_replacement'
+        | 'student_suggestion';
+    }
+  ): Promise<NotebookPageSelectionRecord> {
+    let slot = Array.from(this.notebookSelections.values()).find(
+      (s) => s.task_id === taskId && s.slot_number === slotNumber
+    );
+
+    const now = new Date().toISOString();
+    if (!slot) {
+      const slotId = crypto.randomUUID();
+      slot = {
+        id: slotId,
+        task_id: taskId,
+        slot_number: slotNumber,
+        selected_submission_page_id: input.submissionPageId ?? null,
+        rotation_override: input.rotationOverride || 0,
+        slot_status: input.slotStatus || 'selected',
+        include_in_compilation: input.includeInCompilation !== undefined ? input.includeInCompilation : true,
+        selected_by: actorId,
+        selected_by_name: this.students.get(actorId)?.display_name || 'Member',
+        note: input.note?.trim() || null,
+        updated_at: now,
+        alternatives: [],
+        version_history: [],
+      };
+      this.notebookSelections.set(slotId, slot);
+    } else {
+      if (input.submissionPageId !== undefined) slot.selected_submission_page_id = input.submissionPageId;
+      if (input.rotationOverride !== undefined) slot.rotation_override = input.rotationOverride;
+      if (input.slotStatus) slot.slot_status = input.slotStatus;
+      if (input.includeInCompilation !== undefined) slot.include_in_compilation = input.includeInCompilation;
+      if (input.note !== undefined) slot.note = input.note?.trim() || null;
+      slot.selected_by = actorId;
+      slot.selected_by_name = this.students.get(actorId)?.display_name || 'Member';
+      slot.updated_at = now;
+    }
+
+    if (slot.selected_submission_page_id) {
+      const page = this.submissionPages.get(slot.selected_submission_page_id);
+      if (page) {
+        slot.selected_page = { ...page };
+      }
+    } else {
+      slot.selected_page = null;
+    }
+
+    return { ...slot };
+  }
+
+  async addNotebookSlot(actorId: string, taskId: string, note?: string | null): Promise<NotebookPageSelectionRecord> {
+    const existing = Array.from(this.notebookSelections.values()).filter((s) => s.task_id === taskId);
+    const maxSlot = existing.reduce((max, s) => Math.max(max, s.slot_number), 0);
+    const nextSlot = maxSlot + 1;
+
+    const slotId = crypto.randomUUID();
+    const slot: NotebookPageSelectionRecord = {
+      id: slotId,
+      task_id: taskId,
+      slot_number: nextSlot,
+      selected_submission_page_id: null,
+      rotation_override: 0,
+      slot_status: 'awaiting_review',
+      include_in_compilation: true,
+      selected_by: actorId,
+      selected_by_name: this.students.get(actorId)?.display_name || 'Owner',
+      note: note?.trim() || null,
+      updated_at: new Date().toISOString(),
+      alternatives: [],
+      version_history: [],
+    };
+    this.notebookSelections.set(slotId, slot);
+    return slot;
+  }
+
+  async reorderNotebookSlots(
+    actorId: string,
+    taskId: string,
+    orderedSelectionIds: string[]
+  ): Promise<NotebookPageSelectionRecord[]> {
+    const result: NotebookPageSelectionRecord[] = [];
+    let idx = 1;
+    for (const id of orderedSelectionIds) {
+      const slot = this.notebookSelections.get(id);
+      if (slot && slot.task_id === taskId) {
+        slot.slot_number = idx++;
+        slot.updated_at = new Date().toISOString();
+        result.push({ ...slot });
+      }
+    }
+    return result;
+  }
+
+  async restorePageVersion(
+    actorId: string,
+    versionHistoryId: string,
+    reason?: string | null
+  ): Promise<NotebookPageSelectionRecord> {
+    const history = this.versionHistory.find((h) => h.id === versionHistoryId);
+    if (!history) throw new Error('Version history record not found');
+    return this.selectNotebookPage(actorId, 'owner', history.task_id, history.slot_number, {
+      submissionPageId: history.previous_submission_page_id,
+      rotationOverride: history.previous_rotation,
+      actionType: 'restore',
+      reason: reason || 'Restored previous version',
+    });
+  }
+
+  async createReport(input: {
+    taskId: string;
+    submissionId: string;
+    submissionPageId?: string | null;
+    reportedBy: string;
+    reasonCategory: ReportCategory;
+    details: string;
+  }): Promise<ReportRecord> {
+    const reportId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const reporter = this.students.get(input.reportedBy);
+    const task = this.tasks.get(input.taskId);
+
+    const report: ReportRecord = {
+      id: reportId,
+      task_id: input.taskId,
+      task_title: task?.title || 'Class 5 Task',
+      subject_name: task?.subject_name || 'Subject',
+      submission_id: input.submissionId,
+      submission_page_id: input.submissionPageId ?? null,
+      reported_by: input.reportedBy,
+      reported_by_name: reporter?.display_name || 'Student',
+      reason_category: input.reasonCategory,
+      details: input.details.trim(),
+      status: 'open',
+      owner_note: null,
+      reviewed_by: null,
+      reviewed_at: null,
+      created_at: now,
+    };
+    this.reports.set(reportId, report);
+    return report;
+  }
+
+  async listReports(requesterId: string, isOwner: boolean): Promise<ReportRecord[]> {
+    let list = Array.from(this.reports.values());
+    if (!isOwner) {
+      list = list.filter((r) => r.reported_by === requesterId);
+    }
+    return list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+
+  async reviewReportByOwner(
+    actorId: string,
+    reportId: string,
+    updates: { status: ReportStatus; owner_note?: string | null }
+  ): Promise<ReportRecord> {
+    const report = this.reports.get(reportId);
+    if (!report) throw new Error('Report not found');
+
+    report.status = updates.status;
+    report.owner_note = updates.owner_note?.trim() || null;
+    report.reviewed_by = actorId;
+    report.reviewed_at = new Date().toISOString();
+    return { ...report };
+  }
+
+  async buildPdfCompilationPayload(params: {
+    pdfType: PdfArchiveType;
+    academicDate?: string | null;
+    subjectId?: string | null;
+  }): Promise<PdfCompilationPayload> {
+    const subject = params.subjectId ? this.subjects.get(params.subjectId) || null : null;
+    const nowIst = formatIstTimestamp(new Date().toISOString());
+    return {
+      pdfType: params.pdfType,
+      title: subject ? `${subject.name} Notebook` : 'Class 5 Daily Notebook',
+      className: this.classRecord.name,
+      academicDate: params.academicDate || null,
+      subjectName: subject?.name || null,
+      nextVersionNumber: 1,
+      generatedAtIst: nowIst,
+      entries: [],
+      warnings: [],
+      totalSelectedPages: 0,
+      totalMissingPages: 0,
+    };
+  }
+
+  async savePublishedPdfArchive(input: {
+    actorId: string;
+    pdfType: PdfArchiveType;
+    subjectId?: string | null;
+    academicDate?: string | null;
+    title: string;
+    pdfBuffer: Buffer;
+    pageCount: number;
+    taskCount: number;
+    missingPagesCount: number;
+    generationWarnings: string[];
+  }): Promise<PdfArchiveRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const storagePath = `pdf-archives/class5/${id}.pdf`;
+    await this.storage.uploadObject('pdf-archives', storagePath, input.pdfBuffer, 'application/pdf');
+
+    const downloadUrl = await this.storage.getSignedUrl('pdf-archives', storagePath, 86400);
+    const archive: PdfArchiveRecord = {
+      id,
+      class_id: this.classRecord.id,
+      pdf_type: input.pdfType,
+      subject_id: input.subjectId ?? null,
+      academic_date: input.academicDate ?? null,
+      title: input.title,
+      version_number: 1,
+      status: 'published',
+      storage_bucket: 'pdf-archives',
+      storage_path: storagePath,
+      file_size_bytes: input.pdfBuffer.length,
+      page_count: input.pageCount,
+      task_count: input.taskCount,
+      missing_pages_count: input.missingPagesCount,
+      generation_warnings: input.generationWarnings,
+      generated_by: input.actorId,
+      generated_by_name: this.students.get(input.actorId)?.display_name || 'Owner',
+      signed_url: downloadUrl,
+      published_at: now,
+      created_at: now,
+    };
+    this.pdfArchives.set(id, archive);
+    return archive;
+  }
+
+  async listPdfArchives(isOwner: boolean): Promise<PdfArchiveRecord[]> {
+    let list = Array.from(this.pdfArchives.values());
+    if (!isOwner) {
+      list = list.filter((p) => p.status === 'published');
+    }
+    return list.sort((a, b) => b.published_at.localeCompare(a.published_at));
+  }
+
+  async updatePdfArchiveStatus(
+    actorId: string,
+    archiveId: string,
+    status: PdfArchiveStatus
+  ): Promise<PdfArchiveRecord> {
+    const archive = this.pdfArchives.get(archiveId);
+    if (!archive) throw new Error('PDF archive not found');
+    archive.status = status;
+    return { ...archive };
+  }
+
+  async listAuditLogs(limit: number = 120): Promise<AuditLogRecord[]> {
+    return this.auditLogs.slice(0, limit);
+  }
+}

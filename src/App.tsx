@@ -168,6 +168,21 @@ export default function App() {
     );
   }
 
+  function formatFriendlyConnectionError(raw: string | null): string {
+    if (!raw) {
+      return "We couldn't connect to the Class 5E archive server right now. You can retry or proceed directly to sign in.";
+    }
+    if (
+      raw.includes('FUNCTION_INVOCATION_FAILED') ||
+      raw.includes('500') ||
+      raw.includes('Failed to fetch') ||
+      raw.includes('NetworkError')
+    ) {
+      return 'The Class 5E notebook server is initializing or taking a moment to connect. Please tap Retry or Continue to Sign In.';
+    }
+    return raw;
+  }
+
   if (!session) {
     return (
       <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6">
@@ -177,7 +192,7 @@ export default function App() {
           </div>
           <h2 className="text-lg font-bold text-[#603132]">Connecting to संग्रह</h2>
           <p className="text-xs text-[#6B5E58] leading-relaxed">
-            {sessionError || "We couldn't connect to the Class 5E archive server right now. You can retry or proceed directly to sign in."}
+            {formatFriendlyConnectionError(sessionError)}
           </p>
           <div className="flex items-center justify-center gap-3 pt-2">
             <button

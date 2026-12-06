@@ -6,7 +6,7 @@ import path4 from "node:path";
 import { createServer as createViteServer } from "vite";
 
 // server/app.ts
-import crypto5 from "node:crypto";
+import crypto6 from "node:crypto";
 import express from "express";
 import multer from "multer";
 import { z } from "zod";
@@ -413,11 +413,8 @@ var SupabasePrivateStorageService = class {
   }
 };
 
-// server/db/sqliteAdapter.ts
+// server/db/memoryAdapter.ts
 import crypto3 from "node:crypto";
-import fs2 from "node:fs";
-import path3 from "node:path";
-import { DatabaseSync } from "node:sqlite";
 
 // server/firebaseAuth.ts
 import crypto2 from "node:crypto";
@@ -504,8 +501,805 @@ async function verifyFirebaseIdToken(idToken, expectedProjectId) {
   };
 }
 
-// server/db/sqliteAdapter.ts
+// server/db/memoryAdapter.ts
 var DEFAULT_SUBJECTS = [
+  { name: "English", short_name: "English", code: "ENG", sort_order: 1 },
+  {
+    name: "EVS / TWAU \u2014 The World Around Us",
+    short_name: "EVS / TWAU",
+    code: "EVS",
+    sort_order: 2
+  },
+  { name: "Hindi", short_name: "Hindi", code: "HIN", sort_order: 3 },
+  { name: "Mathematics", short_name: "Mathematics", code: "MAT", sort_order: 4 },
+  { name: "Computer", short_name: "Computer", code: "CMP", sort_order: 5 },
+  { name: "Music", short_name: "Music", code: "MUS", sort_order: 6 }
+];
+var InMemoryClassworkRepository = class {
+  constructor(storage, missingEnvVars, options) {
+    this.students = /* @__PURE__ */ new Map();
+    this.subjects = /* @__PURE__ */ new Map();
+    this.tasks = /* @__PURE__ */ new Map();
+    this.submissions = /* @__PURE__ */ new Map();
+    this.submissionPages = /* @__PURE__ */ new Map();
+    this.notebookSelections = /* @__PURE__ */ new Map();
+    this.versionHistory = [];
+    this.reports = /* @__PURE__ */ new Map();
+    this.pdfArchives = /* @__PURE__ */ new Map();
+    this.auditLogs = [];
+    this.storage = storage;
+    this.missingEnvVars = missingEnvVars;
+    this.supabaseSchemaPending = Boolean(options?.supabaseSchemaPending);
+    this.supabaseSchemaMessage = options?.supabaseSchemaMessage ?? null;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const classId = "class-5e-root";
+    const inviteCode = process.env.CLASS_INVITE_CODE?.trim() || "KVS5E-NX26";
+    this.classRecord = {
+      id: classId,
+      name: "Class 5E",
+      description: "KV New Cantt, Prayagraj (1st Shift) \u2014 Student-Made Class 5E Digital Notebook Archive (Not an official KVS portal)",
+      invite_code: inviteCode,
+      academic_year: "2026-27",
+      timezone: "Asia/Kolkata",
+      created_at: now,
+      updated_at: now
+    };
+    for (const s of DEFAULT_SUBJECTS) {
+      const subjectId = `subj-${s.code.toLowerCase()}`;
+      this.subjects.set(subjectId, {
+        id: subjectId,
+        class_id: classId,
+        name: s.name,
+        short_name: s.short_name,
+        code: s.code,
+        sort_order: s.sort_order,
+        is_active: true
+      });
+    }
+    this.syncEnvOwnerIfConfigured();
+  }
+  syncEnvOwnerIfConfigured() {
+    const ownerEmail = (process.env.OWNER_EMAIL?.trim() || "classwork.admin@gmail.com").toLowerCase();
+    const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim() || "n7905752147#na";
+    const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || "Nishant singh";
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const existingOwner = Array.from(this.students.values()).find((s) => s.role === "owner");
+    if (!existingOwner) {
+      const ownerId = "owner-nishant-singh";
+      this.students.set(ownerId, {
+        id: ownerId,
+        class_id: this.classRecord.id,
+        display_name: displayName,
+        roll_number: "OWNER",
+        email: ownerEmail,
+        password_hash: hashPassword(ownerPassword),
+        role: "owner",
+        status: "approved",
+        created_at: now,
+        updated_at: now
+      });
+    } else {
+      existingOwner.display_name = displayName;
+      existingOwner.email = ownerEmail;
+      existingOwner.password_hash = hashPassword(ownerPassword);
+      existingOwner.updated_at = now;
+    }
+  }
+  logAudit(actorId, action, entityType, entityId, previousValue, newValue, note) {
+    const actor = this.students.get(actorId);
+    this.auditLogs.unshift({
+      id: crypto3.randomUUID(),
+      actor_id: actorId,
+      actor_name: actor?.display_name || "System",
+      actor_role: actor?.role || "student",
+      action,
+      entity_type: entityType,
+      entity_id: entityId,
+      previous_value: previousValue,
+      new_value: newValue,
+      note: note ?? null,
+      created_at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    if (this.auditLogs.length > 500) {
+      this.auditLogs.length = 500;
+    }
+  }
+  async getInfrastructureStatus() {
+    const firebaseProjectId = getConfiguredFirebaseProjectId();
+    return {
+      mode: "local_sqlite",
+      supabaseConfigured: false,
+      supabaseSchemaPending: this.supabaseSchemaPending,
+      supabaseSchemaMessage: this.supabaseSchemaMessage,
+      firebaseConfigured: Boolean(firebaseProjectId),
+      firebaseProjectId,
+      missingEnvVars: this.missingEnvVars,
+      ownerBootstrapped: await this.hasOwnerAccount(),
+      timezone: "Asia/Kolkata"
+    };
+  }
+  async getClassRecord() {
+    return { ...this.classRecord };
+  }
+  async updateClassSettings(actorId, updates) {
+    const prev = { ...this.classRecord };
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    if (updates.name?.trim()) this.classRecord.name = updates.name.trim();
+    if (updates.description !== void 0) this.classRecord.description = updates.description;
+    if (updates.academic_year?.trim()) this.classRecord.academic_year = updates.academic_year.trim();
+    if (updates.invite_code?.trim()) this.classRecord.invite_code = updates.invite_code.trim();
+    this.classRecord.updated_at = now;
+    this.logAudit(
+      actorId,
+      "class_settings_updated",
+      "classes",
+      prev.id,
+      { description: prev.description, academic_year: prev.academic_year },
+      { description: this.classRecord.description, academic_year: this.classRecord.academic_year }
+    );
+    return { ...this.classRecord };
+  }
+  async hasOwnerAccount() {
+    return Array.from(this.students.values()).some((s) => s.role === "owner");
+  }
+  async bootstrapOwner(input) {
+    if (await this.hasOwnerAccount()) {
+      throw new Error("Platform owner account is already configured. Please sign in with your owner email and password.");
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const ownerId = crypto3.randomUUID();
+    const normalizedEmail = input.email.trim().toLowerCase();
+    if (input.inviteCode.trim()) {
+      this.classRecord.invite_code = input.inviteCode.trim();
+    }
+    const owner = {
+      id: ownerId,
+      class_id: this.classRecord.id,
+      display_name: input.displayName.trim() || "Nishant singh",
+      roll_number: "OWNER",
+      email: normalizedEmail,
+      password_hash: hashPassword(input.password),
+      role: "owner",
+      status: "approved",
+      created_at: now,
+      updated_at: now
+    };
+    this.students.set(ownerId, owner);
+    const { password_hash: _, firebase_uid: __, ...safe } = owner;
+    return safe;
+  }
+  async registerStudent(input) {
+    if (this.classRecord.invite_code.trim().toUpperCase() !== input.inviteCode.trim().toUpperCase()) {
+      throw new Error("Invalid class invite code. Ask the Class 5 archive owner for the current code.");
+    }
+    const normalizedRoll = input.rollNumber.trim().toUpperCase();
+    if (normalizedRoll === "OWNER") {
+      throw new Error('Roll number "OWNER" is reserved.');
+    }
+    const existingRoll = Array.from(this.students.values()).find(
+      (s) => s.roll_number.toUpperCase() === normalizedRoll
+    );
+    if (existingRoll) {
+      throw new Error(`Roll number "${normalizedRoll}" is already registered in Class 5.`);
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const studentId = crypto3.randomUUID();
+    const student = {
+      id: studentId,
+      class_id: this.classRecord.id,
+      display_name: input.displayName.trim(),
+      roll_number: normalizedRoll,
+      email: null,
+      password_hash: hashPassword(input.password),
+      role: "student",
+      status: "pending",
+      created_at: now,
+      updated_at: now
+    };
+    this.students.set(studentId, student);
+    const { password_hash: _, firebase_uid: __, ...safe } = student;
+    return safe;
+  }
+  async authenticateUser(identifier, password) {
+    const trimmed = identifier.trim();
+    const lower = trimmed.toLowerCase();
+    const upper = trimmed.toUpperCase();
+    const student = Array.from(this.students.values()).find(
+      (s) => s.email && s.email.toLowerCase() === lower || s.roll_number.toUpperCase() === upper
+    );
+    if (!student) return null;
+    if (!verifyPassword(password, student.password_hash)) return null;
+    const { password_hash: _, firebase_uid: __, ...safe } = student;
+    return safe;
+  }
+  async changePassword(userId, currentPassword, newPassword) {
+    const student = this.students.get(userId);
+    if (!student) throw new Error("Account not found.");
+    if (!verifyPassword(currentPassword, student.password_hash)) {
+      throw new Error("Current password is incorrect.");
+    }
+    const minLength = student.role === "owner" ? 8 : 6;
+    if (newPassword.length < minLength) {
+      throw new Error(`New password must be at least ${minLength} characters long.`);
+    }
+    student.password_hash = hashPassword(newPassword);
+    student.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+    this.logAudit(userId, "password_changed", "students", userId, null, { role: student.role });
+  }
+  async findOrLinkFirebaseUser(input) {
+    const byUid = Array.from(this.students.values()).find((s) => s.firebase_uid === input.firebaseUid);
+    if (byUid) {
+      const { password_hash: _, firebase_uid: __, ...safe } = byUid;
+      return safe;
+    }
+    const normalizedEmail = input.email?.trim().toLowerCase();
+    if (normalizedEmail) {
+      const byEmail = Array.from(this.students.values()).find(
+        (s) => s.email && s.email.toLowerCase() === normalizedEmail
+      );
+      if (byEmail) {
+        byEmail.firebase_uid = input.firebaseUid;
+        byEmail.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+        const { password_hash: _, firebase_uid: __, ...safe } = byEmail;
+        return safe;
+      }
+    }
+    return null;
+  }
+  async registerFirebaseStudent(input) {
+    if (this.classRecord.invite_code.trim().toUpperCase() !== input.inviteCode.trim().toUpperCase()) {
+      throw new Error("Invalid Class 5E invite code. Ask the Sangrah owner for the current code.");
+    }
+    const normalizedRoll = input.rollNumber.trim().toUpperCase();
+    if (normalizedRoll === "OWNER") throw new Error('Roll number "OWNER" is reserved.');
+    const existingRoll = Array.from(this.students.values()).find(
+      (s) => s.roll_number.toUpperCase() === normalizedRoll
+    );
+    if (existingRoll) {
+      throw new Error(`Roll number "${normalizedRoll}" is already registered in Class 5E.`);
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const studentId = crypto3.randomUUID();
+    const student = {
+      id: studentId,
+      firebase_uid: input.firebaseUid,
+      class_id: this.classRecord.id,
+      display_name: input.displayName.trim(),
+      roll_number: normalizedRoll,
+      email: input.email?.trim().toLowerCase() || null,
+      password_hash: hashPassword(crypto3.randomBytes(24).toString("hex")),
+      role: "student",
+      status: "pending",
+      created_at: now,
+      updated_at: now
+    };
+    this.students.set(studentId, student);
+    const { password_hash: _, firebase_uid: __, ...safe } = student;
+    return safe;
+  }
+  async getStudentById(id) {
+    const student = this.students.get(id);
+    if (!student) return null;
+    const { password_hash: _, firebase_uid: __, ...safe } = student;
+    return safe;
+  }
+  async listStudents() {
+    return Array.from(this.students.values()).sort((a, b) => {
+      if (a.role === "owner") return -1;
+      if (b.role === "owner") return 1;
+      return a.roll_number.localeCompare(b.roll_number);
+    }).map(({ password_hash: _, firebase_uid: __, ...safe }) => safe);
+  }
+  async updateStudentByOwner(actorId, studentId, updates) {
+    const student = this.students.get(studentId);
+    if (!student) throw new Error("Student not found");
+    if (student.role === "owner" && updates.status && updates.status !== "approved") {
+      throw new Error("The sole owner account cannot be suspended.");
+    }
+    if (updates.display_name?.trim()) student.display_name = updates.display_name.trim();
+    if (updates.roll_number?.trim()) student.roll_number = updates.roll_number.trim().toUpperCase();
+    if (updates.status && student.role !== "owner") student.status = updates.status;
+    student.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+    const { password_hash: _, firebase_uid: __, ...safe } = student;
+    this.logAudit(actorId, `student_${student.status}`, "students", studentId, null, safe);
+    return safe;
+  }
+  async listSubjects() {
+    return Array.from(this.subjects.values()).sort((a, b) => a.sort_order - b.sort_order);
+  }
+  async updateSubjectByOwner(actorId, subjectId, updates) {
+    const subj = this.subjects.get(subjectId);
+    if (!subj) throw new Error("Subject not found");
+    if (updates.name?.trim()) subj.name = updates.name.trim();
+    if (updates.short_name?.trim()) subj.short_name = updates.short_name.trim();
+    if (updates.is_active !== void 0) subj.is_active = updates.is_active;
+    this.logAudit(actorId, "subject_updated", "subjects", subjectId, null, { ...subj });
+    return { ...subj };
+  }
+  async getDashboardSummary(selectedDate, isOwner) {
+    const todayIst = getTodayIstDate();
+    const subjects = await this.listSubjects();
+    const allTasks = Array.from(this.tasks.values()).filter((t) => !t.merged_into_task_id);
+    const subjectStats = subjects.map((s) => {
+      const subjTasks = allTasks.filter((t) => t.subject_id === s.id);
+      const dateTaskCount = subjTasks.filter((t) => t.academic_date === selectedDate).length;
+      const totalTaskCount = subjTasks.length;
+      const finalisedTaskCount = subjTasks.filter((t) => t.status === "finalised").length;
+      return {
+        ...s,
+        dateTaskCount,
+        totalTaskCount,
+        finalisedTaskCount,
+        missingPagesCount: 0
+      };
+    });
+    const todayTasks = allTasks.filter((t) => t.academic_date === selectedDate).length;
+    const pendingReview = allTasks.filter((t) => t.status !== "finalised").length;
+    const openReports = Array.from(this.reports.values()).filter((r) => r.status === "open").length;
+    const pendingStudents = Array.from(this.students.values()).filter((s) => s.status === "pending").length;
+    const latestSubmissions = (await this.listSubmissions({ includeHidden: isOwner }, isOwner)).slice(0, 6);
+    const recentPdfs = (await this.listPdfArchives(isOwner)).slice(0, 5);
+    return {
+      selectedDate,
+      todayIst,
+      subjects: subjectStats,
+      todayTaskCount: todayTasks,
+      pendingReviewCount: pendingReview,
+      missingNotebookPagesCount: 0,
+      openReportsCount: openReports,
+      pendingStudentsCount: pendingStudents,
+      latestSubmissions,
+      recentPdfs,
+      recentDates: []
+    };
+  }
+  async listTasks(filters, isOwner) {
+    let list = Array.from(this.tasks.values());
+    if (!filters.includeMerged) {
+      list = list.filter((t) => !t.merged_into_task_id);
+    }
+    if (filters.subjectId) {
+      list = list.filter((t) => t.subject_id === filters.subjectId);
+    }
+    if (filters.academicDate) {
+      list = list.filter((t) => t.academic_date === filters.academicDate);
+    }
+    if (filters.dateFrom) {
+      list = list.filter((t) => t.academic_date >= filters.dateFrom);
+    }
+    if (filters.dateTo) {
+      list = list.filter((t) => t.academic_date <= filters.dateTo);
+    }
+    if (filters.status) {
+      list = list.filter((t) => t.status === filters.status);
+    }
+    if (filters.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      list = list.filter(
+        (t) => t.title.toLowerCase().includes(q) || t.chapter && t.chapter.toLowerCase().includes(q) || t.exercise && t.exercise.toLowerCase().includes(q)
+      );
+    }
+    return list.sort((a, b) => b.academic_date.localeCompare(a.academic_date));
+  }
+  async getTaskDetail(taskId, isOwner) {
+    const task = this.tasks.get(taskId);
+    if (!task) return null;
+    const selections = Array.from(this.notebookSelections.values()).filter((s) => s.task_id === taskId);
+    const submissions = Array.from(this.submissions.values()).filter((s) => s.task_id === taskId);
+    return {
+      ...task,
+      selections,
+      submissions
+    };
+  }
+  async createTask(input) {
+    const taskId = crypto3.randomUUID();
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const subj = this.subjects.get(input.subjectId);
+    const creator = this.students.get(input.createdBy);
+    const task = {
+      id: taskId,
+      class_id: input.classId,
+      subject_id: input.subjectId,
+      subject_name: subj?.name || "Subject",
+      subject_short_name: subj?.short_name || "Subj",
+      subject_code: subj?.code || "SUB",
+      academic_date: input.academicDate,
+      title: input.title.trim(),
+      chapter: input.chapter?.trim() || null,
+      exercise: input.exercise?.trim() || null,
+      page_numbers: input.pageNumbers?.trim() || null,
+      question_numbers: input.questionNumbers?.trim() || null,
+      instructions: input.instructions?.trim() || null,
+      status: "awaiting_review",
+      expected_page_count: input.expectedPageCount || 1,
+      created_by: input.createdBy,
+      created_by_name: creator?.display_name || "Student",
+      finalised_by: null,
+      finalised_at: null,
+      merged_into_task_id: null,
+      created_at: now,
+      updated_at: now,
+      submission_count: 0,
+      total_pages_uploaded: 0,
+      selected_pages_count: 0,
+      missing_pages_count: 0
+    };
+    this.tasks.set(taskId, task);
+    for (let slot = 1; slot <= task.expected_page_count; slot++) {
+      const slotId = crypto3.randomUUID();
+      this.notebookSelections.set(slotId, {
+        id: slotId,
+        task_id: taskId,
+        slot_number: slot,
+        selected_submission_page_id: null,
+        rotation_override: 0,
+        slot_status: "awaiting_review",
+        include_in_compilation: true,
+        selected_by: null,
+        selected_by_name: null,
+        note: null,
+        updated_at: now,
+        alternatives: [],
+        version_history: []
+      });
+    }
+    return task;
+  }
+  async updateTaskByOwner(actorId, taskId, updates) {
+    const task = this.tasks.get(taskId);
+    if (!task) throw new Error("Task not found");
+    if (updates.title?.trim()) task.title = updates.title.trim();
+    if (updates.academic_date) task.academic_date = updates.academic_date;
+    if (updates.chapter !== void 0) task.chapter = updates.chapter?.trim() || null;
+    if (updates.exercise !== void 0) task.exercise = updates.exercise?.trim() || null;
+    if (updates.page_numbers !== void 0) task.page_numbers = updates.page_numbers?.trim() || null;
+    if (updates.question_numbers !== void 0) task.question_numbers = updates.question_numbers?.trim() || null;
+    if (updates.instructions !== void 0) task.instructions = updates.instructions?.trim() || null;
+    if (updates.subject_id) {
+      const subj = this.subjects.get(updates.subject_id);
+      if (subj) {
+        task.subject_id = subj.id;
+        task.subject_name = subj.name;
+        task.subject_short_name = subj.short_name;
+        task.subject_code = subj.code;
+      }
+    }
+    task.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+    return { ...task };
+  }
+  async mergeTasksByOwner(actorId, sourceTaskId, targetTaskId, reason) {
+    const source = this.tasks.get(sourceTaskId);
+    const target = this.tasks.get(targetTaskId);
+    if (!source || !target) throw new Error("Source or target task not found");
+    source.merged_into_task_id = targetTaskId;
+    source.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+    for (const sub of this.submissions.values()) {
+      if (sub.task_id === sourceTaskId) {
+        sub.task_id = targetTaskId;
+      }
+    }
+    target.submission_count = Array.from(this.submissions.values()).filter(
+      (s) => s.task_id === targetTaskId
+    ).length;
+    target.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+    this.logAudit(actorId, "task_merged", "tasks", targetTaskId, { sourceTaskId }, { targetTaskId }, reason);
+    return { ...target };
+  }
+  async finaliseTaskByOwner(actorId, taskId, finalised) {
+    const task = this.tasks.get(taskId);
+    if (!task) throw new Error("Task not found");
+    task.status = finalised ? "finalised" : "awaiting_review";
+    task.finalised_by = finalised ? actorId : null;
+    task.finalised_at = finalised ? (/* @__PURE__ */ new Date()).toISOString() : null;
+    task.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+    return { ...task };
+  }
+  async createSubmission(input) {
+    const subId = crypto3.randomUUID();
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const contributor = this.students.get(input.contributorId);
+    const task = this.tasks.get(input.taskId);
+    const submission = {
+      id: subId,
+      task_id: input.taskId,
+      contributor_id: input.contributorId,
+      contributor_name: contributor?.display_name || "Student",
+      contributor_roll: contributor?.roll_number || "",
+      academic_date: input.academicDate,
+      notes: input.notes?.trim() || null,
+      confirmation_checked: true,
+      is_hidden: false,
+      hidden_reason: null,
+      submitted_at: now,
+      pages: []
+    };
+    const pages = [];
+    for (const p of input.pages) {
+      const pageId = crypto3.randomUUID();
+      const signedUrl = await this.storage.getSignedUrl("notebook-pages", p.storagePath, 3600);
+      const pageRecord = {
+        id: pageId,
+        submission_id: subId,
+        page_number: p.pageNumber,
+        storage_bucket: "notebook-pages",
+        storage_path: p.storagePath,
+        original_filename: p.originalFilename,
+        mime_type: p.mimeType,
+        file_size_bytes: p.fileSizeBytes,
+        width: p.width,
+        height: p.height,
+        rotation: p.rotation,
+        created_at: now,
+        signed_url: signedUrl
+      };
+      this.submissionPages.set(pageId, pageRecord);
+      pages.push(pageRecord);
+    }
+    submission.pages = pages;
+    this.submissions.set(subId, submission);
+    if (task) {
+      task.submission_count = (task.submission_count || 0) + 1;
+      task.total_pages_uploaded = (task.total_pages_uploaded || 0) + pages.length;
+      task.updated_at = now;
+      for (const p of pages) {
+        const slot = Array.from(this.notebookSelections.values()).find(
+          (s) => s.task_id === task.id && s.slot_number === p.page_number && !s.selected_submission_page_id
+        );
+        if (slot) {
+          slot.selected_submission_page_id = p.id;
+          slot.slot_status = "awaiting_review";
+          slot.selected_page = { ...p };
+          slot.updated_at = now;
+        }
+      }
+    }
+    return submission;
+  }
+  async listSubmissions(filters, isOwner) {
+    let list = Array.from(this.submissions.values());
+    if (!isOwner || !filters.includeHidden) {
+      list = list.filter((s) => !s.is_hidden);
+    }
+    if (filters.contributorId) {
+      list = list.filter((s) => s.contributor_id === filters.contributorId);
+    }
+    if (filters.academicDate) {
+      list = list.filter((s) => s.academic_date === filters.academicDate);
+    }
+    return list.sort((a, b) => b.submitted_at.localeCompare(a.submitted_at));
+  }
+  async moderateSubmissionByOwner(actorId, submissionId, updates) {
+    const sub = this.submissions.get(submissionId);
+    if (!sub) throw new Error("Submission not found");
+    sub.is_hidden = updates.is_hidden;
+    sub.hidden_reason = updates.hidden_reason?.trim() || null;
+    return { ...sub };
+  }
+  async deleteSubmissionByOwner(actorId, submissionId, reason) {
+    const sub = this.submissions.get(submissionId);
+    if (!sub) return;
+    for (const p of sub.pages || []) {
+      this.submissionPages.delete(p.id);
+      await this.storage.deleteObject("notebook-pages", p.storage_path).catch(() => {
+      });
+    }
+    this.submissions.delete(submissionId);
+    this.logAudit(actorId, "submission_deleted", "submissions", submissionId, null, null, reason);
+  }
+  async selectNotebookPage(actorId, actorRole, taskId, slotNumber, input) {
+    let slot = Array.from(this.notebookSelections.values()).find(
+      (s) => s.task_id === taskId && s.slot_number === slotNumber
+    );
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    if (!slot) {
+      const slotId = crypto3.randomUUID();
+      slot = {
+        id: slotId,
+        task_id: taskId,
+        slot_number: slotNumber,
+        selected_submission_page_id: input.submissionPageId ?? null,
+        rotation_override: input.rotationOverride || 0,
+        slot_status: input.slotStatus || "selected",
+        include_in_compilation: input.includeInCompilation !== void 0 ? input.includeInCompilation : true,
+        selected_by: actorId,
+        selected_by_name: this.students.get(actorId)?.display_name || "Member",
+        note: input.note?.trim() || null,
+        updated_at: now,
+        alternatives: [],
+        version_history: []
+      };
+      this.notebookSelections.set(slotId, slot);
+    } else {
+      if (input.submissionPageId !== void 0) slot.selected_submission_page_id = input.submissionPageId;
+      if (input.rotationOverride !== void 0) slot.rotation_override = input.rotationOverride;
+      if (input.slotStatus) slot.slot_status = input.slotStatus;
+      if (input.includeInCompilation !== void 0) slot.include_in_compilation = input.includeInCompilation;
+      if (input.note !== void 0) slot.note = input.note?.trim() || null;
+      slot.selected_by = actorId;
+      slot.selected_by_name = this.students.get(actorId)?.display_name || "Member";
+      slot.updated_at = now;
+    }
+    if (slot.selected_submission_page_id) {
+      const page = this.submissionPages.get(slot.selected_submission_page_id);
+      if (page) {
+        slot.selected_page = { ...page };
+      }
+    } else {
+      slot.selected_page = null;
+    }
+    return { ...slot };
+  }
+  async addNotebookSlot(actorId, taskId, note) {
+    const existing = Array.from(this.notebookSelections.values()).filter((s) => s.task_id === taskId);
+    const maxSlot = existing.reduce((max, s) => Math.max(max, s.slot_number), 0);
+    const nextSlot = maxSlot + 1;
+    const slotId = crypto3.randomUUID();
+    const slot = {
+      id: slotId,
+      task_id: taskId,
+      slot_number: nextSlot,
+      selected_submission_page_id: null,
+      rotation_override: 0,
+      slot_status: "awaiting_review",
+      include_in_compilation: true,
+      selected_by: actorId,
+      selected_by_name: this.students.get(actorId)?.display_name || "Owner",
+      note: note?.trim() || null,
+      updated_at: (/* @__PURE__ */ new Date()).toISOString(),
+      alternatives: [],
+      version_history: []
+    };
+    this.notebookSelections.set(slotId, slot);
+    return slot;
+  }
+  async reorderNotebookSlots(actorId, taskId, orderedSelectionIds) {
+    const result = [];
+    let idx = 1;
+    for (const id of orderedSelectionIds) {
+      const slot = this.notebookSelections.get(id);
+      if (slot && slot.task_id === taskId) {
+        slot.slot_number = idx++;
+        slot.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+        result.push({ ...slot });
+      }
+    }
+    return result;
+  }
+  async restorePageVersion(actorId, versionHistoryId, reason) {
+    const history = this.versionHistory.find((h) => h.id === versionHistoryId);
+    if (!history) throw new Error("Version history record not found");
+    return this.selectNotebookPage(actorId, "owner", history.task_id, history.slot_number, {
+      submissionPageId: history.previous_submission_page_id,
+      rotationOverride: history.previous_rotation,
+      actionType: "restore",
+      reason: reason || "Restored previous version"
+    });
+  }
+  async createReport(input) {
+    const reportId = crypto3.randomUUID();
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const reporter = this.students.get(input.reportedBy);
+    const task = this.tasks.get(input.taskId);
+    const report = {
+      id: reportId,
+      task_id: input.taskId,
+      task_title: task?.title || "Class 5 Task",
+      subject_name: task?.subject_name || "Subject",
+      submission_id: input.submissionId,
+      submission_page_id: input.submissionPageId ?? null,
+      reported_by: input.reportedBy,
+      reported_by_name: reporter?.display_name || "Student",
+      reason_category: input.reasonCategory,
+      details: input.details.trim(),
+      status: "open",
+      owner_note: null,
+      reviewed_by: null,
+      reviewed_at: null,
+      created_at: now
+    };
+    this.reports.set(reportId, report);
+    return report;
+  }
+  async listReports(requesterId, isOwner) {
+    let list = Array.from(this.reports.values());
+    if (!isOwner) {
+      list = list.filter((r) => r.reported_by === requesterId);
+    }
+    return list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+  async reviewReportByOwner(actorId, reportId, updates) {
+    const report = this.reports.get(reportId);
+    if (!report) throw new Error("Report not found");
+    report.status = updates.status;
+    report.owner_note = updates.owner_note?.trim() || null;
+    report.reviewed_by = actorId;
+    report.reviewed_at = (/* @__PURE__ */ new Date()).toISOString();
+    return { ...report };
+  }
+  async buildPdfCompilationPayload(params) {
+    const subject = params.subjectId ? this.subjects.get(params.subjectId) || null : null;
+    const nowIst = formatIstTimestamp((/* @__PURE__ */ new Date()).toISOString());
+    return {
+      pdfType: params.pdfType,
+      title: subject ? `${subject.name} Notebook` : "Class 5 Daily Notebook",
+      className: this.classRecord.name,
+      academicDate: params.academicDate || null,
+      subjectName: subject?.name || null,
+      nextVersionNumber: 1,
+      generatedAtIst: nowIst,
+      entries: [],
+      warnings: [],
+      totalSelectedPages: 0,
+      totalMissingPages: 0
+    };
+  }
+  async savePublishedPdfArchive(input) {
+    const id = crypto3.randomUUID();
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const storagePath = `pdf-archives/class5/${id}.pdf`;
+    await this.storage.uploadObject("pdf-archives", storagePath, input.pdfBuffer, "application/pdf");
+    const downloadUrl = await this.storage.getSignedUrl("pdf-archives", storagePath, 86400);
+    const archive = {
+      id,
+      class_id: this.classRecord.id,
+      pdf_type: input.pdfType,
+      subject_id: input.subjectId ?? null,
+      academic_date: input.academicDate ?? null,
+      title: input.title,
+      version_number: 1,
+      status: "published",
+      storage_bucket: "pdf-archives",
+      storage_path: storagePath,
+      file_size_bytes: input.pdfBuffer.length,
+      page_count: input.pageCount,
+      task_count: input.taskCount,
+      missing_pages_count: input.missingPagesCount,
+      generation_warnings: input.generationWarnings,
+      generated_by: input.actorId,
+      generated_by_name: this.students.get(input.actorId)?.display_name || "Owner",
+      signed_url: downloadUrl,
+      published_at: now,
+      created_at: now
+    };
+    this.pdfArchives.set(id, archive);
+    return archive;
+  }
+  async listPdfArchives(isOwner) {
+    let list = Array.from(this.pdfArchives.values());
+    if (!isOwner) {
+      list = list.filter((p) => p.status === "published");
+    }
+    return list.sort((a, b) => b.published_at.localeCompare(a.published_at));
+  }
+  async updatePdfArchiveStatus(actorId, archiveId, status) {
+    const archive = this.pdfArchives.get(archiveId);
+    if (!archive) throw new Error("PDF archive not found");
+    archive.status = status;
+    return { ...archive };
+  }
+  async listAuditLogs(limit = 120) {
+    return this.auditLogs.slice(0, limit);
+  }
+};
+
+// server/db/sqliteAdapter.ts
+import crypto4 from "node:crypto";
+import fs2 from "node:fs";
+import { createRequire } from "node:module";
+import path3 from "node:path";
+var DatabaseSyncClass = null;
+try {
+  const req = createRequire(import.meta.url);
+  const sqlite = req("node:sqlite");
+  DatabaseSyncClass = sqlite.DatabaseSync;
+} catch {
+  DatabaseSyncClass = null;
+}
+function isSqliteSupported() {
+  return typeof DatabaseSyncClass === "function";
+}
+var DEFAULT_SUBJECTS2 = [
   { name: "English", short_name: "English", code: "ENG", sort_order: 1 },
   {
     name: "EVS / TWAU \u2014 The World Around Us",
@@ -533,15 +1327,25 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
     }
   }
   constructor(storage, missingEnvVars, dbFilePath, options) {
+    if (!DatabaseSyncClass) {
+      throw new Error("Native SQLite is not supported in this Node.js runtime.");
+    }
     this.storage = storage;
     this.missingEnvVars = missingEnvVars;
     this.supabaseSchemaPending = Boolean(options?.supabaseSchemaPending);
     this.supabaseSchemaMessage = options?.supabaseSchemaMessage ?? null;
     const resolvedDbPath = dbFilePath || _SqliteClassworkRepository.resolveDefaultDbPath();
-    fs2.mkdirSync(path3.dirname(resolvedDbPath), { recursive: true });
-    this.db = new DatabaseSync(resolvedDbPath);
-    this.db.exec("PRAGMA foreign_keys = ON;");
-    this.db.exec("PRAGMA journal_mode = WAL;");
+    try {
+      fs2.mkdirSync(path3.dirname(resolvedDbPath), { recursive: true });
+      this.db = new DatabaseSyncClass(resolvedDbPath);
+    } catch {
+      this.db = new DatabaseSyncClass(":memory:");
+    }
+    try {
+      this.db.exec("PRAGMA foreign_keys = ON;");
+      this.db.exec("PRAGMA journal_mode = WAL;");
+    } catch {
+    }
     this.initializeSchema();
     this.ensureSeedStructure();
     this.syncEnvOwnerIfConfigured();
@@ -742,7 +1546,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     let cls = this.db.prepare("SELECT id FROM classes LIMIT 1").get();
     if (!cls) {
-      const classId = crypto3.randomUUID();
+      const classId = crypto4.randomUUID();
       const inviteCode = process.env.CLASS_INVITE_CODE?.trim() || "KVS5E-NX26";
       this.db.prepare(
         `INSERT INTO classes (id, name, description, invite_code, academic_year, timezone, created_at, updated_at)
@@ -763,8 +1567,8 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
       `INSERT OR IGNORE INTO subjects (id, class_id, name, short_name, code, sort_order, is_active, created_at)
        VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
     );
-    for (const s of DEFAULT_SUBJECTS) {
-      insertSubject.run(crypto3.randomUUID(), cls.id, s.name, s.short_name, s.code, s.sort_order, now);
+    for (const s of DEFAULT_SUBJECTS2) {
+      insertSubject.run(crypto4.randomUUID(), cls.id, s.name, s.short_name, s.code, s.sort_order, now);
     }
   }
   getMeta(key) {
@@ -790,7 +1594,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
     if (!ownerPassword) return;
     const ownerEmail = (process.env.OWNER_EMAIL?.trim() || "classwork.admin@gmail.com").toLowerCase();
     const displayName = process.env.OWNER_DISPLAY_NAME?.trim() || "Nishant singh";
-    const envDigest = crypto3.createHash("sha256").update(`${ownerEmail}:${ownerPassword}`).digest("hex");
+    const envDigest = crypto4.createHash("sha256").update(`${ownerEmail}:${ownerPassword}`).digest("hex");
     const savedDigest = this.getMeta("owner_env_secret_digest");
     const existingOwner = this.db.prepare("SELECT id, email, display_name FROM students WHERE role = 'owner' LIMIT 1").get();
     if (!existingOwner) {
@@ -802,7 +1606,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
              WHERE id = ?`
         ).run(displayName, ownerEmail, hashPassword(ownerPassword), now, existingByEmail.id);
       } else {
-        const ownerId = crypto3.randomUUID();
+        const ownerId = crypto4.randomUUID();
         this.db.prepare(
           `INSERT INTO students (id, class_id, display_name, roll_number, email, password_hash, role, status, created_at, updated_at)
              VALUES (?, ?, ?, 'OWNER', ?, ?, 'owner', 'approved', ?, ?)`
@@ -831,7 +1635,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
       `INSERT INTO audit_logs (id, actor_id, action, entity_type, entity_id, previous_value, new_value, note, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      crypto3.randomUUID(),
+      crypto4.randomUUID(),
       actorId,
       action,
       entityType,
@@ -939,7 +1743,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
            WHERE id = ?`
       ).run(displayName, normalizedEmail, hashPassword(input.password), now, ownerId);
     } else {
-      ownerId = crypto3.randomUUID();
+      ownerId = crypto4.randomUUID();
       this.db.prepare(
         `INSERT INTO students (id, class_id, display_name, roll_number, email, password_hash, role, status, created_at, updated_at)
            VALUES (?, ?, ?, 'OWNER', ?, ?, 'owner', 'approved', ?, ?)`
@@ -967,7 +1771,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
       throw new Error(`Roll number "${normalizedRoll}" is already registered in Class 5.`);
     }
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const studentId = crypto3.randomUUID();
+    const studentId = crypto4.randomUUID();
     this.db.prepare(
       `INSERT INTO students (id, class_id, display_name, roll_number, email, password_hash, role, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, NULL, ?, 'student', 'pending', ?, ?)`
@@ -1026,7 +1830,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
       if (envOwnerEmail && normalizedEmail === envOwnerEmail && !await this.hasOwnerAccount()) {
         const cls = await this.getClassRecord();
         const now = (/* @__PURE__ */ new Date()).toISOString();
-        const ownerId = crypto3.randomUUID();
+        const ownerId = crypto4.randomUUID();
         const ownerName = process.env.OWNER_DISPLAY_NAME?.trim() || input.name?.trim() || "Sangrah Owner";
         this.db.prepare(
           `INSERT INTO students (id, firebase_uid, class_id, display_name, roll_number, email, password_hash, role, status, created_at, updated_at)
@@ -1037,7 +1841,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
           cls.id,
           ownerName,
           normalizedEmail,
-          hashPassword(crypto3.randomBytes(24).toString("hex")),
+          hashPassword(crypto4.randomBytes(24).toString("hex")),
           now,
           now
         );
@@ -1062,7 +1866,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
       throw new Error(`Roll number "${normalizedRoll}" is already registered in Class 5E.`);
     }
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const studentId = crypto3.randomUUID();
+    const studentId = crypto4.randomUUID();
     this.db.prepare(
       `INSERT INTO students (id, firebase_uid, class_id, display_name, roll_number, email, password_hash, role, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'student', 'pending', ?, ?)`
@@ -1073,7 +1877,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
       input.displayName.trim(),
       normalizedRoll,
       input.email?.trim().toLowerCase() || null,
-      hashPassword(crypto3.randomBytes(24).toString("hex")),
+      hashPassword(crypto4.randomBytes(24).toString("hex")),
       now,
       now
     );
@@ -1346,7 +2150,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
        VALUES (?, ?, ?, NULL, 0, 'awaiting_review', 1, NULL, NULL, ?)`
     );
     for (let slot = currentMax + 1; slot <= minSlots; slot++) {
-      insertSlot.run(crypto3.randomUUID(), taskId, slot, now);
+      insertSlot.run(crypto4.randomUUID(), taskId, slot, now);
     }
   }
   recomputeTaskStatus(taskId) {
@@ -1538,7 +2342,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
     return results;
   }
   async createTask(input) {
-    const id = crypto3.randomUUID();
+    const id = crypto4.randomUUID();
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const expectedPages = Math.max(1, Math.min(50, input.expectedPageCount || 1));
     this.db.prepare(
@@ -1685,7 +2489,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
     }
     const taskExists = this.db.prepare("SELECT id, expected_page_count FROM tasks WHERE id = ?").get(input.taskId);
     if (!taskExists) throw new Error("Selected task does not exist.");
-    const submissionId = crypto3.randomUUID();
+    const submissionId = crypto4.randomUUID();
     const now = (/* @__PURE__ */ new Date()).toISOString();
     this.db.prepare(
       `INSERT INTO submissions (id, task_id, contributor_id, academic_date, notes, confirmation_checked, is_hidden, submitted_at)
@@ -1705,7 +2509,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
     );
     for (const p of input.pages) {
       insertPage.run(
-        crypto3.randomUUID(),
+        crypto4.randomUUID(),
         submissionId,
         p.pageNumber,
         p.storageBucket,
@@ -1825,7 +2629,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
            (id, selection_id, task_id, slot_number, previous_submission_page_id, new_submission_page_id, previous_rotation, new_rotation, action_type, changed_by, reason, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'student_suggestion', ?, ?, ?)`
       ).run(
-        crypto3.randomUUID(),
+        crypto4.randomUUID(),
         selectionId,
         taskId,
         slotNumber,
@@ -1869,7 +2673,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
          (id, selection_id, task_id, slot_number, previous_submission_page_id, new_submission_page_id, previous_rotation, new_rotation, action_type, changed_by, reason, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      crypto3.randomUUID(),
+      crypto4.randomUUID(),
       selectionId,
       taskId,
       slotNumber,
@@ -1911,7 +2715,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
     const row = this.db.prepare("SELECT MAX(slot_number) AS max_slot FROM notebook_page_selections WHERE task_id = ?").get(taskId);
     const nextSlot = Number(row.max_slot ?? 0) + 1;
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const id = crypto3.randomUUID();
+    const id = crypto4.randomUUID();
     this.db.prepare(
       `INSERT INTO notebook_page_selections
          (id, task_id, slot_number, selected_submission_page_id, rotation_override, slot_status, include_in_compilation, selected_by, note, updated_at)
@@ -1960,7 +2764,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
     );
   }
   async createReport(input) {
-    const id = crypto3.randomUUID();
+    const id = crypto4.randomUUID();
     const now = (/* @__PURE__ */ new Date()).toISOString();
     this.db.prepare(
       `INSERT INTO reports (id, task_id, submission_id, submission_page_id, reported_by, reason_category, details, status, created_at)
@@ -2137,7 +2941,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
            AND COALESCE(subject_id, '') = COALESCE(?, '')`
     ).get(input.pdfType, input.academicDate ?? null, input.subjectId ?? null);
     const versionNumber = Number(versionRow.max_ver ?? 0) + 1;
-    const id = crypto3.randomUUID();
+    const id = crypto4.randomUUID();
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const safeSlug = `${input.pdfType}_v${versionNumber}_${id.slice(0, 8)}.pdf`;
     const storagePath = `class5/${safeSlug}`;
@@ -2264,7 +3068,7 @@ var SqliteClassworkRepository = class _SqliteClassworkRepository {
 };
 
 // server/db/supabaseAdapter.ts
-import crypto4 from "node:crypto";
+import crypto5 from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 function syntheticStudentEmail(rollNumber) {
   const safe = rollNumber.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -3367,7 +4171,7 @@ var SupabaseClassworkRepository = class {
       (a) => a.pdf_type === input.pdfType && (a.academic_date ?? null) === (input.academicDate ?? null) && (a.subject_id ?? null) === (input.subjectId ?? null)
     );
     const versionNumber = sameScope.reduce((m, a) => Math.max(m, a.version_number), 0) + 1;
-    const storagePath = `class5/${input.pdfType}_v${versionNumber}_${crypto4.randomUUID().slice(0, 8)}.pdf`;
+    const storagePath = `class5/${input.pdfType}_v${versionNumber}_${crypto5.randomUUID().slice(0, 8)}.pdf`;
     await this.storage.uploadObject("pdf-archives", storagePath, input.pdfBuffer, "application/pdf");
     for (const prev of sameScope.filter((a) => a.status === "published")) {
       await this.admin.from("daily_pdf_archives").update({ status: "archived" }).eq("id", prev.id);
@@ -3459,6 +4263,16 @@ var SupabaseClassworkRepository = class {
 // server/db/index.ts
 var cachedServices = null;
 var initPromise = null;
+function createFallbackRepository(storage, missingEnvVars, options) {
+  if (isSqliteSupported()) {
+    try {
+      return new SqliteClassworkRepository(storage, missingEnvVars, void 0, options);
+    } catch (err) {
+      console.warn("[Sangrah] SQLite repository initialization error, using in-memory archive:", err);
+    }
+  }
+  return new InMemoryClassworkRepository(storage, missingEnvVars, options);
+}
 async function initializeBackendServices() {
   const supabaseUrl = process.env.SUPABASE_URL?.trim();
   const supabaseAnonKey = process.env.SUPABASE_ANON_KEY?.trim();
@@ -3486,10 +4300,10 @@ async function initializeBackendServices() {
         return cachedServices;
       }
       console.warn(
-        `[Sangrah] Supabase credentials detected, but required database schema is not yet applied (${schemaCheck.reason}). Falling back cleanly to Local SQLite until supabase/migrations/0001_initial_schema.sql is executed.`
+        `[Sangrah] Supabase credentials detected, but required database schema is not yet applied (${schemaCheck.reason}). Falling back cleanly to local/memory archive until schema migration is executed.`
       );
       const localStorage = new LocalPrivateStorageService();
-      const localRepo = new SqliteClassworkRepository(localStorage, [], void 0, {
+      const localRepo = createFallbackRepository(localStorage, [], {
         supabaseSchemaPending: true,
         supabaseSchemaMessage: schemaCheck.reason ?? null
       });
@@ -3498,10 +4312,10 @@ async function initializeBackendServices() {
     } catch (err) {
       const reason = err instanceof Error ? err.message : "Unable to connect to Supabase";
       console.warn(
-        `[Sangrah] Supabase initialization check failed (${reason}). Falling back cleanly to Local SQLite.`
+        `[Sangrah] Supabase initialization check failed (${reason}). Falling back cleanly to local/memory archive.`
       );
       const localStorage = new LocalPrivateStorageService();
-      const localRepo = new SqliteClassworkRepository(localStorage, [], void 0, {
+      const localRepo = createFallbackRepository(localStorage, [], {
         supabaseSchemaPending: true,
         supabaseSchemaMessage: reason
       });
@@ -3510,7 +4324,7 @@ async function initializeBackendServices() {
     }
   }
   const storage = new LocalPrivateStorageService();
-  const repo = new SqliteClassworkRepository(storage, missingEnvVars);
+  const repo = createFallbackRepository(storage, missingEnvVars);
   cachedServices = { repo, storage, mode: "local_sqlite" };
   return cachedServices;
 }
@@ -3524,7 +4338,7 @@ async function ensureBackendServices() {
 function getBackendServices() {
   if (cachedServices) return cachedServices;
   const storage = new LocalPrivateStorageService();
-  const repo = new SqliteClassworkRepository(storage, []);
+  const repo = createFallbackRepository(storage, []);
   return { repo, storage, mode: "local_sqlite" };
 }
 
@@ -3655,6 +4469,15 @@ function createApiApp() {
   const app = express();
   app.set("trust proxy", 1);
   app.use(express.json({ limit: "2mb" }));
+  app.use((req, _res, next) => {
+    if (!req.url.startsWith("/api")) {
+      req.url = "/api" + (req.url.startsWith("/") ? req.url : "/" + req.url);
+    }
+    next();
+  });
+  app.get(["/api", "/api/health", "/api/ping"], (_req, res) => {
+    res.json({ ok: true, app: "\u0938\u0902\u0917\u094D\u0930\u0939 (Sangrah) Class 5E Archive", status: "online" });
+  });
   app.use("/api", async (req, _res, next) => {
     try {
       await ensureBackendServices();
@@ -4159,7 +4982,7 @@ function createApiApp() {
           taskId = createdTask.id;
         }
         const uploadedPages = [];
-        const batchId = crypto5.randomUUID();
+        const batchId = crypto6.randomUUID();
         for (let idx = 0; idx < files.length; idx++) {
           const f = files[idx];
           const ext = extFromMime(f.mimetype);

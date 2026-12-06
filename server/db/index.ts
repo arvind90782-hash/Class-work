@@ -4,7 +4,8 @@ import {
   SupabasePrivateStorageService,
   type PrivateStorageService,
 } from '../storage';
-import { SqliteClassworkRepository } from './sqliteAdapter';
+import { InMemoryClassworkRepository } from './memoryAdapter';
+import { isSqliteSupported, SqliteClassworkRepository } from './sqliteAdapter';
 import { SupabaseClassworkRepository } from './supabaseAdapter';
 import type { ClassworkRepository } from './types';
 
@@ -16,6 +17,21 @@ export interface BackendServices {
 
 let cachedServices: BackendServices | null = null;
 let initPromise: Promise<BackendServices> | null = null;
+
+function createFallbackRepository(
+  storage: LocalPrivateStorageService,
+  missingEnvVars: string[],
+  options?: { supabaseSchemaPending?: boolean; supabaseSchemaMessage?: string | null }
+): ClassworkRepository {
+  if (isSqliteSupported()) {
+    try {
+      return new SqliteClassworkRepository(storage, missingEnvVars, undefined, options);
+    } catch (err) {
+      console.warn('[Sangrah] SQLite repository initialization error, using in-memory archive:', err);
+    }
+  }
+  return new InMemoryClassworkRepository(storage, missingEnvVars, options);
+}
 
 async function initializeBackendServices(): Promise<BackendServices> {
   const supabaseUrl = process.env.SUPABASE_URL?.trim();
@@ -48,10 +64,10 @@ async function initializeBackendServices(): Promise<BackendServices> {
       }
 
       console.warn(
-        `[Sangrah] Supabase credentials detected, but required database schema is not yet applied (${schemaCheck.reason}). Falling back cleanly to Local SQLite until supabase/migrations/0001_initial_schema.sql is executed.`
+        `[Sangrah] Supabase credentials detected, but required database schema is not yet applied (${schemaCheck.reason}). Falling back cleanly to local/memory archive until schema migration is executed.`
       );
       const localStorage = new LocalPrivateStorageService();
-      const localRepo = new SqliteClassworkRepository(localStorage, [], undefined, {
+      const localRepo = createFallbackRepository(localStorage, [], {
         supabaseSchemaPending: true,
         supabaseSchemaMessage: schemaCheck.reason ?? null,
       });
@@ -60,10 +76,10 @@ async function initializeBackendServices(): Promise<BackendServices> {
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'Unable to connect to Supabase';
       console.warn(
-        `[Sangrah] Supabase initialization check failed (${reason}). Falling back cleanly to Local SQLite.`
+        `[Sangrah] Supabase initialization check failed (${reason}). Falling back cleanly to local/memory archive.`
       );
       const localStorage = new LocalPrivateStorageService();
-      const localRepo = new SqliteClassworkRepository(localStorage, [], undefined, {
+      const localRepo = createFallbackRepository(localStorage, [], {
         supabaseSchemaPending: true,
         supabaseSchemaMessage: reason,
       });
@@ -73,7 +89,7 @@ async function initializeBackendServices(): Promise<BackendServices> {
   }
 
   const storage = new LocalPrivateStorageService();
-  const repo = new SqliteClassworkRepository(storage, missingEnvVars);
+  const repo = createFallbackRepository(storage, missingEnvVars);
   cachedServices = { repo, storage, mode: 'local_sqlite' };
   return cachedServices;
 }
@@ -90,6 +106,6 @@ export function getBackendServices(): BackendServices {
   if (cachedServices) return cachedServices;
   // Fallback if called synchronously before ensureBackendServices completes
   const storage = new LocalPrivateStorageService();
-  const repo = new SqliteClassworkRepository(storage, []);
+  const repo = createFallbackRepository(storage, []);
   return { repo, storage, mode: 'local_sqlite' };
 }

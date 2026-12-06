@@ -173,6 +173,11 @@ export function createApiApp(): express.Express {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
 
+  // Server health / heartbeat endpoint
+  app.get(['/api', '/api/health', '/api/ping'], (_req: Request, res: Response) => {
+    res.json({ ok: true, app: 'संग्रह (Sangrah) Class 5E Archive', status: 'online' });
+  });
+
   // Ensure backend services are schema-checked and owner-synced, then attach auth user
   app.use('/api', async (req: AuthenticatedRequest, _res, next) => {
     try {
