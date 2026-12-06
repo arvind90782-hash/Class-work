@@ -888,9 +888,11 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   }
 
   async listSubjects(): Promise<SubjectRecord[]> {
+    const cls = await this.getClassRecord();
     const { data, error } = await this.admin
       .from('subjects')
       .select('*')
+      .eq('class_id', cls.id)
       .order('sort_order', { ascending: true });
     if (error) throw new Error(error.message);
     return (data ?? []) as SubjectRecord[];
@@ -901,7 +903,13 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     subjectId: string,
     updates: { name?: string; short_name?: string; is_active?: boolean }
   ): Promise<SubjectRecord> {
-    const { data: prev } = await this.admin.from('subjects').select('*').eq('id', subjectId).single();
+    const cls = await this.getClassRecord();
+    const { data: prev } = await this.admin
+      .from('subjects')
+      .select('*')
+      .eq('id', subjectId)
+      .eq('class_id', cls.id)
+      .single();
     if (!prev) throw new Error('Subject not found');
     const { data, error } = await this.admin
       .from('subjects')
@@ -911,6 +919,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         is_active: updates.is_active !== undefined ? updates.is_active : prev.is_active,
       })
       .eq('id', subjectId)
+      .eq('class_id', cls.id)
       .select('*')
       .single();
     if (error || !data) throw new Error(error?.message || 'Failed to update subject');
