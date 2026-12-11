@@ -7,7 +7,7 @@ const submissionPageSchema = z.object({
   storagePath: z.string().trim().min(1).max(1024),
   originalFilename: z.string().trim().min(1).max(140),
   mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
-  fileSizeBytes: z.number().int().positive().max(15 * 1024 * 1024),
+  fileSizeBytes: z.number().int().positive().max(12 * 1024 * 1024),
   width: z.number().int().positive().max(20_000),
   height: z.number().int().positive().max(20_000),
   rotation: z.number().finite(),

@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import type { ApplicationDatabase } from './applicationDatabase.types.ts';
 import {
   LocalPrivateStorageService,
   SupabasePrivateStorageService,
@@ -57,7 +58,7 @@ async function initializeBackendServices(): Promise<BackendServices> {
     }
 
     if (missingEnvVars.length === 0 && supabaseUrl && supabaseAnonKey && supabaseServiceRoleKey) {
-      const adminClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
+      const adminClient = createClient<ApplicationDatabase>(supabaseUrl, supabaseServiceRoleKey, {
         auth: { autoRefreshToken: false, persistSession: false },
       });
       const storage = new SupabasePrivateStorageService(adminClient);

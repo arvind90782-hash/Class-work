@@ -29,7 +29,7 @@ test('database mapping always supplies matching legacy and canonical size column
 });
 
 test('submission page validation rejects missing, zero, fractional, or oversized file sizes', () => {
-  for (const fileSizeBytes of [undefined, null, 0, -1, 1.5, 15 * 1024 * 1024 + 1]) {
+  for (const fileSizeBytes of [undefined, null, 0, -1, 1.5, 12 * 1024 * 1024 + 1]) {
     assert.throws(() => validateSubmissionPages([{ ...validPage, fileSizeBytes }]));
   }
 });

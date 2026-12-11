@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createClient } from '@supabase/supabase-js';
+import type { Json } from './database.types.ts';
+import type { ApplicationDatabase } from './applicationDatabase.types.ts';
 import type {
   AccountStatus,
   AuditLogRecord,
@@ -41,15 +43,21 @@ import type {
   TaskFilterOptions,
 } from './types.ts';
 import { toSubmissionPageInsertRow, validateSubmissionPages } from './submissionPageValidation.ts';
+import { toPdfArchiveInsertRow, toReportInsertRow } from './databaseWritePayloads.ts';
 
 function syntheticStudentEmail(rollNumber: string): string {
   const safe = rollNumber.toLowerCase().replace(/[^a-z0-9]/g, '');
   return `roll-${safe}@class5.classwork.local`;
 }
 
+function asDatabaseJson(value: Record<string, unknown> | null): Json | null {
+  if (value === null) return null;
+  return JSON.parse(JSON.stringify(value)) as Json;
+}
+
 export class SupabaseClassworkRepository implements ClassworkRepository {
-  private readonly admin: SupabaseClient;
-  private readonly anon: SupabaseClient;
+  private readonly admin: SupabaseClient<ApplicationDatabase>;
+  private readonly anon: SupabaseClient<ApplicationDatabase>;
   private readonly storage: PrivateStorageService;
 
   constructor(
@@ -58,10 +66,10 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     supabaseServiceRoleKey: string,
     storage: PrivateStorageService
   ) {
-    this.admin = createClient(supabaseUrl, supabaseServiceRoleKey, {
+    this.admin = createClient<ApplicationDatabase>(supabaseUrl, supabaseServiceRoleKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
-    this.anon = createClient(supabaseUrl, supabaseAnonKey, {
+    this.anon = createClient<ApplicationDatabase>(supabaseUrl, supabaseAnonKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
     this.storage = storage;
@@ -116,15 +124,15 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       action,
       entity_type: entityType,
       entity_id: entityId,
-      previous_value: previousValue,
-      new_value: newValue,
+      previous_value: asDatabaseJson(previousValue),
+      new_value: asDatabaseJson(newValue),
       note: note ?? null,
     });
     if (auditError) throw new Error(`Unable to write audit event: ${auditError.message}`);
   }
 
   async verifySchemaReady(): Promise<{ ok: boolean; reason?: string }> {
-    const probes: Array<{ table: string; columns: string }> = [
+    const probes: Array<{ table: keyof ApplicationDatabase['public']['Tables']; columns: string }> = [
       { table: 'classes', columns: 'id, name, invite_code, academic_year, timezone' },
       { table: 'students', columns: 'id, auth_user_id, class_id, display_name, roll_number, email, contact, profile_photo_path, role, status' },
       { table: 'subjects', columns: 'id, class_id, name, short_name, code, sort_order, is_active' },
@@ -146,7 +154,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       try {
         const results = await Promise.all(
           probes.map(async (probe) => {
-            const { error } = await this.admin.from(probe.table).select(probe.columns).limit(1);
+            const { error } = await this.admin.from(probe.table).select(probe.columns as never).limit(1);
             if (error) {
               return `Supabase table "${probe.table}" is missing required columns (${error.message}). Run the required migrations in supabase/migrations in order.`;
             }
@@ -1101,6 +1109,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         toInsert.push({
           task_id: taskId,
           slot_number: slot,
+          page_number: slot,
           slot_status: 'awaiting_review',
           include_in_compilation: true,
         });
@@ -1349,7 +1358,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const { data, error } = await this.admin.rpc('admin_permanently_delete_task', {
       p_actor_id: actorId,
       p_task_id: taskId,
-      p_reason: reason ?? null,
+      p_reason: reason ?? undefined,
     });
     if (error) throw new Error(error.message);
     if (!data || typeof data !== 'object') throw new Error('Task deletion did not return a cleanup receipt. Apply migration 0005 first.');
@@ -1362,7 +1371,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const { data, error } = await this.admin.rpc('admin_permanently_delete_tasks', {
       p_actor_id: actorId,
       p_task_ids: uniqueIds,
-      p_reason: reason ?? null,
+      p_reason: reason ?? undefined,
     });
     if (error) throw new Error(error.message);
     if (!data || typeof data !== 'object') throw new Error('Bulk deletion did not return a cleanup receipt. Apply migration 0007 first.');
@@ -1589,7 +1598,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const { data, error } = await this.admin.rpc('admin_delete_submission', {
       p_actor_id: actorId,
       p_submission_id: submissionId,
-      p_reason: reason ?? null,
+      p_reason: reason ?? undefined,
     });
     if (error) {
       const functionUnavailable = error.code === 'PGRST202' || /function .*admin_delete_submission.*not found|could not find the function/i.test(error.message);
@@ -1642,7 +1651,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const { data, error } = await this.admin.rpc('admin_permanently_delete_submissions', {
       p_actor_id: actorId,
       p_submission_ids: uniqueIds,
-      p_reason: reason ?? null,
+      p_reason: reason ?? undefined,
     });
     if (error) throw new Error(error.message);
     if (!data || typeof data !== 'object') throw new Error('Bulk submission deletion did not return a cleanup receipt. Apply migration 0007 first.');
@@ -1764,6 +1773,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     await this.checkedWrite(() => this.admin.from('notebook_page_selections').insert({
       task_id: taskId,
       slot_number: nextSlot,
+      page_number: nextSlot,
       slot_status: 'missing',
       include_in_compilation: true,
       selected_by: actorId,
@@ -1831,14 +1841,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   }): Promise<ReportRecord> {
     const { data, error } = await this.admin
       .from('reports')
-      .insert({
-        task_id: input.taskId,
-        submission_id: input.submissionId,
-        submission_page_id: input.submissionPageId ?? null,
-        reported_by: input.reportedBy,
-        reason_category: input.reasonCategory,
-        details: input.details.trim(),
-      })
+      .insert(toReportInsertRow(input))
       .select('id')
       .single();
     if (error || !data) throw new Error(error?.message || 'Failed to submit report');
@@ -2035,23 +2038,23 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
 
     const { data, error } = await this.admin
       .from('daily_pdf_archives')
-      .insert({
-        class_id: cls.id,
-        pdf_type: input.pdfType,
-        subject_id: input.subjectId ?? null,
-        academic_date: input.academicDate ?? null,
-        title: input.title.trim(),
-        version_number: versionNumber,
+      .insert(toPdfArchiveInsertRow({
+        classId: cls.id,
+        pdfType: input.pdfType,
+        subjectId: input.subjectId,
+        academicDate: input.academicDate,
+        title: input.title,
+        version: versionNumber,
         status: 'published',
-        storage_bucket: 'pdf-archives',
-        storage_path: storagePath,
-        file_size_bytes: input.pdfBuffer.length,
-        page_count: input.pageCount,
-        task_count: input.taskCount,
-        missing_pages_count: input.missingPagesCount,
-        generation_warnings: input.generationWarnings,
-        generated_by: input.actorId,
-      })
+        storageBucket: 'pdf-archives',
+        storagePath,
+        fileSizeBytes: input.pdfBuffer.byteLength,
+        pageCount: input.pageCount,
+        taskCount: input.taskCount,
+        missingPagesCount: input.missingPagesCount,
+        generationWarnings: input.generationWarnings,
+        actorId: input.actorId,
+      }))
       .select('id')
       .single();
     if (error || !data) throw new Error(error?.message || 'Failed to publish PDF archive');

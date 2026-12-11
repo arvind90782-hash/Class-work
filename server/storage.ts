@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { ApplicationDatabase } from './db/applicationDatabase.types.ts';
 import { createSignedStorageUrl, resolveSafeStoragePath } from './security.ts';
 
 export interface PrivateStorageService {
@@ -99,9 +100,9 @@ export class LocalPrivateStorageService implements PrivateStorageService {
 }
 
 export class SupabasePrivateStorageService implements PrivateStorageService {
-  private readonly client: SupabaseClient;
+  private readonly client: SupabaseClient<ApplicationDatabase>;
 
-  constructor(client: SupabaseClient) {
+  constructor(client: SupabaseClient<ApplicationDatabase>) {
     this.client = client;
   }
 

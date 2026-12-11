@@ -13,7 +13,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/utils/academicDate.test.ts src/utils/notebookRules.test.ts src/utils/taskIntelligence.test.ts server/security.test.ts server/auth.test.ts server/memoryAdapter.test.ts server/db/submissionPageValidation.test.ts server/apiErrors.test.ts"
+    "test": "tsx --test src/utils/academicDate.test.ts src/utils/notebookRules.test.ts src/utils/taskIntelligence.test.ts server/security.test.ts server/auth.test.ts server/memoryAdapter.test.ts server/db/submissionPageValidation.test.ts server/db/databaseWritePayloads.test.ts server/apiErrors.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

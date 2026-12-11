@@ -1,5 +1,5 @@
 BEGIN;
-SELECT plan(10);
+SELECT plan(12);
 
 CREATE TEMP TABLE notebook_slot_compatibility_fixture (
   slot_number integer NOT NULL,
@@ -7,7 +7,8 @@ CREATE TEMP TABLE notebook_slot_compatibility_fixture (
   selected_submission_page_id uuid,
   submission_page_id uuid,
   slot_status text NOT NULL,
-  status text NOT NULL
+  status text NOT NULL,
+  note text
 );
 CREATE TRIGGER notebook_slot_fixture_compatibility
 BEFORE INSERT OR UPDATE ON pg_temp.notebook_slot_compatibility_fixture
@@ -59,6 +60,24 @@ SELECT is(
   (SELECT submission_page_id FROM pg_temp.notebook_slot_compatibility_fixture WHERE slot_number = 8),
   '00000000-0000-0000-0000-000000000008'::uuid,
   'legacy submission page reference mirrors canonical reference'
+);
+
+ALTER TABLE pg_temp.notebook_slot_compatibility_fixture DISABLE TRIGGER notebook_slot_fixture_compatibility;
+INSERT INTO pg_temp.notebook_slot_compatibility_fixture(
+  slot_number, page_number, slot_status, status, note
+) VALUES (9, 9, 'awaiting_review', 'finalised', 'preserve this discrepancy');
+ALTER TABLE pg_temp.notebook_slot_compatibility_fixture ENABLE TRIGGER notebook_slot_fixture_compatibility;
+UPDATE pg_temp.notebook_slot_compatibility_fixture SET note = 'unrelated edit'
+WHERE slot_number = 9;
+SELECT is(
+  (SELECT status FROM pg_temp.notebook_slot_compatibility_fixture WHERE slot_number = 9),
+  'finalised',
+  'unrelated edits preserve an existing conflicting legacy status'
+);
+SELECT is(
+  (SELECT slot_status FROM pg_temp.notebook_slot_compatibility_fixture WHERE slot_number = 9),
+  'awaiting_review',
+  'unrelated edits preserve an existing conflicting canonical status'
 );
 
 SELECT * FROM finish();
