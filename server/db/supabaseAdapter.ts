@@ -1282,6 +1282,65 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       for (const pg of sub.pages) pageById.set(pg.id, pg);
     }
 
+    // Also hydrate any selected pages imported from other tasks/submissions
+    const externalPageIds = [
+      ...new Set(
+        ((selRows ?? []) as Array<Record<string, unknown>>)
+          .map((s) => (s.selected_submission_page_id ? String(s.selected_submission_page_id) : ''))
+          .filter((id) => id && !pageById.has(id))
+      ),
+    ];
+    if (externalPageIds.length > 0) {
+      const { data: extPages, error: extErr } = await this.admin
+        .from('submission_pages')
+        .select('*')
+        .in('id', externalPageIds);
+      if (extErr) console.error('[getTaskDetail] Failed to load external pages:', extErr.message);
+
+      const extSubIds = [
+        ...new Set(((extPages ?? []) as Array<Record<string, unknown>>).map((p) => String(p.submission_id)).filter(Boolean)),
+      ];
+      const extSubMap = new Map<string, Record<string, unknown>>();
+      if (extSubIds.length > 0) {
+        const { data: extSubs } = await this.admin
+          .from('submissions')
+          .select('id, contributor_id, submitted_at, contributor:students!submissions_contributor_id_fkey(display_name, roll_number)')
+          .in('id', extSubIds);
+        for (const s of (extSubs ?? []) as Array<Record<string, unknown>>) {
+          extSubMap.set(String(s.id), s);
+        }
+      }
+
+      const extPaths = (extPages ?? [])
+        .map((p: Record<string, unknown>) => (p.storage_path ? String(p.storage_path) : ''))
+        .filter(Boolean);
+      const extUrls = await this.storage.getSignedUrls('notebook-pages', extPaths, 3600);
+      for (const p of (extPages ?? []) as Array<Record<string, unknown>>) {
+        const sub = extSubMap.get(String(p.submission_id)) || {};
+        const contributor = (sub.contributor as Record<string, unknown>) || {};
+        const path = String(p.storage_path ?? '');
+        pageById.set(String(p.id), {
+          id: String(p.id),
+          submission_id: String(p.submission_id),
+          page_number: Number(p.page_number),
+          storage_bucket: String(p.storage_bucket),
+          storage_path: path,
+          original_filename: String(p.original_filename),
+          mime_type: String(p.mime_type),
+          file_size_bytes: Number(p.file_size_bytes),
+          width: Number(p.width ?? 0),
+          height: Number(p.height ?? 0),
+          rotation: Number(p.rotation ?? 0),
+          created_at: String(p.created_at),
+          signed_url: extUrls[path] ?? '',
+          contributor_id: sub.contributor_id ? String(sub.contributor_id) : '',
+          contributor_name: String(contributor.display_name ?? 'Student'),
+          contributor_roll: String(contributor.roll_number ?? ''),
+          submitted_at: sub.submitted_at ? String(sub.submitted_at) : String(p.created_at),
+        });
+      }
+    }
+
     const histMap = new Map<string, PageVersionHistoryRecord[]>();
     for (const h of (histRows ?? []) as Array<Record<string, unknown>>) {
       const selId = String(h.selection_id);
@@ -2350,14 +2409,27 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       if (pageIds.length > 0) {
         const { data: pageRows, error: pageErr } = await this.admin
           .from('submission_pages')
-          .select(
-            'id, storage_path, mime_type, width, height, rotation, created_at, submission:submissions!submission_pages_submission_id_fkey(submitted_at, contributor:students!submissions_contributor_id_fkey(display_name, roll_number))'
-          )
+          .select('id, submission_id, storage_path, mime_type, width, height, rotation, created_at')
           .in('id', pageIds);
         if (pageErr) throw new Error(pageErr.message);
+
+        const subIds = [
+          ...new Set(((pageRows ?? []) as Array<Record<string, unknown>>).map((p) => String(p.submission_id)).filter(Boolean)),
+        ];
+        const subMap = new Map<string, Record<string, unknown>>();
+        if (subIds.length > 0) {
+          const { data: subRows } = await this.admin
+            .from('submissions')
+            .select('id, submitted_at, contributor:students!submissions_contributor_id_fkey(display_name, roll_number)')
+            .in('id', subIds);
+          for (const s of (subRows ?? []) as Array<Record<string, unknown>>) {
+            subMap.set(String(s.id), s);
+          }
+        }
+
         const storagePaths: string[] = [];
         for (const p of (pageRows ?? []) as Array<Record<string, unknown>>) {
-          pageMap.set(String(p.id), p);
+          pageMap.set(String(p.id), { ...p, submission: subMap.get(String(p.submission_id)) || {} });
           if (p.storage_path) storagePaths.push(String(p.storage_path));
         }
         Object.assign(signedUrlMap, await this.storage.getSignedUrls('notebook-pages', storagePaths, 3600));

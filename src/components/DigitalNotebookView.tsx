@@ -13,6 +13,7 @@ import {
   EyeOff,
   FileDown,
   Flag,
+  FolderSearch,
   GripVertical,
   History,
   ListOrdered,
@@ -24,6 +25,7 @@ import {
   Search,
   ShieldCheck,
   Upload,
+  X,
 } from 'lucide-react';
 import type {
   NotebookPageSelectionRecord,
@@ -32,6 +34,7 @@ import type {
   StudentProfile,
   SubjectRecord,
   SubmissionPageRecord,
+  SubmissionRecord,
   TaskRecord,
 } from '../types/classwork';
 import { api } from '../services/api';
@@ -100,6 +103,13 @@ export function DigitalNotebookView({
   const [dragOverSlotId, setDragOverSlotId] = useState<string | null>(null);
   const [reorderingLive, setReorderingLive] = useState(false);
   const [finalising, setFinalising] = useState(false);
+
+  // Pick from other uploads/tasks modal for filling missing or any slots
+  const [importPickerSlot, setImportPickerSlot] = useState<NotebookPageSelectionRecord | null>(null);
+  const [importSubmissions, setImportSubmissions] = useState<SubmissionRecord[]>([]);
+  const [importLoading, setImportLoading] = useState(false);
+  const [importSearch, setImportSearch] = useState('');
+  const [importAllSubjects, setImportAllSubjects] = useState(false);
 
   const [pdfStudioOpen, setPdfStudioOpen] = useState(false);
   const [lightbox, setLightbox] = useState<{
@@ -540,6 +550,22 @@ export function DigitalNotebookView({
       await loadReaderNotebook(selectedSubjectId, taskDetail.id);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to restore version');
+    }
+  }
+
+  async function openImportPicker(slot: NotebookPageSelectionRecord, allSubjects: boolean = false) {
+    setImportPickerSlot(slot);
+    setImportAllSubjects(allSubjects);
+    setImportLoading(true);
+    try {
+      const res = await api.listSubmissions(
+        allSubjects ? {} : { subjectId: taskDetail?.subject_id || selectedSubjectId }
+      );
+      setImportSubmissions(res.submissions);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to load uploads');
+    } finally {
+      setImportLoading(false);
     }
   }
 
@@ -1393,6 +1419,15 @@ export function DigitalNotebookView({
                             </button>
                             <button
                               type="button"
+                              disabled={isBusy}
+                              onClick={() => openImportPicker(slot, false)}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-[#E8E0D5] bg-white rounded-lg text-[#603132] hover:bg-[#FBF9F6]"
+                            >
+                              <FolderSearch className="w-3.5 h-3.5" />
+                              <span>Pick Other Upload</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() =>
                                 setExpandedHistorySlots((prev) => ({
                                   ...prev,
@@ -1471,9 +1506,20 @@ export function DigitalNotebookView({
                               </p>
                               <p className="text-xs text-slate-500 max-w-md mx-auto">
                                 {slot.alternatives.length > 0
-                                  ? 'Choose the clearest student-uploaded image from the alternatives below.'
-                                  : 'No student has uploaded a photo for this page slot yet.'}
+                                  ? 'Choose the clearest student-uploaded image from the alternatives below, or pick a photo from another task.'
+                                  : 'No student has uploaded a photo directly to this slot yet. You can import a photo from any other upload in this subject.'}
                               </p>
+                              <div className="pt-1">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => openImportPicker(slot, false)}
+                                  className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg"
+                                >
+                                  <FolderSearch className="w-3.5 h-3.5" />
+                                  <span>Pick Photo from Other Uploads</span>
+                                </button>
+                              </div>
                             </div>
                           )}
 
@@ -1742,6 +1788,139 @@ export function DigitalNotebookView({
           }}
         />
       ) : null}
+
+      {/* Pick Photo from Other Uploads / Tasks Modal */}
+      {importPickerSlot && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Pick photo for Page ${importPickerSlot.slot_number}`}
+              className="fixed inset-0 z-[100] bg-slate-950/70 flex items-center justify-center p-4"
+            >
+              <div className="bg-white rounded-2xl border border-[#E8E0D5] shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden">
+                <div className="px-5 py-4 border-b border-[#E8E0D5] bg-[#FBF9F6] flex items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-[#603132]">
+                      Pick Photo for Page {importPickerSlot.slot_number}
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Select any uploaded photo from other tasks or submissions to fill this page slot.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setImportPickerSlot(null)}
+                    aria-label="Close upload picker"
+                    className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-[#E8E0D5] bg-white text-slate-600 hover:bg-slate-50"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="px-5 py-3 border-b border-[#F2ECE3] flex flex-wrap items-center gap-3">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={importSearch}
+                      onChange={(e) => setImportSearch(e.target.value)}
+                      placeholder="Search by task title, student name, or date..."
+                      className="w-full min-h-[38px] pl-8 pr-3 py-1.5 text-xs border border-[#E8E0D5] rounded-lg bg-[#FBF9F6]"
+                    />
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={importAllSubjects}
+                      onChange={(e) => openImportPicker(importPickerSlot, e.target.checked)}
+                      className="h-4 w-4 accent-[#603132]"
+                    />
+                    <span>Show all subjects</span>
+                  </label>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-5">
+                  {importLoading ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+                      {[1, 2, 3].map((i) => (
+                        <div key={i} className="h-52 rounded-xl bg-slate-100 animate-pulse" />
+                      ))}
+                    </div>
+                  ) : (
+                    (() => {
+                      const q = importSearch.trim().toLowerCase();
+                      const candidates: Array<{ sub: SubmissionRecord; page: SubmissionPageRecord }> = [];
+                      for (const sub of importSubmissions) {
+                        const hay = `${sub.task_title ?? ''} ${sub.subject_name ?? ''} ${sub.contributor_name} ${sub.academic_date}`.toLowerCase();
+                        if (q && !hay.includes(q)) continue;
+                        for (const page of sub.pages) {
+                          if (!page.signed_url) continue;
+                          candidates.push({ sub, page });
+                        }
+                      }
+                      if (candidates.length === 0) {
+                        return (
+                          <p className="text-center text-sm text-slate-500 py-10">
+                            No matching uploaded photos found. Try checking &ldquo;Show all subjects&rdquo;.
+                          </p>
+                        );
+                      }
+                      return (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+                          {candidates.map(({ sub, page }) => (
+                            <div
+                              key={page.id}
+                              className="rounded-xl border border-[#E8E0D5] bg-white p-3 flex flex-col gap-2.5"
+                            >
+                              <div className="aspect-[4/3] rounded-lg bg-slate-50 border border-[#F2ECE3] overflow-hidden flex items-center justify-center">
+                                <img
+                                  src={page.signed_url}
+                                  alt={`${sub.task_title || 'Upload'} Pg ${page.page_number}`}
+                                  referrerPolicy="no-referrer"
+                                  style={{ transform: `rotate(${page.rotation}deg)` }}
+                                  className="max-h-full max-w-full object-contain"
+                                />
+                              </div>
+                              <div className="text-xs space-y-0.5">
+                                <p className="font-bold text-[#603132] truncate">
+                                  {sub.task_title || 'Classwork Upload'}
+                                </p>
+                                <p className="text-[11px] text-slate-500 truncate">
+                                  {sub.subject_short_name ? `${sub.subject_short_name} · ` : ''}
+                                  {formatAcademicDate(sub.academic_date)} · Pg {page.page_number}
+                                </p>
+                                <p className="text-[11px] text-slate-600 truncate">
+                                  {sub.contributor_name} (Roll {sub.contributor_roll})
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const slot = importPickerSlot;
+                                  setImportPickerSlot(null);
+                                  await handleSelectSlot(
+                                    slot,
+                                    page,
+                                    slot.selected_page ? 'replace' : 'select'
+                                  );
+                                }}
+                                className="mt-auto min-h-[34px] w-full px-3 py-1.5 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg"
+                              >
+                                Use for Page {importPickerSlot.slot_number}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()
+                  )}
+                </div>
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
     </div>
   );
 }
