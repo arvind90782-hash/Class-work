@@ -459,14 +459,6 @@ export function AdminPanelView({
           ) : null}
 
           <div className="rounded-xl border border-[#E8E0D5] bg-white overflow-x-auto">
-            {selectedTaskIds.length > 0 ? (
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E8E0D5] bg-[#FAF8F5] px-4 py-3">
-                <p className="text-xs font-medium text-[#603132]">{selectedTaskIds.length} task{selectedTaskIds.length === 1 ? '' : 's'} selected</p>
-                <button type="button" onClick={() => setConfirmBulkDeleteTasks(true)} disabled={selectedTaskIds.length > 100} className="min-h-[38px] inline-flex items-center justify-center gap-2 rounded-lg bg-red-700 px-3.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50">
-                  <Trash2 className="w-4 h-4" /> Permanently delete selected
-                </button>
-              </div>
-            ) : null}
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-[#E8E0D5] bg-slate-50/70 text-xs font-semibold text-slate-600">
@@ -734,6 +726,14 @@ export function AdminPanelView({
           </form>
 
           <div className="rounded-xl border border-[#E8E0D5] bg-white overflow-x-auto">
+            {selectedTaskIds.length > 0 ? (
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E8E0D5] bg-[#FAF8F5] px-4 py-3">
+                <p className="text-xs font-medium text-[#603132]">{selectedTaskIds.length} task{selectedTaskIds.length === 1 ? '' : 's'} selected</p>
+                <button type="button" onClick={() => setConfirmBulkDeleteTasks(true)} disabled={selectedTaskIds.length > 100} className="min-h-[38px] inline-flex items-center justify-center gap-2 rounded-lg bg-red-700 px-3.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50">
+                  <Trash2 className="w-4 h-4" /> Permanently delete selected
+                </button>
+              </div>
+            ) : null}
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-[#E8E0D5] bg-slate-50/70 text-xs font-semibold text-slate-600">

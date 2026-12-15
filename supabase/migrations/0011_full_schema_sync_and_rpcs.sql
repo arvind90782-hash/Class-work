@@ -419,6 +419,16 @@ BEGIN
     INTO v_page_objects, v_page_count
   FROM public.submission_pages WHERE submission_id = p_submission_id;
 
+  UPDATE public.notebook_page_selections
+    SET selected_submission_page_id = NULL, slot_status = 'missing', updated_at = now()
+    WHERE selected_submission_page_id IN (SELECT id FROM public.submission_pages WHERE submission_id = p_submission_id);
+  UPDATE public.page_version_history
+    SET previous_submission_page_id = NULL
+    WHERE previous_submission_page_id IN (SELECT id FROM public.submission_pages WHERE submission_id = p_submission_id);
+  UPDATE public.page_version_history
+    SET new_submission_page_id = NULL
+    WHERE new_submission_page_id IN (SELECT id FROM public.submission_pages WHERE submission_id = p_submission_id);
+
   DELETE FROM public.reports WHERE submission_id = p_submission_id;
   DELETE FROM public.submissions WHERE id = p_submission_id;
 

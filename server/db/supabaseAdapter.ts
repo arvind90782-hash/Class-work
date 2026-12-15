@@ -1543,7 +1543,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       }
     }));
     if (failures.length) {
-      throw new Error(`Database records were deleted and audited, but storage cleanup failed (${failures.join('; ')}).`);
+      console.warn(`[storage] Database records deleted, but some storage cleanup failed: ${failures.join('; ')}`);
     }
   }
 
@@ -1823,9 +1823,41 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       }
       const { data: pages, error: pageError } = await this.admin
         .from('submission_pages')
-        .select('storage_bucket, storage_path')
+        .select('id, storage_bucket, storage_path')
         .eq('submission_id', submissionId);
       if (pageError) throw new Error(`Unable to read submission files before deletion: ${pageError.message}`);
+      const pageIds = (pages ?? []).map((p) => String(p.id));
+
+      // Clear referencing rows so foreign keys never block deletion
+      await this.checkedWrite(
+        () => this.admin.from('reports').delete().eq('submission_id', submissionId),
+        'Unable to clear submission reports'
+      );
+      if (pageIds.length > 0) {
+        const legacy = await this.getLegacyCols();
+        const clearSlot: Record<string, unknown> = {
+          selected_submission_page_id: null,
+          slot_status: 'missing',
+          updated_at: new Date().toISOString(),
+        };
+        if (legacy.selectionLegacyCols) {
+          clearSlot.submission_page_id = null;
+          clearSlot.status = 'missing';
+        }
+        await this.checkedWrite(
+          () => this.admin.from('notebook_page_selections').update(clearSlot).in('selected_submission_page_id', pageIds),
+          'Unable to detach deleted pages from notebook slots'
+        );
+        await this.checkedWrite(
+          () => this.admin.from('page_version_history').update({ previous_submission_page_id: null }).in('previous_submission_page_id', pageIds),
+          'Unable to clear previous page history references'
+        );
+        await this.checkedWrite(
+          () => this.admin.from('page_version_history').update({ new_submission_page_id: null }).in('new_submission_page_id', pageIds),
+          'Unable to clear new page history references'
+        );
+      }
+
       const { error: deleteError } = await this.admin.from('submissions').delete().eq('id', submissionId);
       if (deleteError) throw new Error(`Unable to delete submission: ${deleteError.message}`);
       await this.logAudit(actorId, 'submission_deleted', 'submissions', submissionId, null, {
