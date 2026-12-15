@@ -78,6 +78,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
   private versionHistory: PageVersionHistoryRecord[] = [];
   private reports = new Map<string, ReportRecord>();
   private feedbacks = new Map<string, FeedbackRecord>();
+  private taskOrderBySubject = new Map<string, string[]>();
   private pdfArchives = new Map<string, PdfArchiveRecord>();
   private auditLogs: AuditLogRecord[] = [];
 
@@ -767,6 +768,28 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
 
     this.logAudit(actorId, 'task_merged', 'tasks', targetTaskId, { sourceTaskId }, { targetTaskId }, reason);
     return { ...target };
+  }
+
+  async reorderSubjectTasksByOwner(
+    actorId: string,
+    subjectId: string,
+    orderedTaskIds: string[]
+  ): Promise<TaskRecord[]> {
+    this.taskOrderBySubject.set(subjectId, [...new Set(orderedTaskIds)]);
+    this.logAudit(actorId, 'subject_tasks_reordered', 'subjects', subjectId, null, {
+      ordered_task_ids: orderedTaskIds,
+    });
+    const list = await this.listTasks({ subjectId }, true);
+    const order = this.taskOrderBySubject.get(subjectId) ?? [];
+    const pos = new Map(order.map((id, idx) => [id, idx]));
+    return list.sort((a, b) => {
+      const pa = pos.get(a.id);
+      const pb = pos.get(b.id);
+      if (pa !== undefined && pb !== undefined) return pa - pb;
+      if (pa !== undefined) return -1;
+      if (pb !== undefined) return 1;
+      return a.academic_date.localeCompare(b.academic_date);
+    });
   }
 
   async finaliseTaskByOwner(actorId: string, taskId: string, finalised: boolean): Promise<TaskRecord> {

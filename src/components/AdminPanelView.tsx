@@ -94,6 +94,10 @@ export function AdminPanelView({
   const [newSubjectName, setNewSubjectName] = useState('');
   const [newSubjectShort, setNewSubjectShort] = useState('');
   const [addingSubject, setAddingSubject] = useState(false);
+  const [editingSubjectId, setEditingSubjectId] = useState<string | null>(null);
+  const [editSubjName, setEditSubjName] = useState('');
+  const [editSubjShort, setEditSubjShort] = useState('');
+  const [savingSubject, setSavingSubject] = useState(false);
 
   // Confirmation dialog for destructive deletion
   const [confirmDeleteSub, setConfirmDeleteSub] = useState<SubmissionRecord | null>(null);
@@ -1023,7 +1027,7 @@ export function AdminPanelView({
                   setAddingSubject(false);
                 }
               }}
-              className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-2"
             >
               <input
                 type="text"
@@ -1053,22 +1057,90 @@ export function AdminPanelView({
             </form>
             <div className="divide-y divide-[#F2ECE3] border-t border-[#F2ECE3]">
               {subjects.map((s) => (
-                <div key={s.id} className="py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-medium text-[#603132]">{s.name}</p>
-                    <p className="text-xs text-slate-500 font-mono">{s.code} · {s.short_name}</p>
+                <div key={s.id} className="py-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-medium text-[#603132]">{s.name}</p>
+                      <p className="text-xs text-slate-500 font-mono">{s.code} · {s.short_name}</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (editingSubjectId === s.id) {
+                            setEditingSubjectId(null);
+                          } else {
+                            setEditingSubjectId(s.id);
+                            setEditSubjName(s.name);
+                            setEditSubjShort(s.short_name);
+                          }
+                        }}
+                        className="min-h-[34px] inline-flex items-center gap-1 px-2.5 text-xs font-medium text-[#603132] border border-[#E8E0D5] rounded-lg hover:bg-[#FBF9F6]"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>{editingSubjectId === s.id ? 'Cancel' : 'Edit'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.updateSubject(s.id, { is_active: !s.is_active });
+                          await onRefreshSubjects();
+                          onToast('success', `${s.short_name} updated.`);
+                        }}
+                        className="min-h-[34px] px-2.5 text-xs font-medium text-slate-600 border border-[#E8E0D5] rounded-lg hover:bg-slate-50"
+                      >
+                        {s.is_active ? 'Active' : 'Inactive'}
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await api.updateSubject(s.id, { is_active: !s.is_active });
-                      await onRefreshSubjects();
-                      onToast('success', `${s.short_name} updated.`);
-                    }}
-                    className="min-h-[34px] px-2.5 text-xs font-medium text-slate-600 border border-[#E8E0D5] rounded-lg hover:bg-slate-50"
-                  >
-                    {s.is_active ? 'Active' : 'Inactive'}
-                  </button>
+                  {editingSubjectId === s.id ? (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        setSavingSubject(true);
+                        try {
+                          await api.updateSubject(s.id, {
+                            name: editSubjName.trim(),
+                            short_name: editSubjShort.trim(),
+                          });
+                          setEditingSubjectId(null);
+                          await onRefreshSubjects();
+                          onToast('success', 'Subject details updated.');
+                        } catch (err) {
+                          onToast('error', err instanceof Error ? err.message : 'Failed to update subject');
+                        } finally {
+                          setSavingSubject(false);
+                        }
+                      }}
+                      className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1"
+                    >
+                      <input
+                        type="text"
+                        required
+                        minLength={2}
+                        value={editSubjName}
+                        onChange={(e) => setEditSubjName(e.target.value)}
+                        placeholder="Subject name"
+                        className="min-h-[34px] px-2.5 text-xs border border-[#E8E0D5] rounded-lg bg-[#FBF9F6]"
+                      />
+                      <input
+                        type="text"
+                        required
+                        minLength={1}
+                        value={editSubjShort}
+                        onChange={(e) => setEditSubjShort(e.target.value)}
+                        placeholder="Short name"
+                        className="min-h-[34px] px-2.5 text-xs border border-[#E8E0D5] rounded-lg bg-[#FBF9F6]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingSubject}
+                        className="min-h-[34px] px-3 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg disabled:opacity-50"
+                      >
+                        {savingSubject ? 'Saving…' : 'Save Subject'}
+                      </button>
+                    </form>
+                  ) : null}
                 </div>
               ))}
             </div>

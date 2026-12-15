@@ -1197,6 +1197,30 @@ export function createApiApp(): express.Express {
     }
   );
 
+  app.put(
+    '/api/notebook/subjects/:subjectId/tasks/reorder',
+    requireOwner,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const schema = z.object({ orderedTaskIds: z.array(z.string().uuid()).min(1) });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid task order list.' });
+          return;
+        }
+        const { repo } = getBackendServices();
+        const tasks = await repo.reorderSubjectTasksByOwner(
+          req.authUser!.id,
+          String(req.params.subjectId),
+          parsed.data.orderedTaskIds
+        );
+        res.json({ tasks });
+      } catch (err) {
+        res.status(400).json({ error: safeApiError(err, 'Failed to reorder subject tasks') });
+      }
+    }
+  );
+
   app.post(
     '/api/notebook/history/:historyId/restore',
     requireOwner,

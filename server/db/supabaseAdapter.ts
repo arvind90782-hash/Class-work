@@ -1174,7 +1174,35 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       );
     }
 
+    if (filters.subjectId) {
+      const orderMap = await this.getSubjectTaskOrderMap();
+      const order = orderMap[filters.subjectId];
+      if (order?.length) {
+        const pos = new Map(order.map((id, idx) => [id, idx]));
+        mapped.sort((a, b) => {
+          const pa = pos.get(a.id);
+          const pb = pos.get(b.id);
+          if (pa !== undefined && pb !== undefined) return pa - pb;
+          if (pa !== undefined) return -1;
+          if (pb !== undefined) return 1;
+          return a.academic_date.localeCompare(b.academic_date);
+        });
+      }
+    }
+
     return mapped;
+  }
+
+  private async getSubjectTaskOrderMap(): Promise<Record<string, string[]>> {
+    const { data } = await this.admin
+      .from('classes')
+      .select('settings')
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    const settings = (data?.settings as Record<string, unknown>) || {};
+    const map = settings.task_order_by_subject;
+    return map && typeof map === 'object' ? (map as Record<string, string[]>) : {};
   }
 
   private async ensureTaskSlots(taskId: string, minSlots: number): Promise<void> {
@@ -1511,6 +1539,49 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       reason ?? null
     );
     return (await this.getTaskDetail(targetTaskId, true))!;
+  }
+
+  async reorderSubjectTasksByOwner(
+    actorId: string,
+    subjectId: string,
+    orderedTaskIds: string[]
+  ): Promise<TaskRecord[]> {
+    const { data: clsRow, error: clsErr } = await this.admin
+      .from('classes')
+      .select('id, settings')
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .single();
+    if (clsErr || !clsRow) throw new Error('Class record not found');
+
+    const prevSettings = (clsRow.settings as Record<string, unknown>) || {};
+    const prevMap =
+      prevSettings.task_order_by_subject && typeof prevSettings.task_order_by_subject === 'object'
+        ? (prevSettings.task_order_by_subject as Record<string, string[]>)
+        : {};
+    const uniqueIds = [...new Set(orderedTaskIds)];
+    const nextSettings = {
+      ...prevSettings,
+      task_order_by_subject: {
+        ...prevMap,
+        [subjectId]: uniqueIds,
+      },
+    };
+
+    await this.checkedWrite(
+      () =>
+        this.admin
+          .from('classes')
+          .update({ settings: nextSettings, updated_at: new Date().toISOString() })
+          .eq('id', clsRow.id),
+      'Unable to save subject task order'
+    );
+
+    await this.logAudit(actorId, 'subject_tasks_reordered', 'subjects', subjectId, null, {
+      ordered_task_ids: uniqueIds,
+    });
+
+    return this.listTasks({ subjectId }, true);
   }
 
   async finaliseTaskByOwner(actorId: string, taskId: string, finalised: boolean): Promise<TaskRecord> {
@@ -2358,15 +2429,31 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       const subj = subjectMap.get(params.subjectId);
       if (!subj) throw new Error('Subject not found');
       subjectName = subj.name;
-      tasks = (await this.listTasks({ subjectId: params.subjectId }, true)).sort((a, b) =>
-        a.academic_date.localeCompare(b.academic_date)
-      );
+      const orderMap = await this.getSubjectTaskOrderMap();
+      const order = orderMap[params.subjectId] ?? [];
+      const pos = new Map(order.map((id, idx) => [id, idx]));
+      tasks = (await this.listTasks({ subjectId: params.subjectId }, true)).sort((a, b) => {
+        const pa = pos.get(a.id);
+        const pb = pos.get(b.id);
+        if (pa !== undefined && pb !== undefined) return pa - pb;
+        if (pa !== undefined) return -1;
+        if (pb !== undefined) return 1;
+        return a.academic_date.localeCompare(b.academic_date);
+      });
       title = `Class 5 ${subj.short_name} Digital Notebook`;
     } else {
+      const orderMap = await this.getSubjectTaskOrderMap();
       tasks = (await this.listTasks({}, true)).sort((a, b) => {
         const sA = subjectMap.get(a.subject_id)?.sort_order ?? 99;
         const sB = subjectMap.get(b.subject_id)?.sort_order ?? 99;
         if (sA !== sB) return sA - sB;
+        const order = orderMap[a.subject_id] ?? [];
+        const pos = new Map(order.map((id, idx) => [id, idx]));
+        const pa = pos.get(a.id);
+        const pb = pos.get(b.id);
+        if (pa !== undefined && pb !== undefined) return pa - pb;
+        if (pa !== undefined) return -1;
+        if (pb !== undefined) return 1;
         return a.academic_date.localeCompare(b.academic_date);
       });
       title = 'Complete Class 5 Digital Notebook';

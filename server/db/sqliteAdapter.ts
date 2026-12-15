@@ -1663,6 +1663,39 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     return (await this.getTaskDetail(targetTaskId, true))!;
   }
 
+  async reorderSubjectTasksByOwner(
+    actorId: string,
+    subjectId: string,
+    orderedTaskIds: string[]
+  ): Promise<TaskRecord[]> {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS subject_task_order (
+        subject_id TEXT PRIMARY KEY,
+        ordered_task_ids TEXT NOT NULL
+      );
+    `);
+    const unique = [...new Set(orderedTaskIds)];
+    this.db
+      .prepare(
+        `INSERT INTO subject_task_order (subject_id, ordered_task_ids) VALUES (?, ?)
+         ON CONFLICT(subject_id) DO UPDATE SET ordered_task_ids = excluded.ordered_task_ids`
+      )
+      .run(subjectId, JSON.stringify(unique));
+    this.logAudit(actorId, 'subject_tasks_reordered', 'subjects', subjectId, null, {
+      ordered_task_ids: unique,
+    });
+    const list = await this.listTasks({ subjectId }, true);
+    const pos = new Map(unique.map((id, idx) => [id, idx]));
+    return list.sort((a, b) => {
+      const pa = pos.get(a.id);
+      const pb = pos.get(b.id);
+      if (pa !== undefined && pb !== undefined) return pa - pb;
+      if (pa !== undefined) return -1;
+      if (pb !== undefined) return 1;
+      return a.academic_date.localeCompare(b.academic_date);
+    });
+  }
+
   async finaliseTaskByOwner(actorId: string, taskId: string, finalised: boolean): Promise<TaskRecord> {
     const task = await this.getTaskDetail(taskId, true);
     if (!task) throw new Error('Task not found');

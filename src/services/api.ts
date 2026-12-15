@@ -272,6 +272,13 @@ export const api = {
     });
   },
 
+  reorderSubjectTasks(subjectId: string, orderedTaskIds: string[]): Promise<{ tasks: TaskRecord[] }> {
+    return requestJson(`/api/notebook/subjects/${encodeURIComponent(subjectId)}/tasks/reorder`, {
+      method: 'PUT',
+      body: JSON.stringify({ orderedTaskIds }),
+    });
+  },
+
   mergeTasks(input: {
     sourceTaskId: string;
     targetTaskId: string;

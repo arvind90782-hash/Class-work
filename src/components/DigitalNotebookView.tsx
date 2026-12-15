@@ -19,11 +19,13 @@ import {
   ListOrdered,
   Maximize2,
   Minimize2,
+  Pencil,
   Plus,
   RotateCcw,
   RotateCw,
   Search,
   ShieldCheck,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -44,6 +46,7 @@ import { generateClassworkPdf } from '../utils/pdfGenerator';
 import { PdfStudioModal } from './PdfStudioModal';
 import { ReportSubmissionModal } from './ReportSubmissionModal';
 import {
+  ConfirmDialog,
   EmptyState,
   ImageLightbox,
   SlotStatusIndicator,
@@ -102,7 +105,22 @@ export function DigitalNotebookView({
   const [draggedSlotId, setDraggedSlotId] = useState<string | null>(null);
   const [dragOverSlotId, setDragOverSlotId] = useState<string | null>(null);
   const [reorderingLive, setReorderingLive] = useState(false);
+  const [reorderingTasks, setReorderingTasks] = useState(false);
   const [finalising, setFinalising] = useState(false);
+
+  // Inline Task Details editing & Delete in Owner Review
+  const [editingTaskDetails, setEditingTaskDetails] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editDate, setEditDate] = useState('');
+  const [editSubjectId, setEditSubjectId] = useState('');
+  const [editChapter, setEditChapter] = useState('');
+  const [editExercise, setEditExercise] = useState('');
+  const [editPages, setEditPages] = useState('');
+  const [editQuestions, setEditQuestions] = useState('');
+  const [editInstructions, setEditInstructions] = useState('');
+  const [savingTaskDetails, setSavingTaskDetails] = useState(false);
+  const [confirmDeleteTask, setConfirmDeleteTask] = useState(false);
+  const [deletingTask, setDeletingTask] = useState(false);
 
   // Pick from other uploads/tasks modal for filling missing or any slots
   const [importPickerSlot, setImportPickerSlot] = useState<NotebookPageSelectionRecord | null>(null);
@@ -566,6 +584,90 @@ export function DigitalNotebookView({
       onToast('error', err instanceof Error ? err.message : 'Failed to load uploads');
     } finally {
       setImportLoading(false);
+    }
+  }
+
+  async function handleMoveTaskOrder(idx: number, direction: -1 | 1) {
+    if (!selectedSubjectId || reorderingTasks) return;
+    const targetIdx = idx + direction;
+    if (targetIdx < 0 || targetIdx >= tasks.length) return;
+    const prevTasks = [...tasks];
+    const nextTasks = [...tasks];
+    [nextTasks[idx], nextTasks[targetIdx]] = [nextTasks[targetIdx], nextTasks[idx]];
+    setTasks(nextTasks);
+    setReorderingTasks(true);
+    try {
+      await api.reorderSubjectTasks(
+        selectedSubjectId,
+        nextTasks.map((t) => t.id)
+      );
+      onToast('success', 'Subject chapter order updated.');
+      await loadReaderNotebook(selectedSubjectId, selectedTaskId);
+    } catch (err) {
+      setTasks(prevTasks);
+      onToast('error', err instanceof Error ? err.message : 'Failed to reorder tasks');
+    } finally {
+      setReorderingTasks(false);
+    }
+  }
+
+  function openTaskEditor() {
+    if (!taskDetail) return;
+    setEditTitle(taskDetail.title);
+    setEditDate(taskDetail.academic_date);
+    setEditSubjectId(taskDetail.subject_id);
+    setEditChapter(taskDetail.chapter || '');
+    setEditExercise(taskDetail.exercise || '');
+    setEditPages(taskDetail.page_numbers || '');
+    setEditQuestions(taskDetail.question_numbers || '');
+    setEditInstructions(taskDetail.instructions || '');
+    setEditingTaskDetails(true);
+  }
+
+  async function handleSaveTaskDetails(e: React.FormEvent) {
+    e.preventDefault();
+    if (!taskDetail) return;
+    setSavingTaskDetails(true);
+    try {
+      await api.updateTask(taskDetail.id, {
+        title: editTitle.trim(),
+        academic_date: editDate,
+        subject_id: editSubjectId,
+        chapter: editChapter.trim() || null,
+        exercise: editExercise.trim() || null,
+        page_numbers: editPages.trim() || null,
+        question_numbers: editQuestions.trim() || null,
+        instructions: editInstructions.trim() || null,
+      });
+      setEditingTaskDetails(false);
+      onToast('success', 'Task details updated.');
+      await Promise.all([
+        loadTaskDetail(taskDetail.id),
+        loadTasksList(),
+        loadReaderNotebook(selectedSubjectId, taskDetail.id),
+      ]);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to update task details');
+    } finally {
+      setSavingTaskDetails(false);
+    }
+  }
+
+  async function handleDeleteCurrentTask() {
+    if (!taskDetail) return;
+    setDeletingTask(true);
+    try {
+      await api.deleteTask(taskDetail.id, 'Deleted by owner from Digital Notebook');
+      setConfirmDeleteTask(false);
+      setEditingTaskDetails(false);
+      onToast('success', `Deleted "${taskDetail.title}".`);
+      setSelectedTaskId('');
+      setTaskDetail(null);
+      await Promise.all([loadTasksList(), loadReaderNotebook(selectedSubjectId)]);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to delete task');
+    } finally {
+      setDeletingTask(false);
     }
   }
 
@@ -1067,30 +1169,62 @@ export function DigitalNotebookView({
               </div>
             ) : (
               <div className="divide-y divide-[#F2ECE3] max-h-[68vh] overflow-y-auto">
-                {tasks.map((t) => {
+                {tasks.map((t, tIdx) => {
                   const active = t.id === selectedTaskId;
                   return (
-                    <button
+                    <div
                       key={t.id}
-                      type="button"
-                      onClick={() => setSelectedTaskId(t.id)}
-                      className={`w-full text-left p-4 transition-colors ${
+                      className={`p-3.5 transition-colors flex items-start gap-2 ${
                         active ? 'bg-[#F5EFE6]' : 'hover:bg-slate-50'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
-                        <span>{formatAcademicDate(t.academic_date)}</span>
-                        <TaskStatusText status={t.status} />
-                      </div>
-                      <p className="mt-1 text-sm font-semibold text-[#603132] leading-snug">
-                        {t.title}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                        {t.selected_pages_count} selected · {t.submission_count}{' '}
-                        {t.submission_count === 1 ? 'upload' : 'uploads'}
-                        {t.missing_pages_count > 0 ? ` · ${t.missing_pages_count} missing` : ''}
-                      </p>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTaskDetails(false);
+                          setSelectedTaskId(t.id);
+                        }}
+                        className="flex-1 text-left min-w-0"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
+                          <span>
+                            {tIdx + 1}. {formatAcademicDate(t.academic_date)}
+                          </span>
+                          <TaskStatusText status={t.status} />
+                        </div>
+                        <p className="mt-1 text-sm font-semibold text-[#603132] leading-snug truncate">
+                          {t.title}
+                        </p>
+                        <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                          {t.selected_pages_count} selected · {t.submission_count}{' '}
+                          {t.submission_count === 1 ? 'upload' : 'uploads'}
+                          {t.missing_pages_count > 0 ? ` · ${t.missing_pages_count} missing` : ''}
+                        </p>
+                      </button>
+
+                      {tasks.length > 1 ? (
+                        <div className="flex flex-col gap-1 shrink-0 pt-0.5">
+                          <button
+                            type="button"
+                            disabled={tIdx === 0 || reorderingTasks}
+                            onClick={() => handleMoveTaskOrder(tIdx, -1)}
+                            aria-label={`Move ${t.title} up`}
+                            className="h-6 w-6 inline-flex items-center justify-center rounded border border-[#E8E0D5] bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={tIdx === tasks.length - 1 || reorderingTasks}
+                            onClick={() => handleMoveTaskOrder(tIdx, 1)}
+                            aria-label={`Move ${t.title} down`}
+                            className="h-6 w-6 inline-flex items-center justify-center rounded border border-[#E8E0D5] bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
                   );
                 })}
               </div>
@@ -1140,6 +1274,27 @@ export function DigitalNotebookView({
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
+                        onClick={openTaskEditor}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#603132] border border-[#E8E0D5] hover:bg-[#FBF9F6] rounded-lg whitespace-nowrap"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Edit Details</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          loadReaderNotebook(selectedSubjectId, taskDetail.id);
+                          setViewMode('reader');
+                        }}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-[#E8E0D5] hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Live Preview</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() =>
                           onUploadForTask(
                             taskDetail.subject_id,
@@ -1160,6 +1315,15 @@ export function DigitalNotebookView({
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>Add Page Slot</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteTask(true)}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 border border-red-200 hover:bg-red-50 rounded-lg whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
                       </button>
 
                       <button
@@ -1194,6 +1358,115 @@ export function DigitalNotebookView({
                     <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                       {finalisationCheck.reason}
                     </p>
+                  ) : null}
+
+                  {editingTaskDetails ? (
+                    <form
+                      onSubmit={handleSaveTaskDetails}
+                      className="rounded-xl border border-[#E8E0D5] bg-[#FBF9F6] p-4 space-y-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs font-bold text-[#603132]">Edit Task Details</p>
+                        <button
+                          type="button"
+                          onClick={() => setEditingTaskDetails(false)}
+                          className="text-xs text-slate-500 hover:text-slate-800"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                        <label className="font-medium text-slate-700 sm:col-span-2">
+                          Task Title *
+                          <input
+                            type="text"
+                            required
+                            minLength={2}
+                            value={editTitle}
+                            onChange={(e) => setEditTitle(e.target.value)}
+                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
+                          />
+                        </label>
+                        <label className="font-medium text-slate-700">
+                          Academic Date *
+                          <input
+                            type="date"
+                            required
+                            value={editDate}
+                            onChange={(e) => setEditDate(e.target.value)}
+                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
+                          />
+                        </label>
+                        <label className="font-medium text-slate-700">
+                          Subject *
+                          <select
+                            value={editSubjectId}
+                            onChange={(e) => setEditSubjectId(e.target.value)}
+                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
+                          >
+                            {subjects.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="font-medium text-slate-700">
+                          Chapter
+                          <input
+                            type="text"
+                            value={editChapter}
+                            onChange={(e) => setEditChapter(e.target.value)}
+                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
+                          />
+                        </label>
+                        <label className="font-medium text-slate-700">
+                          Exercise
+                          <input
+                            type="text"
+                            value={editExercise}
+                            onChange={(e) => setEditExercise(e.target.value)}
+                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
+                          />
+                        </label>
+                        <label className="font-medium text-slate-700">
+                          Book Pages
+                          <input
+                            type="text"
+                            value={editPages}
+                            onChange={(e) => setEditPages(e.target.value)}
+                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
+                          />
+                        </label>
+                        <label className="font-medium text-slate-700">
+                          Questions
+                          <input
+                            type="text"
+                            value={editQuestions}
+                            onChange={(e) => setEditQuestions(e.target.value)}
+                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
+                          />
+                        </label>
+                        <label className="font-medium text-slate-700 sm:col-span-2 lg:col-span-3">
+                          Instructions
+                          <input
+                            type="text"
+                            value={editInstructions}
+                            onChange={(e) => setEditInstructions(e.target.value)}
+                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="submit"
+                          disabled={savingTaskDetails}
+                          className="min-h-[36px] px-4 py-1.5 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg disabled:opacity-50"
+                        >
+                          {savingTaskDetails ? 'Saving…' : 'Save Details'}
+                        </button>
+                      </div>
+                    </form>
                   ) : null}
                 </div>
 
@@ -1921,6 +2194,17 @@ export function DigitalNotebookView({
             document.body
           )
         : null}
+
+      <ConfirmDialog
+        open={confirmDeleteTask}
+        title={`Permanently delete "${taskDetail?.title || 'this task'}"?`}
+        message="This permanently removes this task, its submissions, notebook selections, and stale PDFs. Audit history is preserved."
+        confirmLabel="Delete task permanently"
+        destructive={true}
+        busy={deletingTask}
+        onConfirm={handleDeleteCurrentTask}
+        onCancel={() => setConfirmDeleteTask(false)}
+      />
     </div>
   );
 }
