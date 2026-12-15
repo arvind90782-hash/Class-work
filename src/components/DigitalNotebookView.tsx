@@ -496,6 +496,16 @@ export function DigitalNotebookView({
     await commitSlotOrder(list);
   }
 
+  async function handleMoveSlotToNumber(fromIdx: number, targetPageNumber: number) {
+    if (!taskDetail?.selections) return;
+    const list = [...taskDetail.selections];
+    const toIdx = Math.max(0, Math.min(list.length - 1, targetPageNumber - 1));
+    if (fromIdx === toIdx) return;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    await commitSlotOrder(list);
+  }
+
   async function handleDropOnSlot(targetSlotId: string) {
     const sourceId = draggedSlotId;
     setDraggedSlotId(null);
@@ -1179,10 +1189,11 @@ export function DigitalNotebookView({
                     </div>
 
                     <div className="flex flex-wrap gap-2.5">
-                      {(taskDetail.selections ?? []).map((slot) => {
+                      {(taskDetail.selections ?? []).map((slot, tileIdx) => {
                         const selPage = slot.selected_page;
                         const isDragging = draggedSlotId === slot.id;
                         const isOver = dragOverSlotId === slot.id && draggedSlotId !== slot.id;
+                        const totalSlots = taskDetail.selections?.length ?? 1;
                         return (
                           <div
                             key={`drag-tile-${slot.id}`}
@@ -1208,7 +1219,7 @@ export function DigitalNotebookView({
                               setDraggedSlotId(null);
                               setDragOverSlotId(null);
                             }}
-                            className={`w-24 rounded-lg border bg-white p-1.5 cursor-grab active:cursor-grabbing select-none transition-all ${
+                            className={`w-28 rounded-lg border bg-white p-1.5 cursor-grab active:cursor-grabbing select-none transition-all space-y-1.5 ${
                               isDragging
                                 ? 'opacity-45 border-dashed border-[#603132]'
                                 : isOver
@@ -1216,7 +1227,7 @@ export function DigitalNotebookView({
                                 : 'border-[#E8E0D5] hover:border-[#603132]'
                             }`}
                           >
-                            <div className="flex items-center justify-between text-[11px] font-bold text-[#603132] mb-1">
+                            <div className="flex items-center justify-between text-[11px] font-bold text-[#603132]">
                               <span>Pg {slot.slot_number}</span>
                               <GripVertical className="w-3 h-3 text-slate-400" />
                             </div>
@@ -1237,6 +1248,19 @@ export function DigitalNotebookView({
                                 </span>
                               )}
                             </div>
+                            <select
+                              aria-label={`Change page number for Pg ${slot.slot_number}`}
+                              disabled={reorderingLive}
+                              value={slot.slot_number}
+                              onChange={(e) => handleMoveSlotToNumber(tileIdx, Number(e.target.value))}
+                              className="w-full px-1.5 py-1 text-[11px] font-semibold text-[#603132] bg-[#FBF9F6] border border-[#E8E0D5] rounded cursor-pointer"
+                            >
+                              {Array.from({ length: totalSlots }, (_, n) => n + 1).map((num) => (
+                                <option key={num} value={num}>
+                                  Move → Pg {num}
+                                </option>
+                              ))}
+                            </select>
                           </div>
                         );
                       })}
@@ -1294,6 +1318,21 @@ export function DigitalNotebookView({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {(taskDetail.selections?.length ?? 0) > 1 ? (
+                              <select
+                                aria-label={`Move Page ${slot.slot_number} to page number`}
+                                disabled={isBusy}
+                                value={slot.slot_number}
+                                onChange={(e) => handleMoveSlotToNumber(slotIdx, Number(e.target.value))}
+                                className="min-h-[34px] px-2 py-1 text-xs font-semibold text-[#603132] bg-white border border-[#E8E0D5] rounded-lg cursor-pointer"
+                              >
+                                {Array.from({ length: taskDetail.selections?.length ?? 1 }, (_, n) => n + 1).map((num) => (
+                                  <option key={num} value={num}>
+                                    Page {num}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : null}
                             <button
                               type="button"
                               disabled={slotIdx === 0 || isBusy}
