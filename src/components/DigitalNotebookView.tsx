@@ -741,13 +741,19 @@ export function DigitalNotebookView({
                               }
                               className="w-full rounded-xl border border-[#E8E0D5] bg-slate-50 p-3 flex items-center justify-center hover:border-[#603132] transition-colors"
                             >
-                              <img
-                                src={selPage.signed_url}
-                                alt={`${taskDetail.title} selected page ${slot.slot_number}`}
-                                referrerPolicy="no-referrer"
-                                style={{ transform: `rotate(${effectiveRot}deg)` }}
-                                className="max-h-[460px] max-w-full object-contain rounded"
-                              />
+                              {selPage.signed_url ? (
+                                <img
+                                  src={selPage.signed_url}
+                                  alt={`${taskDetail.title} selected page ${slot.slot_number}`}
+                                  referrerPolicy="no-referrer"
+                                  style={{ transform: `rotate(${effectiveRot}deg)` }}
+                                  className="max-h-[460px] max-w-full object-contain rounded"
+                                />
+                              ) : (
+                                <div className="py-12 px-4 text-center text-xs text-slate-500">
+                                  Stored image file is missing from archive storage.
+                                </div>
+                              )}
                             </button>
                           </div>
                         ) : (
@@ -806,13 +812,19 @@ export function DigitalNotebookView({
                                       }
                                       className="aspect-[4/3] rounded-lg bg-slate-50 border border-[#E8E0D5] overflow-hidden flex items-center justify-center"
                                     >
-                                      <img
-                                        src={alt.signed_url}
-                                        alt={`Alternative page ${alt.page_number} by ${alt.contributor_name}`}
-                                        referrerPolicy="no-referrer"
-                                        style={{ transform: `rotate(${alt.rotation}deg)` }}
-                                        className="max-h-full max-w-full object-contain"
-                                      />
+                                      {alt.signed_url ? (
+                                        <img
+                                          src={alt.signed_url}
+                                          alt={`Alternative page ${alt.page_number} by ${alt.contributor_name}`}
+                                          referrerPolicy="no-referrer"
+                                          style={{ transform: `rotate(${alt.rotation}deg)` }}
+                                          className="max-h-full max-w-full object-contain"
+                                        />
+                                      ) : (
+                                        <span className="text-[11px] text-slate-400 px-2 text-center">
+                                          Image unavailable
+                                        </span>
+                                      )}
                                     </button>
 
                                     <div className="text-xs">

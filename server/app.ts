@@ -10,6 +10,7 @@ import { ensureBackendServices, getBackendServices } from './db/index.ts';
 import { validateUploadPageMetadata } from './db/submissionPageValidation.ts';
 import type { PrivateStorageService } from './storage.ts';
 import { verifyFirebaseIdToken } from './firebaseAuth.ts';
+import { safeApiError } from './apiErrors.ts';
 import {
   createSessionToken,
   parseCookieHeader,
@@ -267,7 +268,7 @@ export function createApiApp(): express.Express {
         infrastructure,
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Session lookup failed' });
+      res.status(500).json({ error: safeApiError(err, 'Session lookup failed') });
     }
   });
 
@@ -296,7 +297,7 @@ export function createApiApp(): express.Express {
       setSessionCookie(req, res, token);
       res.status(201).json({ user: owner, token });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Owner setup failed' });
+      res.status(400).json({ error: safeApiError(err, 'Owner setup failed') });
     }
   });
 
@@ -347,7 +348,7 @@ export function createApiApp(): express.Express {
       setSessionCookie(req, res, token);
       res.status(201).json({ user: student, token });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Registration failed' });
+      res.status(400).json({ error: safeApiError(err, 'Registration failed') });
     }
   });
 
@@ -374,7 +375,7 @@ export function createApiApp(): express.Express {
       setSessionCookie(req, res, token);
       res.json({ user, token });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Login failed' });
+      res.status(500).json({ error: safeApiError(err, 'Login failed') });
     }
   });
 
@@ -393,7 +394,7 @@ export function createApiApp(): express.Express {
       const profile = await repo.updateOwnStudentProfile(req.authUser!.id, parsed.data);
       res.json({ profile });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update profile' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to update profile') });
     }
   });
 
@@ -410,7 +411,7 @@ export function createApiApp(): express.Express {
         : null;
       res.json({ profile: { ...profile, profile_photo_url: profilePhotoUrl } });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load profile' });
+      res.status(500).json({ error: safeApiError(err, 'Failed to load profile') });
     }
   });
 
@@ -447,7 +448,7 @@ export function createApiApp(): express.Express {
         const profilePhotoUrl = await storage.getSignedUrl('student-avatars', storagePath, 3600);
         res.json({ profile: { ...profile, profile_photo_url: profilePhotoUrl } });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update profile photo' });
+        res.status(400).json({ error: safeApiError(err, 'Failed to update profile photo') });
       }
     }
   );
@@ -480,7 +481,7 @@ export function createApiApp(): express.Express {
       await repo.changePassword(req.authUser.id, parsed.data.currentPassword, parsed.data.newPassword);
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to change password' });
+      res.status(400).json({ error: safeApiError(err, 'Unable to change password') });
     }
   });
 
@@ -516,7 +517,7 @@ export function createApiApp(): express.Express {
       setSessionCookie(req, res, token);
       res.json({ needsClassJoin: false, user, token });
     } catch (err) {
-      res.status(401).json({ error: err instanceof Error ? err.message : 'Firebase authentication failed' });
+      res.status(401).json({ error: safeApiError(err, 'Firebase authentication failed') });
     }
   });
 
@@ -561,7 +562,7 @@ export function createApiApp(): express.Express {
       setSessionCookie(req, res, token);
       res.status(201).json({ user: student, token });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Firebase Class 5E join failed' });
+      res.status(400).json({ error: safeApiError(err, 'Firebase Class 5E join failed') });
     }
   });
 
@@ -609,7 +610,7 @@ export function createApiApp(): express.Express {
       }
       res.send(fileBuffer);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to read private file' });
+      res.status(400).json({ error: safeApiError(err, 'Unable to read private file') });
     }
   });
 
@@ -624,7 +625,7 @@ export function createApiApp(): express.Express {
       const summary = await repo.getDashboardSummary(selectedDate, req.authUser!.role === 'owner');
       res.json(summary);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load dashboard' });
+      res.status(500).json({ error: safeApiError(err, 'Failed to load dashboard') });
     }
   });
 
@@ -634,7 +635,7 @@ export function createApiApp(): express.Express {
       const subjects = await repo.listSubjects();
       res.json({ subjects });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load subjects' });
+      res.status(500).json({ error: safeApiError(err, 'Failed to load subjects') });
     }
   });
 
@@ -660,7 +661,7 @@ export function createApiApp(): express.Express {
       );
       res.json({ tasks });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list tasks' });
+      res.status(500).json({ error: safeApiError(err, 'Failed to list tasks') });
     }
   });
 
@@ -682,7 +683,7 @@ export function createApiApp(): express.Express {
       const suggestions = findSimilarTasks({ subjectId, academicDate, title, chapter, exercise }, tasks);
       res.json({ suggestions });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to check similar tasks' });
+      res.status(500).json({ error: safeApiError(err, 'Failed to check similar tasks') });
     }
   });
 
@@ -696,7 +697,7 @@ export function createApiApp(): express.Express {
       }
       res.json({ task });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load task' });
+      res.status(500).json({ error: safeApiError(err, 'Failed to load task') });
     }
   });
 
@@ -736,7 +737,7 @@ export function createApiApp(): express.Express {
       });
       res.status(201).json({ task });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create task' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to create task') });
     }
   });
 
@@ -763,7 +764,7 @@ export function createApiApp(): express.Express {
       const task = await repo.updateTaskByOwner(req.authUser!.id, String(req.params.id), parsed.data);
       res.json({ task });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update task' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to update task') });
     }
   });
 
@@ -774,7 +775,7 @@ export function createApiApp(): express.Express {
       await repo.permanentlyDeleteTaskByOwner(req.authUser!.id, String(req.params.id), reason);
       res.status(204).end();
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to permanently delete task' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to permanently delete task') });
     }
   });
 
@@ -797,7 +798,7 @@ export function createApiApp(): express.Express {
       );
       res.json({ deletedCount });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to permanently delete tasks' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to permanently delete tasks') });
     }
   });
 
@@ -822,7 +823,7 @@ export function createApiApp(): express.Express {
       );
       res.json({ task: merged });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to merge tasks' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to merge tasks') });
     }
   });
 
@@ -833,7 +834,7 @@ export function createApiApp(): express.Express {
       const task = await repo.finaliseTaskByOwner(req.authUser!.id, String(req.params.id), finalised);
       res.json({ task });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update finalisation status' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to update finalisation status') });
     }
   });
 
@@ -863,7 +864,7 @@ export function createApiApp(): express.Express {
       );
       res.json({ submissions });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list submissions' });
+      res.status(500).json({ error: safeApiError(err, 'Failed to list submissions') });
     }
   });
 
@@ -1003,7 +1004,7 @@ export function createApiApp(): express.Express {
             console.error('[submission cleanup] Could not remove upload objects after request failure:', cleanupError);
           });
         }
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Submission upload failed' });
+        res.status(400).json({ error: safeApiError(err, 'Submission upload failed') });
       }
     }
   );
@@ -1030,7 +1031,7 @@ export function createApiApp(): express.Express {
         );
         res.json({ submission });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Moderation failed' });
+        res.status(400).json({ error: safeApiError(err, 'Moderation failed') });
       }
     }
   );
@@ -1041,7 +1042,7 @@ export function createApiApp(): express.Express {
       const result = await repo.approveSubmissionByOwner(req.authUser!.id, String(req.params.id));
       res.json(result);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to approve work' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to approve work') });
     }
   });
 
@@ -1055,7 +1056,7 @@ export function createApiApp(): express.Express {
       );
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete submission' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to delete submission') });
     }
   });
 
@@ -1078,7 +1079,7 @@ export function createApiApp(): express.Express {
       );
       res.json({ deletedCount });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to permanently delete submissions' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to permanently delete submissions') });
     }
   });
 
@@ -1149,7 +1150,7 @@ export function createApiApp(): express.Express {
         );
         res.json({ selection });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update page slot' });
+        res.status(400).json({ error: safeApiError(err, 'Failed to update page slot') });
       }
     }
   );
@@ -1167,7 +1168,7 @@ export function createApiApp(): express.Express {
         );
         res.status(201).json({ selection });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to add page slot' });
+        res.status(400).json({ error: safeApiError(err, 'Failed to add page slot') });
       }
     }
   );
@@ -1191,7 +1192,7 @@ export function createApiApp(): express.Express {
         );
         res.json({ selections });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to reorder slots' });
+        res.status(400).json({ error: safeApiError(err, 'Failed to reorder slots') });
       }
     }
   );
@@ -1209,7 +1210,7 @@ export function createApiApp(): express.Express {
         );
         res.json({ selection });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to restore previous page' });
+        res.status(400).json({ error: safeApiError(err, 'Failed to restore previous page') });
       }
     }
   );
@@ -1223,7 +1224,7 @@ export function createApiApp(): express.Express {
       const reports = await repo.listReports(req.authUser!.id, req.authUser!.role === 'owner');
       res.json({ reports });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load reports' });
+      res.status(500).json({ error: safeApiError(err, 'Failed to load reports') });
     }
   });
 
@@ -1255,7 +1256,7 @@ export function createApiApp(): express.Express {
       });
       res.status(201).json({ report });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to submit report' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to submit report') });
     }
   });
 
@@ -1274,7 +1275,7 @@ export function createApiApp(): express.Express {
       const report = await repo.reviewReportByOwner(req.authUser!.id, String(req.params.id), parsed.data);
       res.json({ report });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update report' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to update report') });
     }
   });
 
@@ -1287,7 +1288,7 @@ export function createApiApp(): express.Express {
       const archives = await repo.listPdfArchives(req.authUser!.role === 'owner');
       res.json({ archives });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list PDF archives' });
+      res.status(500).json({ error: safeApiError(err, 'Failed to list PDF archives') });
     }
   });
 
@@ -1310,7 +1311,7 @@ export function createApiApp(): express.Express {
       });
       res.json(payload);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Compilation failed' });
+      res.status(400).json({ error: safeApiError(err, 'Compilation failed') });
     }
   });
 
@@ -1357,7 +1358,7 @@ export function createApiApp(): express.Express {
         });
         res.status(201).json({ archive });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'PDF publication failed' });
+        res.status(400).json({ error: safeApiError(err, 'PDF publication failed') });
       }
     }
   );
@@ -1378,7 +1379,7 @@ export function createApiApp(): express.Express {
       );
       res.json({ archive });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update PDF status' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to update PDF status') });
     }
   });
 
@@ -1391,7 +1392,7 @@ export function createApiApp(): express.Express {
       const students = await repo.listStudents();
       res.json({ students });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list students' });
+      res.status(500).json({ error: safeApiError(err, 'Failed to list students') });
     }
   });
 
@@ -1413,7 +1414,7 @@ export function createApiApp(): express.Express {
       const student = await repo.updateStudentByOwner(req.authUser!.id, String(req.params.id), parsed.data);
       res.json({ student });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update student' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to update student') });
     }
   });
 
@@ -1432,7 +1433,7 @@ export function createApiApp(): express.Express {
       );
       res.json({ student, historyPreserved: true });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to remove student account' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to remove student account') });
     }
   });
 
@@ -1452,7 +1453,7 @@ export function createApiApp(): express.Express {
       const subject = await repo.updateSubjectByOwner(req.authUser!.id, String(req.params.id), parsed.data);
       res.json({ subject });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update subject' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to update subject') });
     }
   });
 
@@ -1472,7 +1473,7 @@ export function createApiApp(): express.Express {
       const classInfo = await repo.updateClassSettings(req.authUser!.id, parsed.data);
       res.json({ classInfo });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update class settings' });
+      res.status(400).json({ error: safeApiError(err, 'Failed to update class settings') });
     }
   });
 
@@ -1484,13 +1485,13 @@ export function createApiApp(): express.Express {
       const logs = await repo.listAuditLogs(limit, offset);
       res.json({ logs });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load audit logs' });
+      res.status(500).json({ error: safeApiError(err, 'Failed to load audit logs') });
     }
   });
 
   // Multer & Express error handler
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    const message = err instanceof Error ? err.message : 'Unexpected server error';
+    const message = safeApiError(err, 'Unexpected server error');
     const statusCode =
       err && typeof err === 'object' && 'statusCode' in err && Number.isInteger(err.statusCode)
         ? Number(err.statusCode)

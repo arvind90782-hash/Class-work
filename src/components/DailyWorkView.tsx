@@ -381,13 +381,17 @@ export function DailyWorkView({
                                     className="group shrink-0 text-left"
                                   >
                                     <div className="h-32 w-24 rounded-lg border border-[#E8E0D5] bg-slate-50 overflow-hidden flex items-center justify-center group-hover:border-[#603132] transition-colors">
-                                      <img
-                                        src={pg.signed_url}
-                                        alt={`${task.title} page ${pg.page_number} by ${sub.contributor_name}`}
-                                        referrerPolicy="no-referrer"
-                                        style={{ transform: `rotate(${pg.rotation}deg)` }}
-                                        className="max-h-full max-w-full object-contain"
-                                      />
+                                      {pg.signed_url ? (
+                                        <img
+                                          src={pg.signed_url}
+                                          alt={`${task.title} page ${pg.page_number} by ${sub.contributor_name}`}
+                                          referrerPolicy="no-referrer"
+                                          style={{ transform: `rotate(${pg.rotation}deg)` }}
+                                          className="max-h-full max-w-full object-contain"
+                                        />
+                                      ) : (
+                                        <span className="text-[10px] text-slate-400 px-1 text-center">Missing</span>
+                                      )}
                                     </div>
                                     <p className="mt-1 text-[11px] text-slate-500 tabular-nums text-center">
                                       Pg {pg.page_number}
@@ -465,13 +469,17 @@ export function DailyWorkView({
                           }
                           className="w-full rounded-lg border border-[#E8E0D5] bg-slate-50 overflow-hidden flex items-center justify-center p-2 hover:border-[#603132]"
                         >
-                          <img
-                            src={pg.signed_url}
-                            alt={`Page ${pg.page_number} by ${sub.contributor_name}`}
-                            referrerPolicy="no-referrer"
-                            style={{ transform: `rotate(${pg.rotation}deg)` }}
-                            className="max-h-80 object-contain"
-                          />
+                          {pg.signed_url ? (
+                            <img
+                              src={pg.signed_url}
+                              alt={`Page ${pg.page_number} by ${sub.contributor_name}`}
+                              referrerPolicy="no-referrer"
+                              style={{ transform: `rotate(${pg.rotation}deg)` }}
+                              className="max-h-80 object-contain"
+                            />
+                          ) : (
+                            <span className="text-xs text-slate-400 py-8">Image unavailable</span>
+                          )}
                         </button>
                       </div>
                     ))}

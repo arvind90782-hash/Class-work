@@ -51,6 +51,15 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   private readonly admin: SupabaseClient;
   private readonly anon: SupabaseClient;
   private readonly storage: PrivateStorageService;
+  private legacyColsPromise: Promise<{
+    selectionLegacyCols: boolean;
+    pdfLegacyCols: boolean;
+    reportLegacyCols: boolean;
+    studentIsOwner: boolean;
+    taskMergedInto: boolean;
+    auditOldValue: boolean;
+    historyChangedAt: boolean;
+  }> | null = null;
 
   constructor(
     supabaseUrl: string,
@@ -65,6 +74,52 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       auth: { autoRefreshToken: false, persistSession: false },
     });
     this.storage = storage;
+  }
+
+  private async getLegacyCols() {
+    if (!this.legacyColsPromise) {
+      this.legacyColsPromise = (async () => {
+        const hasCol = async (table: string, col: string) => {
+          const { error } = await this.admin.from(table).select(col).limit(1);
+          return !error;
+        };
+        const [
+          selectionLegacyCols,
+          pdfLegacyCols,
+          reportLegacyCols,
+          studentIsOwner,
+          taskMergedInto,
+          auditOldValue,
+          historyChangedAt,
+        ] = await Promise.all([
+          hasCol('notebook_page_selections', 'page_number'),
+          hasCol('daily_pdf_archives', 'version'),
+          hasCol('reports', 'reporter_id'),
+          hasCol('students', 'is_owner'),
+          hasCol('tasks', 'merged_into'),
+          hasCol('audit_logs', 'old_value'),
+          hasCol('page_version_history', 'changed_at'),
+        ]);
+        return {
+          selectionLegacyCols,
+          pdfLegacyCols,
+          reportLegacyCols,
+          studentIsOwner,
+          taskMergedInto,
+          auditOldValue,
+          historyChangedAt,
+        };
+      })();
+    }
+    return this.legacyColsPromise;
+  }
+
+  private async checkedWrite(
+    operation: () => PromiseLike<{ error: { message: string } | null }>,
+    description: string
+  ): Promise<void> {
+    const { error } = await operation();
+    if (error) throw new Error(`${description}: ${error.message}`);
   }
 
   private async getSignedUrlIfPresent(
@@ -102,7 +157,8 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       .maybeSingle();
     if (actorError) throw new Error(`Unable to resolve audit actor class: ${actorError.message}`);
     if (!actor?.class_id) throw new Error('Cannot write audit event: actor has no class scope.');
-    const { error: auditError } = await this.admin.from('audit_logs').insert({
+    const legacy = await this.getLegacyCols();
+    const auditRow: Record<string, unknown> = {
       actor_id: actorId,
       class_id: actor.class_id,
       action,
@@ -111,7 +167,11 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       previous_value: previousValue,
       new_value: newValue,
       note: note ?? null,
-    });
+    };
+    if (legacy.auditOldValue) {
+      auditRow.old_value = previousValue;
+    }
+    const { error: auditError } = await this.admin.from('audit_logs').insert(auditRow);
     if (auditError) throw new Error(`Unable to write audit event: ${auditError.message}`);
   }
 
@@ -131,7 +191,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     ];
 
     const timeoutPromise = new Promise<{ ok: boolean; reason: string }>((resolve) =>
-      setTimeout(() => resolve({ ok: false, reason: 'Database connection check timed out (2500ms).' }), 2500)
+      setTimeout(() => resolve({ ok: false, reason: 'Database connection check timed out (10000ms).' }), 10000)
     );
 
     const checkPromise = (async () => {
@@ -224,10 +284,10 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const configuredInvite = process.env.CLASS_INVITE_CODE?.trim() || 'KVS5E-NX26';
 
     if (cls.name !== 'Class 5E' || (process.env.CLASS_INVITE_CODE?.trim() && cls.invite_code !== configuredInvite)) {
-      await this.admin
+      await this.checkedWrite(() => this.admin
         .from('classes')
         .update({ name: 'Class 5E', invite_code: configuredInvite, updated_at: now })
-        .eq('id', cls.id);
+        .eq('id', cls.id), 'Unable to update class settings');
     }
 
     const ownerPassword = process.env.OWNER_INITIAL_PASSWORD?.trim();
@@ -252,13 +312,13 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
 
     if (existingOwner) {
       if ((existingOwner.email || '').toLowerCase() !== ownerEmail) {
-        await this.admin
+        await this.checkedWrite(() => this.admin
           .from('students')
           .update({ email: null, updated_at: now })
           .ilike('email', ownerEmail)
-          .neq('id', existingOwner.id);
+          .neq('id', existingOwner.id), 'Unable to normalize owner email');
       }
-      await this.admin
+      await this.checkedWrite(() => this.admin
         .from('students')
         .update({
           auth_user_id: authUserId,
@@ -268,7 +328,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           status: 'approved',
           updated_at: now,
         })
-        .eq('id', existingOwner.id);
+        .eq('id', existingOwner.id), 'Unable to update owner profile');
       return;
     }
 
@@ -280,7 +340,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       .maybeSingle();
 
     if (existingByEmail) {
-      await this.admin
+      await this.checkedWrite(() => this.admin
         .from('students')
         .update({
           auth_user_id: authUserId,
@@ -291,9 +351,9 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           status: 'approved',
           updated_at: now,
         })
-        .eq('id', existingByEmail.id);
+        .eq('id', existingByEmail.id), 'Unable to link owner profile');
     } else {
-      await this.admin.from('students').insert({
+      await this.checkedWrite(() => this.admin.from('students').insert({
         id: crypto.randomUUID(),
         auth_user_id: authUserId,
         class_id: cls.id,
@@ -302,7 +362,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         email: ownerEmail,
         role: 'owner',
         status: 'approved',
-      });
+      }), 'Unable to create owner profile');
     }
   }
 
@@ -404,10 +464,10 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       role: 'owner',
     });
 
-    await this.admin
+    await this.checkedWrite(() => this.admin
       .from('classes')
       .update({ name: 'Class 5E', invite_code: inviteCode, updated_at: now })
-      .eq('id', cls.id);
+      .eq('id', cls.id), 'Unable to update class invite settings');
 
     const { data: existingByEmail } = await this.admin
       .from('students')
@@ -1081,6 +1141,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   }
 
   private async ensureTaskSlots(taskId: string, minSlots: number): Promise<void> {
+    const legacy = await this.getLegacyCols();
     const { data, error: readError } = await this.admin
       .from('notebook_page_selections')
       .select('slot_number')
@@ -1090,12 +1151,17 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const toInsert = [];
     for (let slot = 1; slot <= minSlots; slot++) {
       if (!existing.has(slot)) {
-        toInsert.push({
+        const row: Record<string, unknown> = {
           task_id: taskId,
           slot_number: slot,
           slot_status: 'awaiting_review',
           include_in_compilation: true,
-        });
+        };
+        if (legacy.selectionLegacyCols) {
+          row.page_number = slot;
+          row.status = 'awaiting_review';
+        }
+        toInsert.push(row);
       }
     }
     if (toInsert.length > 0) {
@@ -1286,12 +1352,20 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     reason?: string
   ): Promise<TaskRecord> {
     if (sourceTaskId === targetTaskId) throw new Error('Cannot merge a task into itself.');
-    await this.admin.from('submissions').update({ task_id: targetTaskId }).eq('task_id', sourceTaskId);
-    await this.admin.from('reports').update({ task_id: targetTaskId }).eq('task_id', sourceTaskId);
-    await this.admin
+    await this.checkedWrite(() => this.admin.from('submissions').update({ task_id: targetTaskId }).eq('task_id', sourceTaskId), 'Unable to move submissions during task merge');
+    await this.checkedWrite(() => this.admin.from('reports').update({ task_id: targetTaskId }).eq('task_id', sourceTaskId), 'Unable to move reports during task merge');
+    const legacy = await this.getLegacyCols();
+    const mergeUpdate: Record<string, unknown> = {
+      merged_into_task_id: targetTaskId,
+      updated_at: new Date().toISOString(),
+    };
+    if (legacy.taskMergedInto) {
+      mergeUpdate.merged_into = targetTaskId;
+    }
+    await this.checkedWrite(() => this.admin
       .from('tasks')
-      .update({ merged_into_task_id: targetTaskId, updated_at: new Date().toISOString() })
-      .eq('id', sourceTaskId);
+      .update(mergeUpdate)
+      .eq('id', sourceTaskId), 'Unable to mark merged task');
     await this.logAudit(
       actorId,
       'tasks_merged',
@@ -1307,31 +1381,36 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   async finaliseTaskByOwner(actorId: string, taskId: string, finalised: boolean): Promise<TaskRecord> {
     const task = await this.getTaskDetail(taskId, true);
     if (!task) throw new Error('Task not found');
+    const legacy = await this.getLegacyCols();
     const now = new Date().toISOString();
     if (finalised) {
       const check = checkTaskFinalisationEligibility(task.selections ?? []);
       if (!check.canFinalise) throw new Error(check.reason || 'Task cannot be finalised yet.');
-      await this.admin
+      await this.checkedWrite(() => this.admin
         .from('tasks')
         .update({ status: 'finalised', finalised_by: actorId, finalised_at: now, updated_at: now })
-        .eq('id', taskId);
-      await this.admin
+        .eq('id', taskId), 'Unable to finalise task');
+      const slotUpdate: Record<string, unknown> = { slot_status: 'finalised', updated_at: now };
+      if (legacy.selectionLegacyCols) slotUpdate.status = 'finalised';
+      await this.checkedWrite(() => this.admin
         .from('notebook_page_selections')
-        .update({ slot_status: 'finalised', updated_at: now })
+        .update(slotUpdate)
         .eq('task_id', taskId)
         .eq('include_in_compilation', true)
-        .not('selected_submission_page_id', 'is', null);
+        .not('selected_submission_page_id', 'is', null), 'Unable to finalise selected notebook pages');
       await this.logAudit(actorId, 'task_finalised', 'tasks', taskId, { status: task.status }, { status: 'finalised' });
     } else {
-      await this.admin
+      await this.checkedWrite(() => this.admin
         .from('tasks')
         .update({ status: 'in_progress', finalised_by: null, finalised_at: null, updated_at: now })
-        .eq('id', taskId);
-      await this.admin
+        .eq('id', taskId), 'Unable to reopen task');
+      const slotUpdate: Record<string, unknown> = { slot_status: 'selected', updated_at: now };
+      if (legacy.selectionLegacyCols) slotUpdate.status = 'selected';
+      await this.checkedWrite(() => this.admin
         .from('notebook_page_selections')
-        .update({ slot_status: 'selected', updated_at: now })
+        .update(slotUpdate)
         .eq('task_id', taskId)
-        .eq('slot_status', 'finalised');
+        .eq('slot_status', 'finalised'), 'Unable to restore notebook page states');
       await this.logAudit(actorId, 'task_reopened', 'tasks', taskId, { status: 'finalised' }, { status: 'in_progress' });
     }
     return (await this.getTaskDetail(taskId, true))!;
@@ -1343,7 +1422,78 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       p_task_id: taskId,
       p_reason: reason ?? null,
     });
-    if (error) throw new Error(error.message);
+    if (error) {
+      const legacyRpcIssue =
+        error.code === 'PGRST202' ||
+        /function .*admin_permanently_delete_task.*not found|could not find the function|null value in column "class_id" of relation "audit_logs"/i.test(error.message);
+      if (!legacyRpcIssue) throw new Error(error.message);
+
+      // Fallback when remote RPC is missing or predates migration 0010 (audit_logs.class_id).
+      const { data: actor, error: actorErr } = await this.admin
+        .from('students')
+        .select('id, class_id, role, status')
+        .eq('id', actorId)
+        .single();
+      if (actorErr || !actor || actor.role !== 'owner' || actor.status !== 'approved') {
+        throw new Error('Owner authorization required');
+      }
+      const { data: task, error: taskErr } = await this.admin
+        .from('tasks')
+        .select('id, class_id, title, academic_date, subject_id')
+        .eq('id', taskId)
+        .single();
+      if (taskErr || !task) throw new Error('Task not found');
+
+      const { data: subs } = await this.admin.from('submissions').select('id').eq('task_id', taskId);
+      const subIds = (subs ?? []).map((s) => String(s.id));
+      let pageObjects: Array<{ bucket?: string; path?: string }> = [];
+      if (subIds.length > 0) {
+        const { data: pages } = await this.admin
+          .from('submission_pages')
+          .select('storage_bucket, storage_path')
+          .in('submission_id', subIds);
+        pageObjects = (pages ?? []).map((p) => ({ bucket: p.storage_bucket, path: p.storage_path }));
+      }
+
+      const { data: pdfs } = await this.admin
+        .from('daily_pdf_archives')
+        .select('id, pdf_type, academic_date, subject_id, storage_bucket, storage_path')
+        .eq('class_id', task.class_id);
+      const stalePdfs = (pdfs ?? []).filter(
+        (a) =>
+          (a.pdf_type === 'daily_combined' && a.academic_date === task.academic_date) ||
+          (a.pdf_type === 'subject_notebook' && a.subject_id === task.subject_id) ||
+          a.pdf_type === 'complete_class_notebook'
+      );
+      const pdfObjects = stalePdfs.map((a) => ({ bucket: a.storage_bucket, path: a.storage_path }));
+
+      await this.checkedWrite(() => this.admin.from('page_version_history').delete().eq('task_id', taskId), 'Unable to clear page version history');
+      await this.checkedWrite(() => this.admin.from('notebook_page_selections').delete().eq('task_id', taskId), 'Unable to clear notebook slots');
+      await this.checkedWrite(() => this.admin.from('reports').delete().eq('task_id', taskId), 'Unable to clear task reports');
+      if (subIds.length > 0) {
+        await this.checkedWrite(() => this.admin.from('submissions').delete().eq('task_id', taskId), 'Unable to clear task submissions');
+      }
+      const legacy = await this.getLegacyCols();
+      const unmergeUpdate: Record<string, unknown> = { merged_into_task_id: null };
+      if (legacy.taskMergedInto) unmergeUpdate.merged_into = null;
+      await this.checkedWrite(() => this.admin.from('tasks').update(unmergeUpdate).eq('merged_into_task_id', taskId), 'Unable to clear merged task references');
+      if (stalePdfs.length > 0) {
+        await this.checkedWrite(() => this.admin.from('daily_pdf_archives').delete().in('id', stalePdfs.map((p) => p.id)), 'Unable to invalidate stale PDFs');
+      }
+      await this.checkedWrite(() => this.admin.from('tasks').delete().eq('id', taskId), 'Unable to delete task');
+
+      await this.logAudit(
+        actorId,
+        'task_permanently_deleted',
+        'tasks',
+        taskId,
+        { title: task.title, academic_date: task.academic_date, subject_id: task.subject_id },
+        { submissions_deleted: subIds.length, pages_deleted: pageObjects.length, pdf_archives_invalidated: stalePdfs.length },
+        reason?.trim() || 'Task and all related uploads, notebook history, reports, and stale PDFs permanently deleted by owner.'
+      );
+      await this.removeTaskStorageObjects({ page_objects: pageObjects, pdf_objects: pdfObjects });
+      return;
+    }
     if (!data || typeof data !== 'object') throw new Error('Task deletion did not return a cleanup receipt. Apply migration 0005 first.');
     await this.removeTaskStorageObjects(data as Record<string, unknown>);
   }
@@ -1356,7 +1506,16 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       p_task_ids: uniqueIds,
       p_reason: reason ?? null,
     });
-    if (error) throw new Error(error.message);
+    if (error) {
+      const legacyRpcIssue =
+        error.code === 'PGRST202' ||
+        /function .*admin_permanently_delete_tasks.*not found|could not find the function|null value in column "class_id" of relation "audit_logs"/i.test(error.message);
+      if (!legacyRpcIssue) throw new Error(error.message);
+      for (const taskId of uniqueIds) {
+        await this.permanentlyDeleteTaskByOwner(actorId, taskId, reason);
+      }
+      return uniqueIds.length;
+    }
     if (!data || typeof data !== 'object') throw new Error('Bulk deletion did not return a cleanup receipt. Apply migration 0007 first.');
     const receipt = data as Record<string, unknown>;
     await this.removeTaskStorageObjects(receipt);
@@ -1539,15 +1698,68 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   }
 
   async approveSubmissionByOwner(actorId: string, submissionId: string): Promise<{ taskId: string; finalised: boolean }> {
+    // Pre-ensure slots with legacy column compatibility so RPC ON CONFLICT DO NOTHING
+    // never trips over a legacy NOT NULL constraint on notebook_page_selections.page_number.
+    const { data: subRow } = await this.admin
+      .from('submissions')
+      .select('task_id')
+      .eq('id', submissionId)
+      .maybeSingle();
+    if (subRow?.task_id) {
+      const [{ data: taskRow }, { data: pageRows }] = await Promise.all([
+        this.admin.from('tasks').select('expected_page_count').eq('id', subRow.task_id).maybeSingle(),
+        this.admin.from('submission_pages').select('page_number').eq('submission_id', submissionId),
+      ]);
+      const expected = Number(taskRow?.expected_page_count ?? 1) || 1;
+      const maxPage = Math.max(expected, 1, ...(pageRows ?? []).map((p) => Number(p.page_number) || 1));
+      await this.ensureTaskSlots(subRow.task_id, maxPage);
+    }
+
     const { data, error } = await this.admin.rpc('admin_approve_submission', {
       p_actor_id: actorId,
       p_submission_id: submissionId,
     });
     if (error) {
-      if (error.code === 'PGRST202' || /admin_approve_submission.*not found/i.test(error.message)) {
-        throw new Error('Notebook approval is not enabled in the database yet. Run supabase/migrations/0008_submission_approval_and_subject_safety.sql.');
+      const legacyRpcIssue =
+        error.code === 'PGRST202' ||
+        /admin_approve_submission.*not found|null value in column "page_number" of relation "notebook_page_selections"/i.test(error.message);
+      if (!legacyRpcIssue) throw new Error(error.message);
+
+      // Fallback when remote RPC hits legacy NOT NULL or is unavailable
+      const { data: sub, error: subErr } = await this.admin
+        .from('submissions')
+        .select('id, task_id, is_hidden')
+        .eq('id', submissionId)
+        .single();
+      if (subErr || !sub) throw new Error('Submission not found');
+      if (sub.is_hidden) throw new Error('Unhide this submission before approving it.');
+      const { data: pages, error: pagesErr } = await this.admin
+        .from('submission_pages')
+        .select('id, page_number, rotation')
+        .eq('submission_id', submissionId)
+        .order('page_number', { ascending: true });
+      if (pagesErr || !pages || pages.length === 0) {
+        throw new Error('This submission has no saved page records. Restore its uploaded photos before approving it.');
       }
-      throw new Error(error.message);
+      const maxPage = Math.max(1, ...pages.map((p) => Number(p.page_number) || 1));
+      await this.ensureTaskSlots(sub.task_id, maxPage);
+      for (const page of pages) {
+        await this.selectNotebookPage(actorId, 'owner', sub.task_id, Number(page.page_number), {
+          submissionPageId: page.id,
+          rotationOverride: Number(page.rotation ?? 0),
+          slotStatus: 'selected',
+          includeInCompilation: true,
+          actionType: 'select',
+          reason: `Owner approved submission ${submissionId}`,
+        });
+      }
+      const detail = await this.getTaskDetail(sub.task_id, true);
+      const eligibility = checkTaskFinalisationEligibility(detail?.selections ?? []);
+      if (eligibility.canFinalise) {
+        await this.finaliseTaskByOwner(actorId, sub.task_id, true);
+        return { taskId: sub.task_id, finalised: true };
+      }
+      return { taskId: sub.task_id, finalised: false };
     }
     const result = data as Record<string, unknown> | null;
     if (!result || typeof result.task_id !== 'string') {
@@ -1561,10 +1773,10 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     submissionId: string,
     updates: { is_hidden: boolean; hidden_reason?: string | null }
   ): Promise<SubmissionRecord> {
-    await this.admin
+    await this.checkedWrite(() => this.admin
       .from('submissions')
       .update({ is_hidden: updates.is_hidden, hidden_reason: updates.hidden_reason?.trim() || null })
-      .eq('id', submissionId);
+      .eq('id', submissionId), 'Unable to update submission visibility');
     await this.logAudit(
       actorId,
       updates.is_hidden ? 'submission_hidden' : 'submission_restored',
@@ -1636,7 +1848,16 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       p_submission_ids: uniqueIds,
       p_reason: reason ?? null,
     });
-    if (error) throw new Error(error.message);
+    if (error) {
+      const functionUnavailable =
+        error.code === 'PGRST202' ||
+        /function .*admin_permanently_delete_submissions.*not found|could not find the function/i.test(error.message);
+      if (!functionUnavailable) throw new Error(error.message);
+      for (const submissionId of uniqueIds) {
+        await this.deleteSubmissionByOwner(actorId, submissionId, reason);
+      }
+      return uniqueIds.length;
+    }
     if (!data || typeof data !== 'object') throw new Error('Bulk submission deletion did not return a cleanup receipt. Apply migration 0007 first.');
     const receipt = data as Record<string, unknown>;
     await this.removeTaskStorageObjects(receipt);
@@ -1675,8 +1896,9 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       .single();
     if (error || !current) throw new Error('Notebook page slot not found');
 
+    const legacy = await this.getLegacyCols();
     if (actorRole !== 'owner') {
-      await this.admin.from('page_version_history').insert({
+      const historyRow: Record<string, unknown> = {
         selection_id: current.id,
         task_id: taskId,
         slot_number: slotNumber,
@@ -1687,7 +1909,9 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         action_type: 'student_suggestion',
         changed_by: actorId,
         reason: input.reason?.trim() || 'Suggested clearer alternative page',
-      });
+      };
+      if (legacy.historyChangedAt) historyRow.changed_at = new Date().toISOString();
+      await this.checkedWrite(() => this.admin.from('page_version_history').insert(historyRow), 'Unable to record student page suggestion');
       const detail = await this.getTaskDetail(taskId, false);
       return detail!.selections!.find((s) => s.slot_number === slotNumber)!;
     }
@@ -1703,21 +1927,26 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const nextStatus: PageSlotStatus =
       input.slotStatus ?? (!nextInclude ? 'awaiting_review' : nextPageId ? 'selected' : 'missing');
 
-    await this.admin
+    const slotUpdate: Record<string, unknown> = {
+      selected_submission_page_id: nextPageId,
+      rotation_override: nextRotation,
+      slot_status: nextStatus,
+      include_in_compilation: nextInclude,
+      selected_by: actorId,
+      note: input.note !== undefined ? input.note : current.note,
+      updated_at: new Date().toISOString(),
+    };
+    if (legacy.selectionLegacyCols) {
+      slotUpdate.submission_page_id = nextPageId;
+      slotUpdate.status = nextStatus;
+    }
+    await this.checkedWrite(() => this.admin
       .from('notebook_page_selections')
-      .update({
-        selected_submission_page_id: nextPageId,
-        rotation_override: nextRotation,
-        slot_status: nextStatus,
-        include_in_compilation: nextInclude,
-        selected_by: actorId,
-        note: input.note !== undefined ? input.note : current.note,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', current.id);
+      .update(slotUpdate)
+      .eq('id', current.id), 'Unable to update notebook page selection');
 
     const actionType = input.actionType ?? (current.selected_submission_page_id ? 'replace' : 'select');
-    await this.admin.from('page_version_history').insert({
+    const historyRow: Record<string, unknown> = {
       selection_id: current.id,
       task_id: taskId,
       slot_number: slotNumber,
@@ -1728,7 +1957,9 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       action_type: actionType,
       changed_by: actorId,
       reason: input.reason?.trim() || null,
-    });
+    };
+    if (legacy.historyChangedAt) historyRow.changed_at = new Date().toISOString();
+    await this.checkedWrite(() => this.admin.from('page_version_history').insert(historyRow), 'Unable to record notebook page history');
 
     await this.logAudit(
       actorId,
@@ -1745,22 +1976,29 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   }
 
   async addNotebookSlot(actorId: string, taskId: string, note?: string | null): Promise<NotebookPageSelectionRecord> {
-    const { data } = await this.admin
+    const legacy = await this.getLegacyCols();
+    const { data, error: readError } = await this.admin
       .from('notebook_page_selections')
       .select('slot_number')
       .eq('task_id', taskId)
       .order('slot_number', { ascending: false })
       .limit(1);
+    if (readError) throw new Error(`Unable to determine the next notebook slot: ${readError.message}`);
     const nextSlot = (data && data[0] ? Number(data[0].slot_number) : 0) + 1;
-    await this.admin.from('notebook_page_selections').insert({
+    const insertRow: Record<string, unknown> = {
       task_id: taskId,
       slot_number: nextSlot,
       slot_status: 'missing',
       include_in_compilation: true,
       selected_by: actorId,
       note: note?.trim() || 'Missing page slot added by owner',
-    });
-    await this.admin.from('tasks').update({ expected_page_count: nextSlot }).eq('id', taskId);
+    };
+    if (legacy.selectionLegacyCols) {
+      insertRow.page_number = nextSlot;
+      insertRow.status = 'missing';
+    }
+    await this.checkedWrite(() => this.admin.from('notebook_page_selections').insert(insertRow), 'Unable to add notebook page slot');
+    await this.checkedWrite(() => this.admin.from('tasks').update({ expected_page_count: nextSlot }).eq('id', taskId), 'Unable to update expected task page count');
     const detail = await this.getTaskDetail(taskId, true);
     return detail!.selections!.find((s) => s.slot_number === nextSlot)!;
   }
@@ -1770,19 +2008,24 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     taskId: string,
     orderedSelectionIds: string[]
   ): Promise<NotebookPageSelectionRecord[]> {
+    const legacy = await this.getLegacyCols();
     for (let i = 0; i < orderedSelectionIds.length; i++) {
-      await this.admin
+      const stageUpdate: Record<string, unknown> = { slot_number: 1000 + i + 1 };
+      if (legacy.selectionLegacyCols) stageUpdate.page_number = 1000 + i + 1;
+      await this.checkedWrite(() => this.admin
         .from('notebook_page_selections')
-        .update({ slot_number: 1000 + i + 1 })
+        .update(stageUpdate)
         .eq('id', orderedSelectionIds[i])
-        .eq('task_id', taskId);
+        .eq('task_id', taskId), 'Unable to stage notebook slot reorder');
     }
     for (let i = 0; i < orderedSelectionIds.length; i++) {
-      await this.admin
+      const finalUpdate: Record<string, unknown> = { slot_number: i + 1, updated_at: new Date().toISOString() };
+      if (legacy.selectionLegacyCols) finalUpdate.page_number = i + 1;
+      await this.checkedWrite(() => this.admin
         .from('notebook_page_selections')
-        .update({ slot_number: i + 1, updated_at: new Date().toISOString() })
+        .update(finalUpdate)
         .eq('id', orderedSelectionIds[i])
-        .eq('task_id', taskId);
+        .eq('task_id', taskId), 'Unable to save notebook slot order');
     }
     await this.logAudit(actorId, 'notebook_slots_reordered', 'tasks', taskId, null, {
       ordered_selection_ids: orderedSelectionIds,
@@ -1820,16 +2063,22 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     reasonCategory: ReportCategory;
     details: string;
   }): Promise<ReportRecord> {
+    const legacy = await this.getLegacyCols();
+    const reportRow: Record<string, unknown> = {
+      task_id: input.taskId,
+      submission_id: input.submissionId,
+      submission_page_id: input.submissionPageId ?? null,
+      reported_by: input.reportedBy,
+      reason_category: input.reasonCategory,
+      details: input.details.trim(),
+    };
+    if (legacy.reportLegacyCols) {
+      reportRow.reporter_id = input.reportedBy;
+      reportRow.reason = input.details.trim() || input.reasonCategory;
+    }
     const { data, error } = await this.admin
       .from('reports')
-      .insert({
-        task_id: input.taskId,
-        submission_id: input.submissionId,
-        submission_page_id: input.submissionPageId ?? null,
-        reported_by: input.reportedBy,
-        reason_category: input.reasonCategory,
-        details: input.details.trim(),
-      })
+      .insert(reportRow)
       .select('id')
       .single();
     if (error || !data) throw new Error(error?.message || 'Failed to submit report');
@@ -1877,7 +2126,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     reportId: string,
     updates: { status: ReportStatus; owner_note?: string | null }
   ): Promise<ReportRecord> {
-    await this.admin
+    await this.checkedWrite(() => this.admin
       .from('reports')
       .update({
         status: updates.status,
@@ -1885,7 +2134,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         reviewed_by: actorId,
         reviewed_at: new Date().toISOString(),
       })
-      .eq('id', reportId);
+      .eq('id', reportId), 'Unable to review report');
     await this.logAudit(actorId, 'report_reviewed', 'reports', reportId, null, updates);
     const list = await this.listReports(actorId, true);
     return list.find((r) => r.id === reportId)!;
@@ -2021,28 +2270,34 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     await this.storage.uploadObject('pdf-archives', storagePath, input.pdfBuffer, 'application/pdf');
 
     for (const prev of sameScope.filter((a) => a.status === 'published')) {
-      await this.admin.from('daily_pdf_archives').update({ status: 'archived' }).eq('id', prev.id);
+      await this.checkedWrite(() => this.admin.from('daily_pdf_archives').update({ status: 'archived' }).eq('id', prev.id), 'Unable to archive previous PDF version');
     }
 
+    const legacy = await this.getLegacyCols();
+    const pdfRow: Record<string, unknown> = {
+      class_id: cls.id,
+      pdf_type: input.pdfType,
+      subject_id: input.subjectId ?? null,
+      academic_date: input.academicDate ?? null,
+      title: input.title.trim(),
+      version_number: versionNumber,
+      status: 'published',
+      storage_bucket: 'pdf-archives',
+      storage_path: storagePath,
+      file_size_bytes: input.pdfBuffer.length,
+      page_count: input.pageCount,
+      task_count: input.taskCount,
+      missing_pages_count: input.missingPagesCount,
+      generation_warnings: input.generationWarnings,
+      generated_by: input.actorId,
+    };
+    if (legacy.pdfLegacyCols) {
+      pdfRow.version = versionNumber;
+      pdfRow.published_by = input.actorId;
+    }
     const { data, error } = await this.admin
       .from('daily_pdf_archives')
-      .insert({
-        class_id: cls.id,
-        pdf_type: input.pdfType,
-        subject_id: input.subjectId ?? null,
-        academic_date: input.academicDate ?? null,
-        title: input.title.trim(),
-        version_number: versionNumber,
-        status: 'published',
-        storage_bucket: 'pdf-archives',
-        storage_path: storagePath,
-        file_size_bytes: input.pdfBuffer.length,
-        page_count: input.pageCount,
-        task_count: input.taskCount,
-        missing_pages_count: input.missingPagesCount,
-        generation_warnings: input.generationWarnings,
-        generated_by: input.actorId,
-      })
+      .insert(pdfRow)
       .select('id')
       .single();
     if (error || !data) throw new Error(error?.message || 'Failed to publish PDF archive');
@@ -2099,7 +2354,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     archiveId: string,
     status: PdfArchiveStatus
   ): Promise<PdfArchiveRecord> {
-    await this.admin.from('daily_pdf_archives').update({ status }).eq('id', archiveId);
+    await this.checkedWrite(() => this.admin.from('daily_pdf_archives').update({ status }).eq('id', archiveId), 'Unable to update PDF archive status');
     await this.logAudit(actorId, 'pdf_status_updated', 'daily_pdf_archives', archiveId, null, { status });
     const list = await this.listPdfArchives(true);
     return list.find((a) => a.id === archiveId)!;

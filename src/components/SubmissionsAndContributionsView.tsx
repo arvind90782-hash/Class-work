@@ -309,13 +309,17 @@ export function SubmissionsAndContributionsView({
                     className="shrink-0 group text-left"
                   >
                     <div className="h-28 w-22 rounded-lg border border-[#E8E0D5] bg-slate-50 overflow-hidden flex items-center justify-center group-hover:border-[#603132]">
-                      <img
-                        src={pg.signed_url}
-                        alt={`Page ${pg.page_number} of ${sub.task_title}`}
-                        referrerPolicy="no-referrer"
-                        style={{ transform: `rotate(${pg.rotation}deg)` }}
-                        className="max-h-full max-w-full object-contain"
-                      />
+                      {pg.signed_url ? (
+                        <img
+                          src={pg.signed_url}
+                          alt={`Page ${pg.page_number} of ${sub.task_title}`}
+                          referrerPolicy="no-referrer"
+                          style={{ transform: `rotate(${pg.rotation}deg)` }}
+                          className="max-h-full max-w-full object-contain"
+                        />
+                      ) : (
+                        <span className="text-[10px] text-slate-400 px-1 text-center">Missing</span>
+                      )}
                     </div>
                     <p className="mt-1 text-[11px] text-slate-500 text-center tabular-nums">
                       Pg {pg.page_number}
