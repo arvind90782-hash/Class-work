@@ -1179,27 +1179,66 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   }
 
   async getTaskDetail(taskId: string, isOwner: boolean): Promise<TaskRecord | null> {
-    const list = await this.listTasks({ includeMerged: true }, isOwner);
-    const task = list.find((t) => t.id === taskId);
-    if (!task) return null;
+    const [{ data: tRow, error: tErr }, submissions] = await Promise.all([
+      this.admin
+        .from('tasks')
+        .select('*, subject:subjects(name, short_name, code), creator:students!tasks_created_by_fkey(display_name)')
+        .eq('id', taskId)
+        .maybeSingle(),
+      this.listSubmissions({ taskId, includeHidden: isOwner }, isOwner),
+    ]);
+    if (tErr || !tRow) return null;
 
-    const submissions = (await this.listSubmissions({ includeHidden: isOwner }, isOwner)).filter(
-      (s) => s.task_id === taskId
-    );
     const maxPages = submissions.reduce((m, s) => Math.max(m, s.pages.length), 0);
-    await this.ensureTaskSlots(taskId, Math.max(task.expected_page_count, maxPages, 1));
+    await this.ensureTaskSlots(taskId, Math.max(Number(tRow.expected_page_count ?? 1), maxPages, 1));
 
-    const { data: selRows } = await this.admin
-      .from('notebook_page_selections')
-      .select('*, selector:students!notebook_page_selections_selected_by_fkey(display_name)')
-      .eq('task_id', taskId)
-      .order('slot_number', { ascending: true });
+    const [{ data: selRows }, { data: histRows }] = await Promise.all([
+      this.admin
+        .from('notebook_page_selections')
+        .select('*, selector:students!notebook_page_selections_selected_by_fkey(display_name)')
+        .eq('task_id', taskId)
+        .order('slot_number', { ascending: true }),
+      this.admin
+        .from('page_version_history')
+        .select('*, changer:students!page_version_history_changed_by_fkey(display_name)')
+        .eq('task_id', taskId)
+        .order('created_at', { ascending: false }),
+    ]);
 
-    const { data: histRows } = await this.admin
-      .from('page_version_history')
-      .select('*, changer:students!page_version_history_changed_by_fkey(display_name)')
-      .eq('task_id', taskId)
-      .order('created_at', { ascending: false });
+    const selList = (selRows ?? []) as Array<Record<string, unknown>>;
+    const selectedCount = selList.filter((s) => s.selected_submission_page_id && s.include_in_compilation).length;
+    const missingCount = selList.filter((s) => s.slot_status === 'missing').length;
+    const subj = (tRow.subject as Record<string, unknown>) || {};
+    const creator = (tRow.creator as Record<string, unknown>) || {};
+    const totalPagesUploaded = submissions.reduce((sum, s) => sum + s.pages.length, 0);
+    const task: TaskRecord = {
+      id: String(tRow.id),
+      class_id: String(tRow.class_id),
+      subject_id: String(tRow.subject_id),
+      subject_name: String(subj.name ?? ''),
+      subject_short_name: String(subj.short_name ?? ''),
+      subject_code: String(subj.code ?? ''),
+      academic_date: String(tRow.academic_date),
+      title: String(tRow.title),
+      chapter: tRow.chapter ? String(tRow.chapter) : null,
+      exercise: tRow.exercise ? String(tRow.exercise) : null,
+      page_numbers: tRow.page_numbers ? String(tRow.page_numbers) : null,
+      question_numbers: tRow.question_numbers ? String(tRow.question_numbers) : null,
+      instructions: tRow.instructions ? String(tRow.instructions) : null,
+      status: tRow.status as TaskRecord['status'],
+      expected_page_count: Number(tRow.expected_page_count ?? 1),
+      created_by: String(tRow.created_by),
+      created_by_name: String(creator.display_name ?? ''),
+      finalised_by: tRow.finalised_by ? String(tRow.finalised_by) : null,
+      finalised_at: tRow.finalised_at ? String(tRow.finalised_at) : null,
+      merged_into_task_id: tRow.merged_into_task_id ? String(tRow.merged_into_task_id) : null,
+      created_at: String(tRow.created_at),
+      updated_at: String(tRow.updated_at),
+      submission_count: submissions.length,
+      total_pages_uploaded: totalPagesUploaded,
+      selected_pages_count: selectedCount,
+      missing_pages_count: missingCount,
+    };
 
     const pageById = new Map<string, SubmissionPageRecord>();
     for (const sub of submissions) {
@@ -1628,72 +1667,79 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
 
     if (!isOwner || !filters.includeHidden) query = query.eq('is_hidden', false);
     if (filters.contributorId) query = query.eq('contributor_id', filters.contributorId);
+    if (filters.taskId) query = query.eq('task_id', filters.taskId);
 
     const { data, error } = await query;
     if (error) throw new Error(error.message);
 
-    const hydrated: SubmissionRecord[] = [];
-    for (const row of (data ?? []) as Array<Record<string, unknown>>) {
+    const matchingRows = ((data ?? []) as Array<Record<string, unknown>>).filter((row) => {
       const task = (row.task as Record<string, unknown>) || {};
-      if (task.merged_into_task_id) continue;
-      if (filters.subjectId && task.subject_id !== filters.subjectId) continue;
-      if (filters.academicDate && task.academic_date !== filters.academicDate) continue;
-      if (filters.dateFrom && String(task.academic_date) < filters.dateFrom) continue;
-      if (filters.dateTo && String(task.academic_date) > filters.dateTo) continue;
-
-      const contributor = (row.contributor as Record<string, unknown>) || {};
-      const subject = (task.subject as Record<string, unknown>) || {};
+      if (task.merged_into_task_id) return false;
+      if (filters.subjectId && task.subject_id !== filters.subjectId) return false;
+      if (filters.academicDate && task.academic_date !== filters.academicDate) return false;
+      if (filters.dateFrom && String(task.academic_date) < filters.dateFrom) return false;
+      if (filters.dateTo && String(task.academic_date) > filters.dateTo) return false;
 
       if (filters.search?.trim()) {
+        const contributor = (row.contributor as Record<string, unknown>) || {};
+        const subject = (task.subject as Record<string, unknown>) || {};
         const q = filters.search.trim().toLowerCase();
         const hay = `${task.title ?? ''} ${subject.name ?? ''} ${contributor.display_name ?? ''} ${task.academic_date ?? ''}`.toLowerCase();
-        if (!hay.includes(q)) continue;
+        if (!hay.includes(q)) return false;
       }
+      return true;
+    });
 
-      const rawPages = ((row.pages as Array<Record<string, unknown>>) || []).sort(
-        (a, b) => Number(a.page_number) - Number(b.page_number)
-      );
-      const pages: SubmissionPageRecord[] = await Promise.all(
-        rawPages.map(async (p) => ({
-          id: String(p.id),
-          submission_id: String(p.submission_id),
-          page_number: Number(p.page_number),
-          storage_bucket: String(p.storage_bucket),
-          storage_path: String(p.storage_path),
-          original_filename: String(p.original_filename),
-          mime_type: String(p.mime_type),
-          file_size_bytes: Number(p.file_size_bytes),
-          width: Number(p.width ?? 0),
-          height: Number(p.height ?? 0),
-          rotation: Number(p.rotation ?? 0),
-          created_at: String(p.created_at),
-          signed_url: await this.getSignedUrlIfPresent('notebook-pages', String(p.storage_path)),
+    const hydrated: SubmissionRecord[] = await Promise.all(
+      matchingRows.map(async (row) => {
+        const task = (row.task as Record<string, unknown>) || {};
+        const contributor = (row.contributor as Record<string, unknown>) || {};
+        const subject = (task.subject as Record<string, unknown>) || {};
+        const rawPages = ((row.pages as Array<Record<string, unknown>>) || []).sort(
+          (a, b) => Number(a.page_number) - Number(b.page_number)
+        );
+        const pages: SubmissionPageRecord[] = await Promise.all(
+          rawPages.map(async (p) => ({
+            id: String(p.id),
+            submission_id: String(p.submission_id),
+            page_number: Number(p.page_number),
+            storage_bucket: String(p.storage_bucket),
+            storage_path: String(p.storage_path),
+            original_filename: String(p.original_filename),
+            mime_type: String(p.mime_type),
+            file_size_bytes: Number(p.file_size_bytes),
+            width: Number(p.width ?? 0),
+            height: Number(p.height ?? 0),
+            rotation: Number(p.rotation ?? 0),
+            created_at: String(p.created_at),
+            signed_url: await this.getSignedUrlIfPresent('notebook-pages', String(p.storage_path)),
+            contributor_id: String(row.contributor_id),
+            contributor_name: String(contributor.display_name ?? ''),
+            contributor_roll: String(contributor.roll_number ?? ''),
+            submitted_at: String(row.submitted_at),
+          }))
+        );
+
+        return {
+          id: String(row.id),
+          task_id: String(row.task_id),
           contributor_id: String(row.contributor_id),
           contributor_name: String(contributor.display_name ?? ''),
           contributor_roll: String(contributor.roll_number ?? ''),
+          academic_date: String(row.academic_date),
+          notes: row.notes ? String(row.notes) : null,
+          confirmation_checked: Boolean(row.confirmation_checked),
+          is_hidden: Boolean(row.is_hidden),
+          hidden_reason: row.hidden_reason ? String(row.hidden_reason) : null,
           submitted_at: String(row.submitted_at),
-        }))
-      );
-
-      hydrated.push({
-        id: String(row.id),
-        task_id: String(row.task_id),
-        contributor_id: String(row.contributor_id),
-        contributor_name: String(contributor.display_name ?? ''),
-        contributor_roll: String(contributor.roll_number ?? ''),
-        academic_date: String(row.academic_date),
-        notes: row.notes ? String(row.notes) : null,
-        confirmation_checked: Boolean(row.confirmation_checked),
-        is_hidden: Boolean(row.is_hidden),
-        hidden_reason: row.hidden_reason ? String(row.hidden_reason) : null,
-        submitted_at: String(row.submitted_at),
-        pages,
-        task_title: task.title ? String(task.title) : undefined,
-        subject_id: task.subject_id ? String(task.subject_id) : undefined,
-        subject_name: subject.name ? String(subject.name) : undefined,
-        subject_short_name: subject.short_name ? String(subject.short_name) : undefined,
-      });
-    }
+          pages,
+          task_title: task.title ? String(task.title) : undefined,
+          subject_id: task.subject_id ? String(task.subject_id) : undefined,
+          subject_name: subject.name ? String(subject.name) : undefined,
+          subject_short_name: subject.short_name ? String(subject.short_name) : undefined,
+        };
+      })
+    );
     return hydrated;
   }
 
@@ -2041,24 +2087,37 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     orderedSelectionIds: string[]
   ): Promise<NotebookPageSelectionRecord[]> {
     const legacy = await this.getLegacyCols();
-    for (let i = 0; i < orderedSelectionIds.length; i++) {
-      const stageUpdate: Record<string, unknown> = { slot_number: 1000 + i + 1 };
-      if (legacy.selectionLegacyCols) stageUpdate.page_number = 1000 + i + 1;
-      await this.checkedWrite(() => this.admin
-        .from('notebook_page_selections')
-        .update(stageUpdate)
-        .eq('id', orderedSelectionIds[i])
-        .eq('task_id', taskId), 'Unable to stage notebook slot reorder');
-    }
-    for (let i = 0; i < orderedSelectionIds.length; i++) {
-      const finalUpdate: Record<string, unknown> = { slot_number: i + 1, updated_at: new Date().toISOString() };
-      if (legacy.selectionLegacyCols) finalUpdate.page_number = i + 1;
-      await this.checkedWrite(() => this.admin
-        .from('notebook_page_selections')
-        .update(finalUpdate)
-        .eq('id', orderedSelectionIds[i])
-        .eq('task_id', taskId), 'Unable to save notebook slot order');
-    }
+    await Promise.all(
+      orderedSelectionIds.map((id, i) => {
+        const stageUpdate: Record<string, unknown> = { slot_number: 1000 + i + 1 };
+        if (legacy.selectionLegacyCols) stageUpdate.page_number = 1000 + i + 1;
+        return this.checkedWrite(
+          () =>
+            this.admin
+              .from('notebook_page_selections')
+              .update(stageUpdate)
+              .eq('id', id)
+              .eq('task_id', taskId),
+          'Unable to stage notebook slot reorder'
+        );
+      })
+    );
+    const now = new Date().toISOString();
+    await Promise.all(
+      orderedSelectionIds.map((id, i) => {
+        const finalUpdate: Record<string, unknown> = { slot_number: i + 1, updated_at: now };
+        if (legacy.selectionLegacyCols) finalUpdate.page_number = i + 1;
+        return this.checkedWrite(
+          () =>
+            this.admin
+              .from('notebook_page_selections')
+              .update(finalUpdate)
+              .eq('id', id)
+              .eq('task_id', taskId),
+          'Unable to save notebook slot order'
+        );
+      })
+    );
     await this.logAudit(actorId, 'notebook_slots_reordered', 'tasks', taskId, null, {
       ordered_selection_ids: orderedSelectionIds,
     });

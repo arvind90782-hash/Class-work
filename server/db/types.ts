@@ -71,6 +71,7 @@ export interface TaskFilterOptions {
 }
 
 export interface SubmissionFilterOptions {
+  taskId?: string;
   subjectId?: string;
   academicDate?: string;
   dateFrom?: string;

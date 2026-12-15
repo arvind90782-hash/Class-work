@@ -13,6 +13,7 @@ import {
   EyeOff,
   FileDown,
   Flag,
+  GripVertical,
   History,
   ListOrdered,
   Maximize2,
@@ -95,6 +96,9 @@ export function DigitalNotebookView({
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [expandedHistorySlots, setExpandedHistorySlots] = useState<Record<string, boolean>>({});
   const [busySlot, setBusySlot] = useState<string | null>(null);
+  const [draggedSlotId, setDraggedSlotId] = useState<string | null>(null);
+  const [dragOverSlotId, setDragOverSlotId] = useState<string | null>(null);
+  const [reorderingLive, setReorderingLive] = useState(false);
   const [finalising, setFinalising] = useState(false);
 
   const [pdfStudioOpen, setPdfStudioOpen] = useState(false);
@@ -372,9 +376,11 @@ export function DigitalNotebookView({
         'success',
         `Page ${slot.slot_number} updated to ${submissionPage.contributor_name}'s upload.`
       );
-      await loadTaskDetail(taskDetail.id);
-      await loadTasksList();
-      await loadReaderNotebook(selectedSubjectId, taskDetail.id);
+      await Promise.all([
+        loadTaskDetail(taskDetail.id),
+        loadTasksList(),
+        loadReaderNotebook(selectedSubjectId, taskDetail.id),
+      ]);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to update page selection');
     } finally {
@@ -395,8 +401,10 @@ export function DigitalNotebookView({
         actionType: 'rotate',
         reason: `Rotated to ${nextRot}°`,
       });
-      await loadTaskDetail(taskDetail.id);
-      await loadReaderNotebook(selectedSubjectId, taskDetail.id);
+      await Promise.all([
+        loadTaskDetail(taskDetail.id),
+        loadReaderNotebook(selectedSubjectId, taskDetail.id),
+      ]);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to rotate page');
     } finally {
@@ -421,8 +429,10 @@ export function DigitalNotebookView({
         actionType: 'remove_from_compilation',
         reason: nextInclude ? 'Restored to notebook PDF compilation' : 'Excluded from notebook PDF',
       });
-      await loadTaskDetail(taskDetail.id);
-      await loadReaderNotebook(selectedSubjectId, taskDetail.id);
+      await Promise.all([
+        loadTaskDetail(taskDetail.id),
+        loadReaderNotebook(selectedSubjectId, taskDetail.id),
+      ]);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to update slot');
     } finally {
@@ -441,12 +451,39 @@ export function DigitalNotebookView({
         actionType: 'mark_missing',
         reason: 'Marked missing pending clearer upload',
       });
-      await loadTaskDetail(taskDetail.id);
-      await loadReaderNotebook(selectedSubjectId, taskDetail.id);
+      await Promise.all([
+        loadTaskDetail(taskDetail.id),
+        loadReaderNotebook(selectedSubjectId, taskDetail.id),
+      ]);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to mark slot missing');
     } finally {
       setBusySlot(null);
+    }
+  }
+
+  async function commitSlotOrder(nextList: NotebookPageSelectionRecord[]) {
+    if (!taskDetail) return;
+    const prevSelections = taskDetail.selections ?? [];
+    // Optimistic live update so the admin sees the new Page 1, 2, 3... order immediately
+    const optimistic = nextList.map((item, idx) => ({ ...item, slot_number: idx + 1 }));
+    setTaskDetail({ ...taskDetail, selections: optimistic });
+    setReorderingLive(true);
+    try {
+      await api.reorderNotebookSlots(
+        taskDetail.id,
+        nextList.map((s) => s.id)
+      );
+      onToast('success', 'Page order updated live.');
+      await Promise.all([
+        loadTaskDetail(taskDetail.id),
+        loadReaderNotebook(selectedSubjectId, taskDetail.id),
+      ]);
+    } catch (err) {
+      setTaskDetail({ ...taskDetail, selections: prevSelections });
+      onToast('error', err instanceof Error ? err.message : 'Failed to reorder pages');
+    } finally {
+      setReorderingLive(false);
     }
   }
 
@@ -456,19 +493,21 @@ export function DigitalNotebookView({
     const targetIdx = slotIdx + direction;
     if (targetIdx < 0 || targetIdx >= list.length) return;
     [list[slotIdx], list[targetIdx]] = [list[targetIdx], list[slotIdx]];
-    setBusySlot(list[targetIdx].id);
-    try {
-      await api.reorderNotebookSlots(
-        taskDetail.id,
-        list.map((s) => s.id)
-      );
-      await loadTaskDetail(taskDetail.id);
-      await loadReaderNotebook(selectedSubjectId, taskDetail.id);
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to reorder pages');
-    } finally {
-      setBusySlot(null);
-    }
+    await commitSlotOrder(list);
+  }
+
+  async function handleDropOnSlot(targetSlotId: string) {
+    const sourceId = draggedSlotId;
+    setDraggedSlotId(null);
+    setDragOverSlotId(null);
+    if (!sourceId || sourceId === targetSlotId || !taskDetail?.selections) return;
+    const list = [...taskDetail.selections];
+    const fromIdx = list.findIndex((s) => s.id === sourceId);
+    const toIdx = list.findIndex((s) => s.id === targetSlotId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    await commitSlotOrder(list);
   }
 
   async function handleAddMissingSlot() {
@@ -1122,22 +1161,129 @@ export function DigitalNotebookView({
                   ) : null}
                 </div>
 
+                {/* Live Drag & Drop Page Order Strip */}
+                {(taskDetail.selections?.length ?? 0) > 1 ? (
+                  <div className="rounded-xl border border-[#E8E0D5] bg-[#FBF9F6] p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <GripVertical className="w-4 h-4 text-[#603132]" />
+                        <p className="text-xs font-bold text-[#603132]">
+                          Live Drag &amp; Drop Page Order
+                        </p>
+                      </div>
+                      <span className="text-[11px] text-slate-500">
+                        {reorderingLive
+                          ? 'Saving new page order…'
+                          : 'Drag any page tile to reorder Page 1, 2, 3… live'}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2.5">
+                      {(taskDetail.selections ?? []).map((slot) => {
+                        const selPage = slot.selected_page;
+                        const isDragging = draggedSlotId === slot.id;
+                        const isOver = dragOverSlotId === slot.id && draggedSlotId !== slot.id;
+                        return (
+                          <div
+                            key={`drag-tile-${slot.id}`}
+                            draggable={!reorderingLive}
+                            onDragStart={(e) => {
+                              setDraggedSlotId(slot.id);
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData('text/plain', slot.id);
+                            }}
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = 'move';
+                              if (dragOverSlotId !== slot.id) setDragOverSlotId(slot.id);
+                            }}
+                            onDragLeave={() => {
+                              if (dragOverSlotId === slot.id) setDragOverSlotId(null);
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              handleDropOnSlot(slot.id);
+                            }}
+                            onDragEnd={() => {
+                              setDraggedSlotId(null);
+                              setDragOverSlotId(null);
+                            }}
+                            className={`w-24 rounded-lg border bg-white p-1.5 cursor-grab active:cursor-grabbing select-none transition-all ${
+                              isDragging
+                                ? 'opacity-45 border-dashed border-[#603132]'
+                                : isOver
+                                ? 'border-2 border-[#128807] ring-2 ring-[#128807]/20 scale-[1.03]'
+                                : 'border-[#E8E0D5] hover:border-[#603132]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between text-[11px] font-bold text-[#603132] mb-1">
+                              <span>Pg {slot.slot_number}</span>
+                              <GripVertical className="w-3 h-3 text-slate-400" />
+                            </div>
+                            <div className="h-14 rounded bg-slate-50 border border-[#F2ECE3] flex items-center justify-center overflow-hidden">
+                              {selPage?.signed_url ? (
+                                <img
+                                  src={selPage.signed_url}
+                                  alt={`Page ${slot.slot_number}`}
+                                  referrerPolicy="no-referrer"
+                                  style={{
+                                    transform: `rotate(${slot.rotation_override || selPage.rotation || 0}deg)`,
+                                  }}
+                                  className="max-h-full max-w-full object-contain pointer-events-none"
+                                />
+                              ) : (
+                                <span className="text-[10px] text-slate-400">
+                                  {slot.slot_status === 'missing' ? 'Missing' : 'Empty'}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
                 {/* Numbered Page Slots */}
                 <div className="space-y-5">
                   {(taskDetail.selections ?? []).map((slot, slotIdx) => {
                     const selPage = slot.selected_page;
                     const effectiveRot = slot.rotation_override || selPage?.rotation || 0;
                     const historyOpen = Boolean(expandedHistorySlots[slot.id]);
-                    const isBusy = busySlot === slot.id;
+                    const isBusy = busySlot === slot.id || reorderingLive;
+                    const isOverCard = dragOverSlotId === slot.id && draggedSlotId !== slot.id;
 
                     return (
                       <section
                         key={slot.id}
                         aria-label={`Notebook Page ${slot.slot_number}`}
-                        className="rounded-xl border border-[#E8E0D5] bg-white overflow-hidden"
+                        draggable={!reorderingLive}
+                        onDragStart={(e) => {
+                          setDraggedSlotId(slot.id);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', slot.id);
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          if (dragOverSlotId !== slot.id) setDragOverSlotId(slot.id);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          handleDropOnSlot(slot.id);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedSlotId(null);
+                          setDragOverSlotId(null);
+                        }}
+                        className={`rounded-xl border bg-white overflow-hidden transition-all ${
+                          isOverCard
+                            ? 'border-2 border-[#128807] ring-2 ring-[#128807]/20'
+                            : 'border-[#E8E0D5]'
+                        }`}
                       >
-                        <div className="px-5 py-3.5 bg-slate-50/70 border-b border-[#F2ECE3] flex flex-wrap items-center justify-between gap-3">
+                        <div className="px-5 py-3.5 bg-slate-50/70 border-b border-[#F2ECE3] flex flex-wrap items-center justify-between gap-3 cursor-grab active:cursor-grabbing">
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <GripVertical className="w-4 h-4 text-slate-400" />
                             <h3 className="text-sm font-bold text-[#603132] tabular-nums">
                               Page {slot.slot_number}
                             </h3>
