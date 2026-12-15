@@ -2191,8 +2191,15 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     let totalSelectedPages = 0;
     let totalMissingPages = 0;
 
-    for (const summaryTask of tasks) {
-      const detail = await this.getTaskDetail(summaryTask.id, true);
+    const details: Array<TaskRecord | null> = [];
+    for (let i = 0; i < tasks.length; i += 6) {
+      const batch = await Promise.all(
+        tasks.slice(i, i + 6).map((summaryTask) => this.getTaskDetail(summaryTask.id, true))
+      );
+      details.push(...batch);
+    }
+
+    for (const detail of details) {
       if (!detail?.selections) continue;
       const pages: PdfCompilationTaskEntry['pages'] = [];
       const missingSlots: number[] = [];

@@ -1292,7 +1292,7 @@ export function createApiApp(): express.Express {
     }
   });
 
-  app.get('/api/pdfs/compile', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+  app.get('/api/pdfs/compile', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const pdfType = String(req.query.pdfType || 'daily_combined');
       if (

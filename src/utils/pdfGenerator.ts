@@ -23,7 +23,11 @@ async function fetchAndOrientImage(
   signedUrl: string,
   rotation: number
 ): Promise<LoadedCanvasImage> {
-  const response = await fetch(signedUrl, { credentials: 'include' });
+  const isSameOrigin = signedUrl.startsWith('/') || signedUrl.startsWith(window.location.origin);
+  const response = await fetch(signedUrl, {
+    credentials: isSameOrigin ? 'include' : 'omit',
+    mode: isSameOrigin ? 'same-origin' : 'cors',
+  });
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} loading image`);
   }
