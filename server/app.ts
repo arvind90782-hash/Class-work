@@ -1457,6 +1457,26 @@ export function createApiApp(): express.Express {
     }
   });
 
+  app.post('/api/admin/subjects', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        name: z.string().trim().min(2).max(80),
+        short_name: z.string().trim().min(2).max(20),
+        code: z.string().trim().max(12).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Enter a valid subject name and short name.' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const subject = await repo.createSubjectByOwner(req.authUser!.id, parsed.data);
+      res.status(201).json({ subject });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to create subject') });
+    }
+  });
+
   app.patch('/api/admin/class', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const schema = z.object({
@@ -1474,6 +1494,62 @@ export function createApiApp(): express.Express {
       res.json({ classInfo });
     } catch (err) {
       res.status(400).json({ error: safeApiError(err, 'Failed to update class settings') });
+    }
+  });
+
+  app.get('/api/feedback', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const feedback = await repo.listFeedback(req.authUser!.id, req.authUser!.role === 'owner');
+      res.json({ feedback });
+    } catch (err) {
+      res.status(500).json({ error: safeApiError(err, 'Failed to load feedback') });
+    }
+  });
+
+  app.post('/api/feedback', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        category: z.enum(['general', 'notebook_pages', 'bug_report', 'feature_request']),
+        subjectId: z.string().uuid().nullable().optional(),
+        rating: z.number().int().min(1).max(5).default(5),
+        message: z.string().trim().min(3).max(1000),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Please write a clear feedback message (3–1000 characters).' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const feedback = await repo.createFeedback({
+        studentId: req.authUser!.id,
+        category: parsed.data.category,
+        subjectId: parsed.data.subjectId ?? null,
+        rating: parsed.data.rating,
+        message: parsed.data.message,
+      });
+      res.status(201).json({ feedback });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to submit feedback') });
+    }
+  });
+
+  app.patch('/api/feedback/:id', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        status: z.enum(['open', 'reviewed', 'resolved']),
+        owner_reply: z.string().trim().max(600).nullable().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid feedback review payload' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      const feedback = await repo.reviewFeedbackByOwner(req.authUser!.id, String(req.params.id), parsed.data);
+      res.json({ feedback });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to update feedback') });
     }
   });
 

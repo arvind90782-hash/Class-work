@@ -91,6 +91,9 @@ export function AdminPanelView({
   const [academicYear, setAcademicYear] = useState(classInfo.academic_year || '2026-27');
   const [classDescription, setClassDescription] = useState(classInfo.description || '');
   const [savingClass, setSavingClass] = useState(false);
+  const [newSubjectName, setNewSubjectName] = useState('');
+  const [newSubjectShort, setNewSubjectShort] = useState('');
+  const [addingSubject, setAddingSubject] = useState(false);
 
   // Confirmation dialog for destructive deletion
   const [confirmDeleteSub, setConfirmDeleteSub] = useState<SubmissionRecord | null>(null);
@@ -998,8 +1001,56 @@ export function AdminPanelView({
               Configured Class 5E Subjects ({subjects.length})
             </h3>
             <p className="text-xs text-slate-500">
-              Class 5 maintains these six core subjects for daily work and notebook compilation.
+              Add new subjects or toggle active subjects for daily work and digital notebooks.
             </p>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!newSubjectName.trim()) return;
+                setAddingSubject(true);
+                try {
+                  const res = await api.createSubject({
+                    name: newSubjectName.trim(),
+                    short_name: newSubjectShort.trim() || newSubjectName.trim().slice(0, 12),
+                  });
+                  setNewSubjectName('');
+                  setNewSubjectShort('');
+                  await onRefreshSubjects();
+                  onToast('success', `Subject "${res.subject.name}" added.`);
+                } catch (err) {
+                  onToast('error', err instanceof Error ? err.message : 'Failed to add subject');
+                } finally {
+                  setAddingSubject(false);
+                }
+              }}
+              className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2"
+            >
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={80}
+                value={newSubjectName}
+                onChange={(e) => setNewSubjectName(e.target.value)}
+                placeholder="New subject name (e.g. Sanskrit)"
+                className="min-h-[38px] px-3 py-1.5 text-xs border border-[#E8E0D5] rounded-lg bg-[#FBF9F6]"
+              />
+              <input
+                type="text"
+                maxLength={20}
+                value={newSubjectShort}
+                onChange={(e) => setNewSubjectShort(e.target.value)}
+                placeholder="Short name (e.g. Sanskrit)"
+                className="min-h-[38px] px-3 py-1.5 text-xs border border-[#E8E0D5] rounded-lg bg-[#FBF9F6]"
+              />
+              <button
+                type="submit"
+                disabled={addingSubject || newSubjectName.trim().length < 2}
+                className="min-h-[38px] px-4 py-1.5 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg disabled:opacity-50"
+              >
+                {addingSubject ? 'Adding…' : '+ Add Subject'}
+              </button>
+            </form>
             <div className="divide-y divide-[#F2ECE3] border-t border-[#F2ECE3]">
               {subjects.map((s) => (
                 <div key={s.id} className="py-3 flex items-center justify-between gap-3">

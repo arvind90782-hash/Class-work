@@ -7,6 +7,9 @@ import type {
   AuditLogRecord,
   ClassRecord,
   DashboardSummary,
+  FeedbackCategory,
+  FeedbackRecord,
+  FeedbackStatus,
   InfrastructureStatus,
   NotebookPageSelectionRecord,
   PageSlotStatus,
@@ -1013,6 +1016,37 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       code: String(row.code),
       sort_order: Number(row.sort_order),
       is_active: Boolean(nextActive),
+    };
+  }
+
+  async createSubjectByOwner(
+    actorId: string,
+    input: { name: string; short_name: string; code?: string }
+  ): Promise<SubjectRecord> {
+    const cls = await this.getClassRecord();
+    const name = input.name.trim();
+    const shortName = input.short_name.trim() || name.slice(0, 12);
+    if (name.length < 2) throw new Error('Subject name must be at least 2 characters.');
+    const existing = this.db.prepare('SELECT id, name, sort_order FROM subjects WHERE class_id = ?').all(cls.id) as Array<Record<string, unknown>>;
+    if (existing.some((s) => String(s.name).toLowerCase() === name.toLowerCase())) {
+      throw new Error(`Subject "${name}" already exists.`);
+    }
+    const maxOrder = existing.reduce((m, s) => Math.max(m, Number(s.sort_order ?? 0)), 0);
+    const baseCode = (input.code?.trim() || shortName).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'SUBJ';
+    const code = `${baseCode}${existing.length + 1}`.slice(0, 12);
+    const id = crypto.randomUUID();
+    this.db
+      .prepare('INSERT INTO subjects (id, class_id, name, short_name, code, sort_order, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)')
+      .run(id, cls.id, name, shortName, code, maxOrder + 1);
+    this.logAudit(actorId, 'subject_created', 'subjects', id, null, { name, short_name: shortName, code });
+    return {
+      id,
+      class_id: cls.id,
+      name,
+      short_name: shortName,
+      code,
+      sort_order: maxOrder + 1,
+      is_active: true,
     };
   }
 
@@ -2562,6 +2596,123 @@ export class SqliteClassworkRepository implements ClassworkRepository {
 
     const list = await this.listPdfArchives(true);
     return list.find((a) => a.id === archiveId)!;
+  }
+
+  private ensureFeedbackTable() {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS student_feedback (
+        id TEXT PRIMARY KEY,
+        student_id TEXT NOT NULL,
+        category TEXT NOT NULL,
+        subject_id TEXT,
+        rating INTEGER NOT NULL,
+        message TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        owner_reply TEXT,
+        reviewed_by TEXT,
+        reviewed_at TEXT,
+        created_at TEXT NOT NULL
+      );
+    `);
+  }
+
+  async createFeedback(input: {
+    studentId: string;
+    category: FeedbackCategory;
+    subjectId?: string | null;
+    rating: number;
+    message: string;
+  }): Promise<FeedbackRecord> {
+    this.ensureFeedbackTable();
+    const student = await this.getStudentById(input.studentId);
+    if (!student) throw new Error('Student not found');
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const rating = Math.max(1, Math.min(5, Math.round(input.rating || 5)));
+    this.db
+      .prepare(
+        `INSERT INTO student_feedback (id, student_id, category, subject_id, rating, message, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'open', ?)`
+      )
+      .run(id, input.studentId, input.category, input.subjectId ?? null, rating, input.message.trim(), now);
+    this.logAudit(input.studentId, 'student_feedback_submitted', 'student_feedback', id, null, {
+      category: input.category,
+      rating,
+    });
+    return {
+      id,
+      student_id: input.studentId,
+      student_name: student.display_name,
+      student_roll: student.roll_number,
+      category: input.category,
+      subject_id: input.subjectId ?? null,
+      rating,
+      message: input.message.trim(),
+      status: 'open',
+      owner_reply: null,
+      reviewed_by: null,
+      reviewed_at: null,
+      created_at: now,
+    };
+  }
+
+  async listFeedback(requesterId: string, isOwner: boolean): Promise<FeedbackRecord[]> {
+    this.ensureFeedbackTable();
+    const rows = (
+      isOwner
+        ? this.db
+            .prepare(
+              `SELECT f.*, st.display_name AS student_name, st.roll_number AS student_roll
+               FROM student_feedback f
+               JOIN students st ON st.id = f.student_id
+               ORDER BY f.created_at DESC`
+            )
+            .all()
+        : this.db
+            .prepare(
+              `SELECT f.*, st.display_name AS student_name, st.roll_number AS student_roll
+               FROM student_feedback f
+               JOIN students st ON st.id = f.student_id
+               WHERE f.student_id = ?
+               ORDER BY f.created_at DESC`
+            )
+            .all(requesterId)
+    ) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      student_id: String(r.student_id),
+      student_name: String(r.student_name ?? 'Student'),
+      student_roll: String(r.student_roll ?? ''),
+      category: r.category as FeedbackCategory,
+      subject_id: r.subject_id ? String(r.subject_id) : null,
+      rating: Number(r.rating ?? 5),
+      message: String(r.message ?? ''),
+      status: r.status as FeedbackStatus,
+      owner_reply: r.owner_reply ? String(r.owner_reply) : null,
+      reviewed_by: r.reviewed_by ? String(r.reviewed_by) : null,
+      reviewed_at: r.reviewed_at ? String(r.reviewed_at) : null,
+      created_at: String(r.created_at),
+    }));
+  }
+
+  async reviewFeedbackByOwner(
+    actorId: string,
+    feedbackId: string,
+    updates: { status: FeedbackStatus; owner_reply?: string | null }
+  ): Promise<FeedbackRecord> {
+    this.ensureFeedbackTable();
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE student_feedback SET status = ?, owner_reply = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?')
+      .run(updates.status, updates.owner_reply?.trim() || null, actorId, now, feedbackId);
+    this.logAudit(actorId, 'student_feedback_reviewed', 'student_feedback', feedbackId, null, {
+      status: updates.status,
+    });
+    const list = await this.listFeedback(actorId, true);
+    const updated = list.find((f) => f.id === feedbackId);
+    if (!updated) throw new Error('Feedback entry not found');
+    return updated;
   }
 
   async listAuditLogs(limit: number = 100, offset: number = 0): Promise<AuditLogRecord[]> {

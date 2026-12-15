@@ -4,6 +4,9 @@ import type {
   AuditLogRecord,
   ClassRecord,
   DashboardSummary,
+  FeedbackCategory,
+  FeedbackRecord,
+  FeedbackStatus,
   InfrastructureStatus,
   NotebookPageSelectionRecord,
   PageSlotStatus,
@@ -74,6 +77,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
   private notebookSelections = new Map<string, NotebookPageSelectionRecord>();
   private versionHistory: PageVersionHistoryRecord[] = [];
   private reports = new Map<string, ReportRecord>();
+  private feedbacks = new Map<string, FeedbackRecord>();
   private pdfArchives = new Map<string, PdfArchiveRecord>();
   private auditLogs: AuditLogRecord[] = [];
 
@@ -523,6 +527,33 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     if (updates.is_active !== undefined) subj.is_active = updates.is_active;
 
     this.logAudit(actorId, 'subject_updated', 'subjects', subjectId, null, { ...subj });
+    return { ...subj };
+  }
+
+  async createSubjectByOwner(
+    actorId: string,
+    input: { name: string; short_name: string; code?: string }
+  ): Promise<SubjectRecord> {
+    const name = input.name.trim();
+    const shortName = input.short_name.trim() || name.slice(0, 12);
+    if (name.length < 2) throw new Error('Subject name must be at least 2 characters.');
+    const baseCode = (input.code?.trim() || shortName).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'SUBJ';
+    const existing = [...this.subjects.values()];
+    if (existing.some((s) => s.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`Subject "${name}" already exists.`);
+    }
+    const maxOrder = existing.reduce((m, s) => Math.max(m, s.sort_order), 0);
+    const subj: SubjectRecord = {
+      id: crypto.randomUUID(),
+      class_id: this.classRecord.id,
+      name,
+      short_name: shortName,
+      code: `${baseCode}${existing.length + 1}`.slice(0, 12),
+      sort_order: maxOrder + 1,
+      is_active: true,
+    };
+    this.subjects.set(subj.id, subj);
+    this.logAudit(actorId, 'subject_created', 'subjects', subj.id, null, { ...subj });
     return { ...subj };
   }
 
@@ -1208,6 +1239,62 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     if (!archive) throw new Error('PDF archive not found');
     archive.status = status;
     return { ...archive };
+  }
+
+  async createFeedback(input: {
+    studentId: string;
+    category: FeedbackCategory;
+    subjectId?: string | null;
+    rating: number;
+    message: string;
+  }): Promise<FeedbackRecord> {
+    const student = this.students.get(input.studentId);
+    if (!student) throw new Error('Student not found');
+    const fb: FeedbackRecord = {
+      id: crypto.randomUUID(),
+      student_id: input.studentId,
+      student_name: student.display_name,
+      student_roll: student.roll_number,
+      category: input.category,
+      subject_id: input.subjectId ?? null,
+      rating: Math.max(1, Math.min(5, Math.round(input.rating || 5))),
+      message: input.message.trim(),
+      status: 'open',
+      owner_reply: null,
+      reviewed_by: null,
+      reviewed_at: null,
+      created_at: new Date().toISOString(),
+    };
+    this.feedbacks.set(fb.id, fb);
+    this.logAudit(input.studentId, 'student_feedback_submitted', 'student_feedback', fb.id, null, {
+      category: fb.category,
+      rating: fb.rating,
+    });
+    return { ...fb };
+  }
+
+  async listFeedback(requesterId: string, isOwner: boolean): Promise<FeedbackRecord[]> {
+    const list = [...this.feedbacks.values()]
+      .filter((f) => isOwner || f.student_id === requesterId)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return list.map((f) => ({ ...f }));
+  }
+
+  async reviewFeedbackByOwner(
+    actorId: string,
+    feedbackId: string,
+    updates: { status: FeedbackStatus; owner_reply?: string | null }
+  ): Promise<FeedbackRecord> {
+    const fb = this.feedbacks.get(feedbackId);
+    if (!fb) throw new Error('Feedback entry not found');
+    fb.status = updates.status;
+    fb.owner_reply = updates.owner_reply?.trim() || null;
+    fb.reviewed_by = actorId;
+    fb.reviewed_at = new Date().toISOString();
+    this.logAudit(actorId, 'student_feedback_reviewed', 'student_feedback', feedbackId, null, {
+      status: fb.status,
+    });
+    return { ...fb };
   }
 
   async listAuditLogs(limit: number = 120, offset: number = 0): Promise<AuditLogRecord[]> {

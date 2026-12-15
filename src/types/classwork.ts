@@ -304,6 +304,25 @@ export interface PdfCompilationTaskEntry {
   missingSlots: number[];
 }
 
+export type FeedbackCategory = 'general' | 'notebook_pages' | 'bug_report' | 'feature_request';
+export type FeedbackStatus = 'open' | 'reviewed' | 'resolved';
+
+export interface FeedbackRecord {
+  id: string;
+  student_id: string;
+  student_name: string;
+  student_roll: string;
+  category: FeedbackCategory;
+  subject_id?: string | null;
+  rating: number;
+  message: string;
+  status: FeedbackStatus;
+  owner_reply?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  created_at: string;
+}
+
 export interface PdfCompilationPayload {
   pdfType: PdfArchiveType;
   title: string;

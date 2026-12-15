@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   BookOpen,
   CalendarDays,
@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquare,
   Settings,
   ShieldCheck,
   Upload,
@@ -16,16 +17,20 @@ import type { AuthSessionResponse, SubjectRecord } from './types/classwork';
 import { api, setMemoryBearerToken } from './services/api';
 import { signOutFirebase } from './services/firebase';
 import { getTodayIstDate } from './utils/academicDate';
-import { AdminPanelView } from './components/AdminPanelView';
 import { AuthGate } from './components/AuthGate';
-import { DailyWorkView } from './components/DailyWorkView';
 import { DashboardView } from './components/DashboardView';
-import { DigitalNotebookView } from './components/DigitalNotebookView';
-import { SettingsView } from './components/SettingsView';
-import { SubmissionsAndContributionsView } from './components/SubmissionsAndContributionsView';
-import { UploadWorkView } from './components/UploadWorkView';
 import { ToastContainer, type ToastMessage } from './components/ui/CommonUI';
 import { SchoolEmblem } from './components/ui/SchoolEmblem';
+
+const AdminPanelView = lazy(() => import('./components/AdminPanelView').then((m) => ({ default: m.AdminPanelView })));
+const DailyWorkView = lazy(() => import('./components/DailyWorkView').then((m) => ({ default: m.DailyWorkView })));
+const DigitalNotebookView = lazy(() => import('./components/DigitalNotebookView').then((m) => ({ default: m.DigitalNotebookView })));
+const FeedbackView = lazy(() => import('./components/FeedbackView').then((m) => ({ default: m.FeedbackView })));
+const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
+const SubmissionsAndContributionsView = lazy(() =>
+  import('./components/SubmissionsAndContributionsView').then((m) => ({ default: m.SubmissionsAndContributionsView }))
+);
+const UploadWorkView = lazy(() => import('./components/UploadWorkView').then((m) => ({ default: m.UploadWorkView })));
 
 type NavTab =
   | 'dashboard'
@@ -34,14 +39,17 @@ type NavTab =
   | 'notebook'
   | 'submissions'
   | 'contributions'
+  | 'feedback'
   | 'admin'
   | 'settings';
 
 const NAV_TABS: NavTab[] = [
-  'dashboard', 'daily', 'upload', 'notebook', 'submissions', 'contributions', 'admin', 'settings',
+  'dashboard', 'daily', 'upload', 'notebook', 'submissions', 'contributions', 'feedback', 'admin', 'settings',
 ];
 
 function getInitialTab(): NavTab {
+  const pathSegment = window.location.pathname.replace(/^\/+|\/+$/g, '') as NavTab;
+  if (pathSegment && NAV_TABS.includes(pathSegment)) return pathSegment;
   const requested = new URLSearchParams(window.location.search).get('section') as NavTab | null;
   return requested && NAV_TABS.includes(requested) ? requested : 'dashboard';
 }
@@ -96,8 +104,8 @@ export default function App() {
     }
     setActiveTab(tab);
     const url = new URL(window.location.href);
-    if (tab === 'dashboard') url.searchParams.delete('section');
-    else url.searchParams.set('section', tab);
+    url.searchParams.delete('section');
+    url.pathname = tab === 'dashboard' ? '/' : `/${tab}`;
     window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
@@ -242,19 +250,20 @@ export default function App() {
   const isOwner = user.role === 'owner';
 
   const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
-    { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: 'dashboard', label: 'Home', icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: 'daily', label: 'Daily Work', icon: <CalendarDays className="w-4 h-4" /> },
     { id: 'upload', label: 'Upload Work', icon: <Upload className="w-4 h-4" /> },
     { id: 'notebook', label: 'Digital Notebook', icon: <BookOpen className="w-4 h-4" /> },
-    { id: 'submissions', label: 'All Submissions', icon: <FileStack className="w-4 h-4" /> },
-    { id: 'contributions', label: 'My Contributions', icon: <UserCheck className="w-4 h-4" /> },
+    { id: 'submissions', label: 'All Uploads', icon: <FileStack className="w-4 h-4" /> },
+    { id: 'contributions', label: 'My Uploads', icon: <UserCheck className="w-4 h-4" /> },
+    { id: 'feedback', label: 'Feedback', icon: <MessageSquare className="w-4 h-4" /> },
     ...(isOwner
       ? [{ id: 'admin' as NavTab, label: 'Admin Panel', icon: <ShieldCheck className="w-4 h-4" /> }]
       : []),
-    { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
+    { id: 'settings', label: 'Profile & Settings', icon: <Settings className="w-4 h-4" /> },
   ];
 
-  const activeNavLabel = navItems.find((n) => n.id === activeTab)?.label || 'Dashboard';
+  const activeNavLabel = navItems.find((n) => n.id === activeTab)?.label || 'Home';
 
   return (
     <div className="min-h-screen bg-[#FAF8F5] flex flex-col lg:flex-row">
@@ -490,91 +499,104 @@ export default function App() {
               onOpenSubjectNotebook={handleOpenSubjectNotebook}
               onOpenTaskInNotebook={handleOpenTaskInNotebook}
             />
-          ) : null}
+          ) : (
+            <Suspense
+              fallback={
+                <div className="rounded-xl border border-[#E8E0D5] bg-white p-8 animate-pulse space-y-4">
+                  <div className="h-6 w-1/3 bg-slate-200 rounded" />
+                  <div className="h-64 w-full bg-slate-100 rounded-xl" />
+                </div>
+              }
+            >
+              {activeTab === 'daily' ? (
+                <DailyWorkView
+                  user={user}
+                  subjects={subjects}
+                  selectedDate={selectedDate}
+                  initialSubjectFilter={dailySubjectFilter}
+                  onChangeDate={setSelectedDate}
+                  onToast={pushToast}
+                  onUploadForTask={handleUploadForTask}
+                  onOpenInNotebook={handleOpenTaskInNotebook}
+                />
+              ) : null}
 
-          {activeTab === 'daily' ? (
-            <DailyWorkView
-              user={user}
-              subjects={subjects}
-              selectedDate={selectedDate}
-              initialSubjectFilter={dailySubjectFilter}
-              onChangeDate={setSelectedDate}
-              onToast={pushToast}
-              onUploadForTask={handleUploadForTask}
-              onOpenInNotebook={handleOpenTaskInNotebook}
-            />
-          ) : null}
+              {activeTab === 'upload' ? (
+                <UploadWorkView
+                  subjects={subjects}
+                  initialSubjectId={uploadContext.subjectId}
+                  initialTaskId={uploadContext.taskId}
+                  initialDate={uploadContext.date || selectedDate}
+                  onToast={pushToast}
+                  onUploadComplete={(taskId: string, academicDate: string) => {
+                    setSelectedDate(academicDate);
+                    setNotebookTaskId(taskId);
+                    setUploadContext({});
+                    navigateToTab('notebook');
+                  }}
+                />
+              ) : null}
 
-          {activeTab === 'upload' ? (
-            <UploadWorkView
-              subjects={subjects}
-              initialSubjectId={uploadContext.subjectId}
-              initialTaskId={uploadContext.taskId}
-              initialDate={uploadContext.date || selectedDate}
-              onToast={pushToast}
-              onUploadComplete={(taskId: string, academicDate: string) => {
-                setSelectedDate(academicDate);
-                setNotebookTaskId(taskId);
-                setUploadContext({});
-                navigateToTab('notebook');
-              }}
-            />
-          ) : null}
+              {activeTab === 'notebook' ? (
+                <DigitalNotebookView
+                  user={user}
+                  subjects={subjects}
+                  initialSubjectId={notebookSubjectId}
+                  initialTaskId={notebookTaskId}
+                  onToast={pushToast}
+                  onUploadForTask={handleUploadForTask}
+                />
+              ) : null}
 
-          {activeTab === 'notebook' ? (
-            <DigitalNotebookView
-              user={user}
-              subjects={subjects}
-              initialSubjectId={notebookSubjectId}
-              initialTaskId={notebookTaskId}
-              onToast={pushToast}
-              onUploadForTask={handleUploadForTask}
-            />
-          ) : null}
+              {activeTab === 'submissions' ? (
+                <SubmissionsAndContributionsView
+                  mode="all"
+                  user={user}
+                  subjects={subjects}
+                  onToast={pushToast}
+                  onOpenInNotebook={handleOpenTaskInNotebook}
+                  onGoUpload={() => {
+                    setUploadContext({ date: selectedDate });
+                    navigateToTab('upload');
+                  }}
+                />
+              ) : null}
 
-          {activeTab === 'submissions' ? (
-            <SubmissionsAndContributionsView
-              mode="all"
-              user={user}
-              subjects={subjects}
-              onToast={pushToast}
-              onOpenInNotebook={handleOpenTaskInNotebook}
-              onGoUpload={() => {
-                setUploadContext({ date: selectedDate });
-                navigateToTab('upload');
-              }}
-            />
-          ) : null}
+              {activeTab === 'contributions' ? (
+                <SubmissionsAndContributionsView
+                  mode="mine"
+                  user={user}
+                  subjects={subjects}
+                  onToast={pushToast}
+                  onOpenInNotebook={handleOpenTaskInNotebook}
+                  onGoUpload={() => {
+                    setUploadContext({ date: selectedDate });
+                    navigateToTab('upload');
+                  }}
+                />
+              ) : null}
 
-          {activeTab === 'contributions' ? (
-            <SubmissionsAndContributionsView
-              mode="mine"
-              user={user}
-              subjects={subjects}
-              onToast={pushToast}
-              onOpenInNotebook={handleOpenTaskInNotebook}
-              onGoUpload={() => {
-                setUploadContext({ date: selectedDate });
-                navigateToTab('upload');
-              }}
-            />
-          ) : null}
+              {activeTab === 'feedback' ? (
+                <FeedbackView user={user} subjects={subjects} onToast={pushToast} />
+              ) : null}
 
-          {activeTab === 'admin' && isOwner ? (
-            <AdminPanelView
-              user={user}
-              classInfo={activeSession.classInfo}
-              subjects={subjects}
-              onRefreshSession={refreshSession}
-              onRefreshSubjects={refreshSubjects}
-              onOpenTaskInNotebook={handleOpenTaskInNotebook}
-              onToast={pushToast}
-            />
-          ) : null}
+              {activeTab === 'admin' && isOwner ? (
+                <AdminPanelView
+                  user={user}
+                  classInfo={activeSession.classInfo}
+                  subjects={subjects}
+                  onRefreshSession={refreshSession}
+                  onRefreshSubjects={refreshSubjects}
+                  onOpenTaskInNotebook={handleOpenTaskInNotebook}
+                  onToast={pushToast}
+                />
+              ) : null}
 
-          {activeTab === 'settings' ? (
-            <SettingsView session={activeSession} onLogout={handleLogout} onRefreshSession={refreshSession} />
-          ) : null}
+              {activeTab === 'settings' ? (
+                <SettingsView session={activeSession} onLogout={handleLogout} onRefreshSession={refreshSession} />
+              ) : null}
+            </Suspense>
+          )}
           </div>
         </main>
       </div>

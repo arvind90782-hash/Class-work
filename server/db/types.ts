@@ -3,6 +3,9 @@ import type {
   AuditLogRecord,
   ClassRecord,
   DashboardSummary,
+  FeedbackCategory,
+  FeedbackRecord,
+  FeedbackStatus,
   InfrastructureStatus,
   NotebookPageSelectionRecord,
   PageSlotStatus,
@@ -139,6 +142,10 @@ export interface ClassworkRepository {
     subjectId: string,
     updates: { name?: string; short_name?: string; is_active?: boolean }
   ): Promise<SubjectRecord>;
+  createSubjectByOwner(
+    actorId: string,
+    input: { name: string; short_name: string; code?: string }
+  ): Promise<SubjectRecord>;
 
   // Dashboard
   getDashboardSummary(selectedDate: string, isOwner: boolean): Promise<DashboardSummary>;
@@ -242,6 +249,21 @@ export interface ClassworkRepository {
   }): Promise<PdfArchiveRecord>;
   listPdfArchives(isOwner: boolean): Promise<PdfArchiveRecord[]>;
   updatePdfArchiveStatus(actorId: string, archiveId: string, status: PdfArchiveStatus): Promise<PdfArchiveRecord>;
+
+  // Student Feedback
+  createFeedback(input: {
+    studentId: string;
+    category: FeedbackCategory;
+    subjectId?: string | null;
+    rating: number;
+    message: string;
+  }): Promise<FeedbackRecord>;
+  listFeedback(requesterId: string, isOwner: boolean): Promise<FeedbackRecord[]>;
+  reviewFeedbackByOwner(
+    actorId: string,
+    feedbackId: string,
+    updates: { status: FeedbackStatus; owner_reply?: string | null }
+  ): Promise<FeedbackRecord>;
 
   // Audit Logs
   listAuditLogs(limit?: number, offset?: number): Promise<AuditLogRecord[]>;

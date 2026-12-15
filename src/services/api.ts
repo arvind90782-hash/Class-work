@@ -4,6 +4,9 @@ import type {
   AuthSessionResponse,
   ClassRecord,
   DashboardSummary,
+  FeedbackCategory,
+  FeedbackRecord,
+  FeedbackStatus,
   NotebookPageSelectionRecord,
   PageSlotStatus,
   PdfArchiveRecord,
@@ -514,6 +517,39 @@ export const api = {
     updates: { name?: string; short_name?: string; is_active?: boolean }
   ): Promise<{ subject: SubjectRecord }> {
     return requestJson(`/api/admin/subjects/${encodeURIComponent(subjectId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  },
+
+  createSubject(input: { name: string; short_name: string; code?: string }): Promise<{ subject: SubjectRecord }> {
+    return requestJson('/api/admin/subjects', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  listFeedback(): Promise<{ feedback: FeedbackRecord[] }> {
+    return requestJson('/api/feedback');
+  },
+
+  createFeedback(input: {
+    category: FeedbackCategory;
+    subjectId?: string | null;
+    rating: number;
+    message: string;
+  }): Promise<{ feedback: FeedbackRecord }> {
+    return requestJson('/api/feedback', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  reviewFeedback(
+    feedbackId: string,
+    updates: { status: FeedbackStatus; owner_reply?: string | null }
+  ): Promise<{ feedback: FeedbackRecord }> {
+    return requestJson(`/api/feedback/${encodeURIComponent(feedbackId)}`, {
       method: 'PATCH',
       body: JSON.stringify(updates),
     });

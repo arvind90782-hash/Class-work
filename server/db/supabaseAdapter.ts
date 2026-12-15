@@ -6,6 +6,9 @@ import type {
   AuditLogRecord,
   ClassRecord,
   DashboardSummary,
+  FeedbackCategory,
+  FeedbackRecord,
+  FeedbackStatus,
   InfrastructureStatus,
   NotebookPageSelectionRecord,
   PageSlotStatus,
@@ -1000,6 +1003,40 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     return data as SubjectRecord;
   }
 
+  async createSubjectByOwner(
+    actorId: string,
+    input: { name: string; short_name: string; code?: string }
+  ): Promise<SubjectRecord> {
+    const cls = await this.getClassRecord();
+    const name = input.name.trim();
+    const shortName = input.short_name.trim() || name.slice(0, 12);
+    if (name.length < 2) throw new Error('Subject name must be at least 2 characters.');
+
+    const existing = await this.listSubjects();
+    if (existing.some((s) => s.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`Subject "${name}" already exists.`);
+    }
+    const maxOrder = existing.reduce((m, s) => Math.max(m, Number(s.sort_order ?? 0)), 0);
+    const baseCode = (input.code?.trim() || shortName).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'SUBJ';
+    const code = `${baseCode}${existing.length + 1}`.slice(0, 12);
+
+    const { data, error } = await this.admin
+      .from('subjects')
+      .insert({
+        class_id: cls.id,
+        name,
+        short_name: shortName,
+        code,
+        sort_order: maxOrder + 1,
+        is_active: true,
+      })
+      .select('*')
+      .single();
+    if (error || !data) throw new Error(error?.message || 'Failed to create subject');
+    await this.logAudit(actorId, 'subject_created', 'subjects', String(data.id), null, data);
+    return data as SubjectRecord;
+  }
+
   async getDashboardSummary(selectedDate: string, isOwner: boolean): Promise<DashboardSummary> {
     const todayIst = getTodayIstDate();
     const subjects = await this.listSubjects();
@@ -1690,56 +1727,64 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       return true;
     });
 
-    const hydrated: SubmissionRecord[] = await Promise.all(
-      matchingRows.map(async (row) => {
-        const task = (row.task as Record<string, unknown>) || {};
-        const contributor = (row.contributor as Record<string, unknown>) || {};
-        const subject = (task.subject as Record<string, unknown>) || {};
-        const rawPages = ((row.pages as Array<Record<string, unknown>>) || []).sort(
-          (a, b) => Number(a.page_number) - Number(b.page_number)
-        );
-        const pages: SubmissionPageRecord[] = await Promise.all(
-          rawPages.map(async (p) => ({
-            id: String(p.id),
-            submission_id: String(p.submission_id),
-            page_number: Number(p.page_number),
-            storage_bucket: String(p.storage_bucket),
-            storage_path: String(p.storage_path),
-            original_filename: String(p.original_filename),
-            mime_type: String(p.mime_type),
-            file_size_bytes: Number(p.file_size_bytes),
-            width: Number(p.width ?? 0),
-            height: Number(p.height ?? 0),
-            rotation: Number(p.rotation ?? 0),
-            created_at: String(p.created_at),
-            signed_url: await this.getSignedUrlIfPresent('notebook-pages', String(p.storage_path)),
-            contributor_id: String(row.contributor_id),
-            contributor_name: String(contributor.display_name ?? ''),
-            contributor_roll: String(contributor.roll_number ?? ''),
-            submitted_at: String(row.submitted_at),
-          }))
-        );
+    const allStoragePaths: string[] = [];
+    for (const row of matchingRows) {
+      const rawPages = (row.pages as Array<Record<string, unknown>>) || [];
+      for (const p of rawPages) {
+        if (p.storage_path) allStoragePaths.push(String(p.storage_path));
+      }
+    }
+    const signedUrlMap = await this.storage.getSignedUrls('notebook-pages', allStoragePaths, 3600);
 
+    const hydrated: SubmissionRecord[] = matchingRows.map((row) => {
+      const task = (row.task as Record<string, unknown>) || {};
+      const contributor = (row.contributor as Record<string, unknown>) || {};
+      const subject = (task.subject as Record<string, unknown>) || {};
+      const rawPages = ((row.pages as Array<Record<string, unknown>>) || []).sort(
+        (a, b) => Number(a.page_number) - Number(b.page_number)
+      );
+      const pages: SubmissionPageRecord[] = rawPages.map((p) => {
+        const path = String(p.storage_path);
         return {
-          id: String(row.id),
-          task_id: String(row.task_id),
+          id: String(p.id),
+          submission_id: String(p.submission_id),
+          page_number: Number(p.page_number),
+          storage_bucket: String(p.storage_bucket),
+          storage_path: path,
+          original_filename: String(p.original_filename),
+          mime_type: String(p.mime_type),
+          file_size_bytes: Number(p.file_size_bytes),
+          width: Number(p.width ?? 0),
+          height: Number(p.height ?? 0),
+          rotation: Number(p.rotation ?? 0),
+          created_at: String(p.created_at),
+          signed_url: signedUrlMap[path] ?? '',
           contributor_id: String(row.contributor_id),
           contributor_name: String(contributor.display_name ?? ''),
           contributor_roll: String(contributor.roll_number ?? ''),
-          academic_date: String(row.academic_date),
-          notes: row.notes ? String(row.notes) : null,
-          confirmation_checked: Boolean(row.confirmation_checked),
-          is_hidden: Boolean(row.is_hidden),
-          hidden_reason: row.hidden_reason ? String(row.hidden_reason) : null,
           submitted_at: String(row.submitted_at),
-          pages,
-          task_title: task.title ? String(task.title) : undefined,
-          subject_id: task.subject_id ? String(task.subject_id) : undefined,
-          subject_name: subject.name ? String(subject.name) : undefined,
-          subject_short_name: subject.short_name ? String(subject.short_name) : undefined,
         };
-      })
-    );
+      });
+
+      return {
+        id: String(row.id),
+        task_id: String(row.task_id),
+        contributor_id: String(row.contributor_id),
+        contributor_name: String(contributor.display_name ?? ''),
+        contributor_roll: String(contributor.roll_number ?? ''),
+        academic_date: String(row.academic_date),
+        notes: row.notes ? String(row.notes) : null,
+        confirmation_checked: Boolean(row.confirmation_checked),
+        is_hidden: Boolean(row.is_hidden),
+        hidden_reason: row.hidden_reason ? String(row.hidden_reason) : null,
+        submitted_at: String(row.submitted_at),
+        pages,
+        task_title: task.title ? String(task.title) : undefined,
+        subject_id: task.subject_id ? String(task.subject_id) : undefined,
+        subject_name: subject.name ? String(subject.name) : undefined,
+        subject_short_name: subject.short_name ? String(subject.short_name) : undefined,
+      };
+    });
     return hydrated;
   }
 
@@ -2282,48 +2327,90 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     let totalSelectedPages = 0;
     let totalMissingPages = 0;
 
-    const details: Array<TaskRecord | null> = [];
-    for (let i = 0; i < tasks.length; i += 6) {
-      const batch = await Promise.all(
-        tasks.slice(i, i + 6).map((summaryTask) => this.getTaskDetail(summaryTask.id, true))
-      );
-      details.push(...batch);
-    }
+    const taskIds = tasks.map((t) => t.id);
+    if (taskIds.length > 0) {
+      const { data: selRows, error: selErr } = await this.admin
+        .from('notebook_page_selections')
+        .select('task_id, slot_number, slot_status, include_in_compilation, rotation_override, selected_submission_page_id')
+        .in('task_id', taskIds)
+        .order('slot_number', { ascending: true });
+      if (selErr) throw new Error(selErr.message);
 
-    for (const detail of details) {
-      if (!detail?.selections) continue;
-      const pages: PdfCompilationTaskEntry['pages'] = [];
-      const missingSlots: number[] = [];
+      const allSels = (selRows ?? []) as Array<Record<string, unknown>>;
+      const pageIds = [
+        ...new Set(
+          allSels
+            .map((s) => (s.selected_submission_page_id ? String(s.selected_submission_page_id) : ''))
+            .filter(Boolean)
+        ),
+      ];
 
-      for (const slot of detail.selections) {
-        if (!slot.include_in_compilation) continue;
-        if (!slot.selected_page || slot.slot_status === 'missing') {
-          missingSlots.push(slot.slot_number);
-          totalMissingPages += 1;
-          continue;
+      const pageMap = new Map<string, Record<string, unknown>>();
+      const signedUrlMap: Record<string, string> = {};
+      if (pageIds.length > 0) {
+        const { data: pageRows, error: pageErr } = await this.admin
+          .from('submission_pages')
+          .select(
+            'id, storage_path, mime_type, width, height, rotation, created_at, submission:submissions!submission_pages_submission_id_fkey(submitted_at, contributor:students!submissions_contributor_id_fkey(display_name, roll_number))'
+          )
+          .in('id', pageIds);
+        if (pageErr) throw new Error(pageErr.message);
+        const storagePaths: string[] = [];
+        for (const p of (pageRows ?? []) as Array<Record<string, unknown>>) {
+          pageMap.set(String(p.id), p);
+          if (p.storage_path) storagePaths.push(String(p.storage_path));
         }
-        pages.push({
-          slot_number: slot.slot_number,
-          slot_status: slot.slot_status,
-          rotation: normalizeRotation(slot.rotation_override || slot.selected_page.rotation),
-          width: slot.selected_page.width || 1200,
-          height: slot.selected_page.height || 1600,
-          contributor_name: slot.selected_page.contributor_name || 'Student',
-          contributor_roll: slot.selected_page.contributor_roll || '',
-          submitted_at: slot.selected_page.submitted_at || detail.created_at,
-          signed_url: slot.selected_page.signed_url || '',
-          mime_type: slot.selected_page.mime_type,
-        });
-        totalSelectedPages += 1;
+        Object.assign(signedUrlMap, await this.storage.getSignedUrls('notebook-pages', storagePaths, 3600));
       }
 
-      if (missingSlots.length > 0) {
-        warnings.push(
-          `${detail.subject_short_name} · "${detail.title}" has missing page slot(s): Page ${missingSlots.join(', ')}.`
-        );
+      const selsByTask = new Map<string, Array<Record<string, unknown>>>();
+      for (const s of allSels) {
+        const tid = String(s.task_id);
+        const arr = selsByTask.get(tid) ?? [];
+        arr.push(s);
+        selsByTask.set(tid, arr);
       }
-      if (pages.length > 0) {
-        entries.push({ task: detail, pages, missingSlots });
+
+      for (const task of tasks) {
+        const taskSels = selsByTask.get(task.id) ?? [];
+        const pages: PdfCompilationTaskEntry['pages'] = [];
+        const missingSlots: number[] = [];
+
+        for (const slot of taskSels) {
+          if (!slot.include_in_compilation) continue;
+          const pageId = slot.selected_submission_page_id ? String(slot.selected_submission_page_id) : '';
+          const pageRow = pageId ? pageMap.get(pageId) : undefined;
+          if (!pageRow || slot.slot_status === 'missing') {
+            missingSlots.push(Number(slot.slot_number));
+            totalMissingPages += 1;
+            continue;
+          }
+          const sub = (pageRow.submission as Record<string, unknown>) || {};
+          const contributor = (sub.contributor as Record<string, unknown>) || {};
+          const path = String(pageRow.storage_path ?? '');
+          pages.push({
+            slot_number: Number(slot.slot_number),
+            slot_status: slot.slot_status as PdfCompilationTaskEntry['pages'][number]['slot_status'],
+            rotation: normalizeRotation(Number(slot.rotation_override ?? 0) || Number(pageRow.rotation ?? 0)),
+            width: Number(pageRow.width ?? 1200) || 1200,
+            height: Number(pageRow.height ?? 1600) || 1600,
+            contributor_name: String(contributor.display_name ?? 'Student'),
+            contributor_roll: String(contributor.roll_number ?? ''),
+            submitted_at: String(sub.submitted_at || pageRow.created_at || task.created_at),
+            signed_url: signedUrlMap[path] ?? '',
+            mime_type: String(pageRow.mime_type ?? 'image/jpeg'),
+          });
+          totalSelectedPages += 1;
+        }
+
+        if (missingSlots.length > 0) {
+          warnings.push(
+            `${task.subject_short_name} · "${task.title}" has missing page slot(s): Page ${missingSlots.join(', ')}.`
+          );
+        }
+        if (pages.length > 0) {
+          entries.push({ task, pages, missingSlots });
+        }
       }
     }
 
@@ -2456,6 +2543,206 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     await this.logAudit(actorId, 'pdf_status_updated', 'daily_pdf_archives', archiveId, null, { status });
     const list = await this.listPdfArchives(true);
     return list.find((a) => a.id === archiveId)!;
+  }
+
+  async createFeedback(input: {
+    studentId: string;
+    category: FeedbackCategory;
+    subjectId?: string | null;
+    rating: number;
+    message: string;
+  }): Promise<FeedbackRecord> {
+    const student = await this.getStudentById(input.studentId);
+    if (!student) throw new Error('Student not found');
+    const rating = Math.max(1, Math.min(5, Math.round(input.rating || 5)));
+    const message = input.message.trim();
+
+    const { data, error } = await this.admin
+      .from('student_feedback')
+      .insert({
+        student_id: input.studentId,
+        category: input.category,
+        subject_id: input.subjectId ?? null,
+        rating,
+        message,
+        status: 'open',
+      })
+      .select('*')
+      .single();
+
+    if (!error && data) {
+      await this.logAudit(input.studentId, 'student_feedback_submitted', 'student_feedback', String(data.id), null, {
+        category: input.category,
+        rating,
+      });
+      return {
+        id: String(data.id),
+        student_id: String(data.student_id),
+        student_name: student.display_name,
+        student_roll: student.roll_number,
+        category: data.category as FeedbackCategory,
+        subject_id: data.subject_id ? String(data.subject_id) : null,
+        rating: Number(data.rating ?? rating),
+        message: String(data.message),
+        status: (data.status as FeedbackStatus) || 'open',
+        owner_reply: data.owner_reply ? String(data.owner_reply) : null,
+        reviewed_by: data.reviewed_by ? String(data.reviewed_by) : null,
+        reviewed_at: data.reviewed_at ? String(data.reviewed_at) : null,
+        created_at: String(data.created_at),
+      };
+    }
+
+    // Fallback when student_feedback table is not yet migrated in Supabase
+    if (error && !/student_feedback|PGRST205|does not exist|could not find the table/i.test(error.message)) {
+      throw new Error(error.message);
+    }
+
+    const cls = await this.getClassRecord();
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const payload = {
+      id,
+      student_id: input.studentId,
+      student_name: student.display_name,
+      student_roll: student.roll_number,
+      category: input.category,
+      subject_id: input.subjectId ?? null,
+      rating,
+      message,
+      status: 'open' as FeedbackStatus,
+      owner_reply: null,
+      reviewed_by: null,
+      reviewed_at: null,
+      created_at: now,
+    };
+    const { error: logErr } = await this.admin.from('audit_logs').insert({
+      actor_id: input.studentId,
+      class_id: cls.id,
+      action: 'student_feedback_submitted',
+      entity_type: 'student_feedback',
+      entity_id: id,
+      previous_value: null,
+      new_value: payload,
+      note: message,
+    });
+    if (logErr) throw new Error(logErr.message);
+    return payload;
+  }
+
+  async listFeedback(requesterId: string, isOwner: boolean): Promise<FeedbackRecord[]> {
+    let query = this.admin
+      .from('student_feedback')
+      .select('*, student:students!student_feedback_student_id_fkey(display_name, roll_number)')
+      .order('created_at', { ascending: false });
+    if (!isOwner) query = query.eq('student_id', requesterId);
+    const { data, error } = await query;
+    if (!error && data) {
+      return (data as Array<Record<string, unknown>>).map((r) => {
+        const st = (r.student as Record<string, unknown>) || {};
+        return {
+          id: String(r.id),
+          student_id: String(r.student_id),
+          student_name: String(st.display_name ?? 'Student'),
+          student_roll: String(st.roll_number ?? ''),
+          category: r.category as FeedbackCategory,
+          subject_id: r.subject_id ? String(r.subject_id) : null,
+          rating: Number(r.rating ?? 5),
+          message: String(r.message ?? ''),
+          status: (r.status as FeedbackStatus) || 'open',
+          owner_reply: r.owner_reply ? String(r.owner_reply) : null,
+          reviewed_by: r.reviewed_by ? String(r.reviewed_by) : null,
+          reviewed_at: r.reviewed_at ? String(r.reviewed_at) : null,
+          created_at: String(r.created_at),
+        };
+      });
+    }
+
+    if (error && !/student_feedback|PGRST205|does not exist|could not find the table/i.test(error.message)) {
+      throw new Error(error.message);
+    }
+
+    // Fallback from audit_logs
+    const { data: logs, error: logErr } = await this.admin
+      .from('audit_logs')
+      .select('*')
+      .eq('entity_type', 'student_feedback')
+      .order('created_at', { ascending: false })
+      .limit(200);
+    if (logErr) throw new Error(logErr.message);
+
+    const byId = new Map<string, FeedbackRecord>();
+    for (const row of ((logs ?? []) as Array<Record<string, unknown>>).reverse()) {
+      const nv = (row.new_value as Record<string, unknown>) || {};
+      const eid = row.entity_id ? String(row.entity_id) : '';
+      if (!eid) continue;
+      if (row.action === 'student_feedback_submitted') {
+        byId.set(eid, {
+          id: eid,
+          student_id: String(nv.student_id ?? row.actor_id),
+          student_name: String(nv.student_name ?? 'Student'),
+          student_roll: String(nv.student_roll ?? ''),
+          category: (nv.category as FeedbackCategory) || 'general',
+          subject_id: nv.subject_id ? String(nv.subject_id) : null,
+          rating: Number(nv.rating ?? 5),
+          message: String(nv.message ?? row.note ?? ''),
+          status: 'open',
+          owner_reply: null,
+          reviewed_by: null,
+          reviewed_at: null,
+          created_at: String(row.created_at),
+        });
+      } else if (row.action === 'student_feedback_reviewed' && byId.has(eid)) {
+        const cur = byId.get(eid)!;
+        cur.status = (nv.status as FeedbackStatus) || cur.status;
+        cur.owner_reply = nv.owner_reply ? String(nv.owner_reply) : cur.owner_reply;
+        cur.reviewed_by = String(row.actor_id);
+        cur.reviewed_at = String(row.created_at);
+      }
+    }
+
+    return [...byId.values()]
+      .filter((f) => isOwner || f.student_id === requesterId)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+
+  async reviewFeedbackByOwner(
+    actorId: string,
+    feedbackId: string,
+    updates: { status: FeedbackStatus; owner_reply?: string | null }
+  ): Promise<FeedbackRecord> {
+    const now = new Date().toISOString();
+    const { data, error } = await this.admin
+      .from('student_feedback')
+      .update({
+        status: updates.status,
+        owner_reply: updates.owner_reply?.trim() || null,
+        reviewed_by: actorId,
+        reviewed_at: now,
+      })
+      .eq('id', feedbackId)
+      .select('*')
+      .single();
+
+    if (!error && data) {
+      await this.logAudit(actorId, 'student_feedback_reviewed', 'student_feedback', feedbackId, null, {
+        status: updates.status,
+      });
+      const list = await this.listFeedback(actorId, true);
+      return list.find((f) => f.id === feedbackId)!;
+    }
+
+    if (error && !/student_feedback|PGRST205|does not exist|could not find the table/i.test(error.message)) {
+      throw new Error(error.message);
+    }
+
+    await this.logAudit(actorId, 'student_feedback_reviewed', 'student_feedback', feedbackId, null, {
+      status: updates.status,
+      owner_reply: updates.owner_reply?.trim() || null,
+    });
+    const list = await this.listFeedback(actorId, true);
+    const updated = list.find((f) => f.id === feedbackId);
+    if (!updated) throw new Error('Feedback entry not found');
+    return updated;
   }
 
   async listAuditLogs(limit: number = 100, offset: number = 0): Promise<AuditLogRecord[]> {

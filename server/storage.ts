@@ -15,6 +15,11 @@ export interface PrivateStorageService {
     storagePath: string,
     ttlSeconds?: number
   ): Promise<string>;
+  getSignedUrls(
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
+    storagePaths: string[],
+    ttlSeconds?: number
+  ): Promise<Record<string, string>>;
   readLocalObject(
     bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars' | 'student-avatars',
     storagePath: string
@@ -71,6 +76,18 @@ export class LocalPrivateStorageService implements PrivateStorageService {
     return createSignedStorageUrl(bucket, storagePath, ttlSeconds);
   }
 
+  async getSignedUrls(
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
+    storagePaths: string[],
+    ttlSeconds: number = 3600
+  ): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const p of storagePaths) {
+      if (p) out[p] = createSignedStorageUrl(bucket, p, ttlSeconds);
+    }
+    return out;
+  }
+
   async readLocalObject(
     bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
     storagePath: string
@@ -100,9 +117,33 @@ export class LocalPrivateStorageService implements PrivateStorageService {
 
 export class SupabasePrivateStorageService implements PrivateStorageService {
   private readonly client: SupabaseClient;
+  private readonly signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
 
   constructor(client: SupabaseClient) {
     this.client = client;
+  }
+
+  private getCachedUrl(bucket: string, storagePath: string): string | null {
+    const key = `${bucket}:${storagePath}`;
+    const entry = this.signedUrlCache.get(key);
+    if (!entry) return null;
+    if (Date.now() >= entry.expiresAt) {
+      this.signedUrlCache.delete(key);
+      return null;
+    }
+    return entry.url;
+  }
+
+  private setCachedUrl(bucket: string, storagePath: string, url: string, ttlSeconds: number): void {
+    if (this.signedUrlCache.size > 1500) {
+      this.signedUrlCache.clear();
+    }
+    // Cache for at most half the TTL (capped at 20 min) so URLs never expire on the client
+    const cacheMs = Math.min(20 * 60 * 1000, Math.max(30 * 1000, (ttlSeconds * 1000) / 2));
+    this.signedUrlCache.set(`${bucket}:${storagePath}`, {
+      url,
+      expiresAt: Date.now() + cacheMs,
+    });
   }
 
   async uploadObject(
@@ -127,13 +168,58 @@ export class SupabasePrivateStorageService implements PrivateStorageService {
     storagePath: string,
     ttlSeconds: number = 3600
   ): Promise<string> {
+    const cached = this.getCachedUrl(bucket, storagePath);
+    if (cached) return cached;
     const { data, error } = await this.client.storage
       .from(bucket)
       .createSignedUrl(storagePath, ttlSeconds);
     if (error || !data?.signedUrl) {
       throw new Error(`Failed to generate signed URL: ${error?.message ?? 'unknown error'}`);
     }
+    this.setCachedUrl(bucket, storagePath, data.signedUrl, ttlSeconds);
     return data.signedUrl;
+  }
+
+  async getSignedUrls(
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
+    storagePaths: string[],
+    ttlSeconds: number = 3600
+  ): Promise<Record<string, string>> {
+    const unique = [...new Set(storagePaths.filter(Boolean))];
+    const out: Record<string, string> = {};
+    const missing: string[] = [];
+
+    for (const p of unique) {
+      const cached = this.getCachedUrl(bucket, p);
+      if (cached) out[p] = cached;
+      else missing.push(p);
+    }
+
+    if (missing.length > 0) {
+      const { data, error } = await this.client.storage
+        .from(bucket)
+        .createSignedUrls(missing, ttlSeconds);
+      if (!error && Array.isArray(data)) {
+        for (const item of data) {
+          if (item.path && item.signedUrl) {
+            out[item.path] = item.signedUrl;
+            this.setCachedUrl(bucket, item.path, item.signedUrl, ttlSeconds);
+          }
+        }
+      } else {
+        // Fallback to individual signing if batch API is unavailable
+        await Promise.all(
+          missing.map(async (p) => {
+            try {
+              out[p] = await this.getSignedUrl(bucket, p, ttlSeconds);
+            } catch {
+              out[p] = '';
+            }
+          })
+        );
+      }
+    }
+    return out;
   }
 
   async readLocalObject(): Promise<Buffer | null> {
