@@ -1,10 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   BookOpen,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -16,18 +19,20 @@ import {
   FolderSearch,
   GripVertical,
   History,
-  ListOrdered,
   Maximize2,
   Minimize2,
   Pencil,
   Plus,
   RotateCcw,
   RotateCw,
+  Save,
   Search,
-  ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Upload,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type {
   NotebookPageSelectionRecord,
@@ -40,7 +45,8 @@ import type {
   TaskRecord,
 } from '../types/classwork';
 import { api } from '../services/api';
-import { formatAcademicDate, formatIstTimestamp } from '../utils/academicDate';
+import { formatAcademicDate, formatIstTimestamp, getTodayIstDate } from '../utils/academicDate';
+import { prepareNotebookImage, type PreparedNotebookImage } from '../utils/imageCompressor';
 import { checkTaskFinalisationEligibility, normalizeRotation } from '../utils/notebookRules';
 import { generateClassworkPdf } from '../utils/pdfGenerator';
 import { PdfStudioModal } from './PdfStudioModal';
@@ -80,35 +86,41 @@ export function DigitalNotebookView({
   const [selectedSubjectId, setSelectedSubjectId] = useState(
     initialSubjectId || subjects[0]?.id || ''
   );
-
-  // Clean Reader Mode vs Owner Curation Mode
-  const [viewMode, setViewMode] = useState<'reader' | 'curation'>('reader');
+  const [viewMode, setViewMode] = useState<'reader' | 'studio'>('reader');
   const [readerLayout, setReaderLayout] = useState<'flip' | 'scroll'>('flip');
+  const [zoomScale, setZoomScale] = useState<1 | 1.25>(1);
   const [fullScreen, setFullScreen] = useState(false);
 
-  // Automatic Subject Notebook Reader state
+  // Reader state
   const [readerPayload, setReaderPayload] = useState<PdfCompilationPayload | null>(null);
   const [loadingReader, setLoadingReader] = useState(true);
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [downloadingPdf, setDownloadingPdf] = useState<'subject' | 'task' | null>(null);
 
-  // Owner Curation state
+  // Studio state (Owner)
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [search, setSearch] = useState('');
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const [draftTasks, setDraftTasks] = useState<TaskRecord[]>([]);
+  const [tasksDirty, setTasksDirty] = useState(false);
+  const [savingTaskOrder, setSavingTaskOrder] = useState(false);
   const [loadingTasks, setLoadingTasks] = useState(false);
+
   const [selectedTaskId, setSelectedTaskId] = useState<string>(initialTaskId || '');
   const [taskDetail, setTaskDetail] = useState<TaskRecord | null>(null);
+  const [draftSelections, setDraftSelections] = useState<NotebookPageSelectionRecord[]>([]);
+  const [slotsDirty, setSlotsDirty] = useState(false);
+  const [savingSlotOrder, setSavingSlotOrder] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [expandedHistorySlots, setExpandedHistorySlots] = useState<Record<string, boolean>>({});
-  const [busySlot, setBusySlot] = useState<string | null>(null);
+
   const [draggedSlotId, setDraggedSlotId] = useState<string | null>(null);
   const [dragOverSlotId, setDragOverSlotId] = useState<string | null>(null);
-  const [reorderingLive, setReorderingLive] = useState(false);
-  const [reorderingTasks, setReorderingTasks] = useState(false);
+
+  const [expandedHistorySlots, setExpandedHistorySlots] = useState<Record<string, boolean>>({});
+  const [busySlot, setBusySlot] = useState<string | null>(null);
   const [finalising, setFinalising] = useState(false);
 
-  // Inline Task Details editing & Delete in Owner Review
+  // Inline Task Details Editor
   const [editingTaskDetails, setEditingTaskDetails] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editDate, setEditDate] = useState('');
@@ -122,13 +134,23 @@ export function DigitalNotebookView({
   const [confirmDeleteTask, setConfirmDeleteTask] = useState(false);
   const [deletingTask, setDeletingTask] = useState(false);
 
-  // Pick from other uploads/tasks modal for filling missing or any slots
+  // Inline Quick Uploader (adds pages directly to current task OR creates new chapter)
+  const [quickUploadMode, setQuickUploadMode] = useState<'closed' | 'existing' | 'new'>('closed');
+  const [quickTitle, setQuickTitle] = useState('');
+  const [quickDate, setQuickDate] = useState(() => getTodayIstDate());
+  const [quickImages, setQuickImages] = useState<PreparedNotebookImage[]>([]);
+  const [quickUploading, setQuickUploading] = useState(false);
+  const [quickProgress, setQuickProgress] = useState(0);
+  const quickFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Cross-Task Photo Picker
   const [importPickerSlot, setImportPickerSlot] = useState<NotebookPageSelectionRecord | null>(null);
   const [importSubmissions, setImportSubmissions] = useState<SubmissionRecord[]>([]);
   const [importLoading, setImportLoading] = useState(false);
   const [importSearch, setImportSearch] = useState('');
   const [importAllSubjects, setImportAllSubjects] = useState(false);
 
+  // Modals
   const [pdfStudioOpen, setPdfStudioOpen] = useState(false);
   const [lightbox, setLightbox] = useState<{
     url: string;
@@ -159,26 +181,19 @@ export function DigitalNotebookView({
     }
   }, [selectedSubjectId, subjects]);
 
-  // Flatten compiled subject notebook into sequential pages (1..N)
   const readerPages = useMemo<ReaderPageItem[]>(() => {
     if (!readerPayload) return [];
     const items: ReaderPageItem[] = [];
     let globalPage = 1;
     for (const entry of readerPayload.entries) {
       for (const page of entry.pages) {
-        items.push({
-          globalPage,
-          task: entry.task,
-          entry,
-          page,
-        });
+        items.push({ globalPage, task: entry.task, entry, page });
         globalPage += 1;
       }
     }
     return items;
   }, [readerPayload]);
 
-  // Build chapter/task index with page ranges
   const chapterIndex = useMemo(() => {
     const list: Array<{
       task: TaskRecord;
@@ -212,7 +227,6 @@ export function DigitalNotebookView({
         subjectId,
       });
       setReaderPayload(payload);
-
       if (jumpToTaskId) {
         let idx = 0;
         let found = false;
@@ -229,7 +243,7 @@ export function DigitalNotebookView({
         setCurrentPageIndex(0);
       }
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to load digital notebook');
+      onToast('error', err instanceof Error ? err.message : 'Failed to load notebook');
     } finally {
       setLoadingReader(false);
     }
@@ -249,14 +263,15 @@ export function DigitalNotebookView({
       .then((res) => {
         setSelectedSubjectId(res.task.subject_id);
         setTaskDetail(res.task);
+        setDraftSelections(res.task.selections ?? []);
+        setSlotsDirty(false);
         if (isOwner && res.task.status !== 'finalised') {
-          setViewMode('curation');
+          setViewMode('studio');
         }
       })
       .catch(() => {});
   }, [initialTaskId, isOwner]);
 
-  // Keyboard navigation in reader & full-screen mode
   useEffect(() => {
     if (viewMode !== 'reader') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -273,7 +288,6 @@ export function DigitalNotebookView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [viewMode, fullScreen, readerPages.length]);
 
-  // Owner Curation loaders
   async function loadTasksList() {
     if (!selectedSubjectId || !isOwner) return;
     setLoadingTasks(true);
@@ -284,24 +298,27 @@ export function DigitalNotebookView({
         search: search.trim() || undefined,
       });
       setTasks(res.tasks);
+      setDraftTasks(res.tasks);
+      setTasksDirty(false);
       if (res.tasks.length > 0) {
-        const stillExists = res.tasks.some((t) => t.id === selectedTaskId);
-        if (!stillExists) {
+        if (!res.tasks.some((t) => t.id === selectedTaskId)) {
           setSelectedTaskId(res.tasks[0].id);
         }
       } else {
         setSelectedTaskId('');
         setTaskDetail(null);
+        setDraftSelections([]);
+        setSlotsDirty(false);
       }
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to load notebook tasks');
+      onToast('error', err instanceof Error ? err.message : 'Failed to load chapters');
     } finally {
       setLoadingTasks(false);
     }
   }
 
   useEffect(() => {
-    if (isOwner && viewMode === 'curation' && selectedSubjectId) {
+    if (isOwner && viewMode === 'studio' && selectedSubjectId) {
       loadTasksList();
     }
   }, [isOwner, viewMode, selectedSubjectId, statusFilter]);
@@ -309,28 +326,33 @@ export function DigitalNotebookView({
   async function loadTaskDetail(taskId: string) {
     if (!taskId) {
       setTaskDetail(null);
+      setDraftSelections([]);
+      setSlotsDirty(false);
       return;
     }
     setLoadingDetail(true);
     try {
       const res = await api.getTaskDetail(taskId);
       setTaskDetail(res.task);
+      setDraftSelections(res.task.selections ?? []);
+      setSlotsDirty(false);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to load notebook pages');
+      onToast('error', err instanceof Error ? err.message : 'Failed to load chapter pages');
     } finally {
       setLoadingDetail(false);
     }
   }
 
   useEffect(() => {
-    if (isOwner && viewMode === 'curation' && selectedTaskId) {
+    if (isOwner && viewMode === 'studio' && selectedTaskId) {
       loadTaskDetail(selectedTaskId);
     }
   }, [isOwner, viewMode, selectedTaskId]);
 
+  // PDF Exports
   async function handleDownloadFullNotebookPdf() {
     if (!readerPayload || readerPages.length === 0) {
-      onToast('info', 'No ready notebook pages available to export yet.');
+      onToast('info', 'No pages ready to export yet.');
       return;
     }
     setDownloadingPdf('subject');
@@ -343,9 +365,9 @@ export function DigitalNotebookView({
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(result.previewUrl), 4000);
-      onToast('success', `Downloaded ${result.filename} (${result.pageCount} pages).`);
+      onToast('success', `Exported ${result.filename}`);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Could not generate notebook PDF');
+      onToast('error', err instanceof Error ? err.message : 'PDF export failed');
     } finally {
       setDownloadingPdf(null);
     }
@@ -372,15 +394,162 @@ export function DigitalNotebookView({
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(result.previewUrl), 4000);
-      onToast('success', `Downloaded ${result.filename} (${result.pageCount} pages).`);
+      onToast('success', `Exported ${result.filename}`);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Could not generate chapter PDF');
+      onToast('error', err instanceof Error ? err.message : 'Chapter PDF export failed');
     } finally {
       setDownloadingPdf(null);
     }
   }
 
-  // Owner curation handlers
+  // Staged Chapter Reorder (zero per-click network calls!)
+  function moveDraftTask(idx: number, delta: -1 | 1) {
+    const target = idx + delta;
+    if (target < 0 || target >= draftTasks.length) return;
+    const next = [...draftTasks];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    setDraftTasks(next);
+    setTasksDirty(true);
+  }
+
+  async function saveChapterOrder() {
+    if (!selectedSubjectId || !tasksDirty) return;
+    setSavingTaskOrder(true);
+    try {
+      await api.reorderSubjectTasks(
+        selectedSubjectId,
+        draftTasks.map((t) => t.id)
+      );
+      setTasks(draftTasks);
+      setTasksDirty(false);
+      onToast('success', 'Chapter order saved.');
+      await loadReaderNotebook(selectedSubjectId, selectedTaskId);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not save chapter order');
+    } finally {
+      setSavingTaskOrder(false);
+    }
+  }
+
+  // Staged Page Reorder (zero per-drag network calls!)
+  function moveDraftSlotToIndex(fromIdx: number, toIdx: number) {
+    if (fromIdx === toIdx || toIdx < 0 || toIdx >= draftSelections.length) return;
+    const next = [...draftSelections];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    setDraftSelections(next.map((s, idx) => ({ ...s, slot_number: idx + 1 })));
+    setSlotsDirty(true);
+  }
+
+  function handleDraftDrop(targetId: string) {
+    const sourceId = draggedSlotId;
+    setDraggedSlotId(null);
+    setDragOverSlotId(null);
+    if (!sourceId || sourceId === targetId) return;
+    const fromIdx = draftSelections.findIndex((s) => s.id === sourceId);
+    const toIdx = draftSelections.findIndex((s) => s.id === targetId);
+    if (fromIdx !== -1 && toIdx !== -1) {
+      moveDraftSlotToIndex(fromIdx, toIdx);
+    }
+  }
+
+  async function savePageOrder() {
+    if (!taskDetail || !slotsDirty) return;
+    setSavingSlotOrder(true);
+    try {
+      await api.reorderNotebookSlots(
+        taskDetail.id,
+        draftSelections.map((s) => s.id)
+      );
+      setSlotsDirty(false);
+      onToast('success', 'Page order saved.');
+      await Promise.all([
+        loadTaskDetail(taskDetail.id),
+        loadReaderNotebook(selectedSubjectId, taskDetail.id),
+      ]);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not save page order');
+    } finally {
+      setSavingSlotOrder(false);
+    }
+  }
+
+  // Inline Quick Uploader
+  async function handleQuickFilesSelected(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    const prepared: PreparedNotebookImage[] = [];
+    for (const f of Array.from(fileList)) {
+      try {
+        prepared.push(await prepareNotebookImage(f));
+      } catch (err) {
+        onToast('error', err instanceof Error ? err.message : `Skipped ${f.name}`);
+      }
+    }
+    if (prepared.length > 0) {
+      setQuickImages((prev) => [...prev, ...prepared]);
+    }
+  }
+
+  async function handleQuickUploadSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (quickImages.length === 0) {
+      onToast('error', 'Select at least one image.');
+      return;
+    }
+    if (quickUploadMode === 'new' && quickTitle.trim().length < 2) {
+      onToast('error', 'Enter a chapter title.');
+      return;
+    }
+    setQuickUploading(true);
+    setQuickProgress(10);
+    try {
+      const fd = new FormData();
+      fd.append('confirmationChecked', 'true');
+      fd.append(
+        'academicDate',
+        quickUploadMode === 'existing' && taskDetail ? taskDetail.academic_date : quickDate
+      );
+      if (quickUploadMode === 'existing' && taskDetail) {
+        fd.append('taskId', taskDetail.id);
+      } else {
+        fd.append('subjectId', selectedSubjectId);
+        fd.append('title', quickTitle.trim());
+      }
+      fd.append(
+        'pageMeta',
+        JSON.stringify(
+          quickImages.map((img) => ({
+            width: img.width,
+            height: img.height,
+            rotation: img.rotation,
+          }))
+        )
+      );
+      for (const img of quickImages) {
+        fd.append('files', img.file);
+      }
+
+      const res = await api.uploadSubmissionWithProgress(fd, setQuickProgress);
+      quickImages.forEach((img) => URL.revokeObjectURL(img.previewUrl));
+      setQuickImages([]);
+      setQuickTitle('');
+      setQuickUploadMode('closed');
+      setSelectedTaskId(res.taskId);
+      onToast('success', 'Pages uploaded.');
+      await Promise.all([
+        loadTasksList(),
+        loadTaskDetail(res.taskId),
+        loadReaderNotebook(selectedSubjectId, res.taskId),
+      ]);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Upload failed');
+    } finally {
+      setQuickUploading(false);
+      setQuickProgress(0);
+    }
+  }
+
+  // Slot Actions
   async function handleSelectSlot(
     slot: NotebookPageSelectionRecord,
     submissionPage: SubmissionPageRecord,
@@ -395,22 +564,15 @@ export function DigitalNotebookView({
         slotStatus: 'selected',
         includeInCompilation: true,
         actionType,
-        reason:
-          actionType === 'student_suggestion'
-            ? 'Suggested clearer alternative photo for this page slot'
-            : undefined,
       });
-      onToast(
-        'success',
-        `Page ${slot.slot_number} updated to ${submissionPage.contributor_name}'s upload.`
-      );
+      onToast('success', `Page ${slot.slot_number} updated.`);
       await Promise.all([
         loadTaskDetail(taskDetail.id),
         loadTasksList(),
         loadReaderNotebook(selectedSubjectId, taskDetail.id),
       ]);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to update page selection');
+      onToast('error', err instanceof Error ? err.message : 'Failed to update page');
     } finally {
       setBusySlot(null);
     }
@@ -427,14 +589,14 @@ export function DigitalNotebookView({
         slotStatus: slot.slot_status,
         includeInCompilation: slot.include_in_compilation,
         actionType: 'rotate',
-        reason: `Rotated to ${nextRot}°`,
+        reason: `Rotated ${nextRot}°`,
       });
       await Promise.all([
         loadTaskDetail(taskDetail.id),
         loadReaderNotebook(selectedSubjectId, taskDetail.id),
       ]);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to rotate page');
+      onToast('error', err instanceof Error ? err.message : 'Rotate failed');
     } finally {
       setBusySlot(null);
     }
@@ -455,14 +617,13 @@ export function DigitalNotebookView({
           : 'awaiting_review',
         includeInCompilation: nextInclude,
         actionType: 'remove_from_compilation',
-        reason: nextInclude ? 'Restored to notebook PDF compilation' : 'Excluded from notebook PDF',
       });
       await Promise.all([
         loadTaskDetail(taskDetail.id),
         loadReaderNotebook(selectedSubjectId, taskDetail.id),
       ]);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to update slot');
+      onToast('error', err instanceof Error ? err.message : 'Update failed');
     } finally {
       setBusySlot(null);
     }
@@ -477,137 +638,59 @@ export function DigitalNotebookView({
         slotStatus: 'missing',
         includeInCompilation: true,
         actionType: 'mark_missing',
-        reason: 'Marked missing pending clearer upload',
       });
       await Promise.all([
         loadTaskDetail(taskDetail.id),
         loadReaderNotebook(selectedSubjectId, taskDetail.id),
       ]);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to mark slot missing');
+      onToast('error', err instanceof Error ? err.message : 'Failed to mark missing');
     } finally {
       setBusySlot(null);
     }
   }
 
-  async function commitSlotOrder(nextList: NotebookPageSelectionRecord[]) {
-    if (!taskDetail) return;
-    const prevSelections = taskDetail.selections ?? [];
-    // Optimistic live update so the admin sees the new Page 1, 2, 3... order immediately
-    const optimistic = nextList.map((item, idx) => ({ ...item, slot_number: idx + 1 }));
-    setTaskDetail({ ...taskDetail, selections: optimistic });
-    setReorderingLive(true);
-    try {
-      await api.reorderNotebookSlots(
-        taskDetail.id,
-        nextList.map((s) => s.id)
-      );
-      onToast('success', 'Page order updated live.');
-      await Promise.all([
-        loadTaskDetail(taskDetail.id),
-        loadReaderNotebook(selectedSubjectId, taskDetail.id),
-      ]);
-    } catch (err) {
-      setTaskDetail({ ...taskDetail, selections: prevSelections });
-      onToast('error', err instanceof Error ? err.message : 'Failed to reorder pages');
-    } finally {
-      setReorderingLive(false);
-    }
-  }
-
-  async function handleReorderSlot(slotIdx: number, direction: -1 | 1) {
-    if (!taskDetail?.selections) return;
-    const list = [...taskDetail.selections];
-    const targetIdx = slotIdx + direction;
-    if (targetIdx < 0 || targetIdx >= list.length) return;
-    [list[slotIdx], list[targetIdx]] = [list[targetIdx], list[slotIdx]];
-    await commitSlotOrder(list);
-  }
-
-  async function handleMoveSlotToNumber(fromIdx: number, targetPageNumber: number) {
-    if (!taskDetail?.selections) return;
-    const list = [...taskDetail.selections];
-    const toIdx = Math.max(0, Math.min(list.length - 1, targetPageNumber - 1));
-    if (fromIdx === toIdx) return;
-    const [moved] = list.splice(fromIdx, 1);
-    list.splice(toIdx, 0, moved);
-    await commitSlotOrder(list);
-  }
-
-  async function handleDropOnSlot(targetSlotId: string) {
-    const sourceId = draggedSlotId;
-    setDraggedSlotId(null);
-    setDragOverSlotId(null);
-    if (!sourceId || sourceId === targetSlotId || !taskDetail?.selections) return;
-    const list = [...taskDetail.selections];
-    const fromIdx = list.findIndex((s) => s.id === sourceId);
-    const toIdx = list.findIndex((s) => s.id === targetSlotId);
-    if (fromIdx === -1 || toIdx === -1) return;
-    const [moved] = list.splice(fromIdx, 1);
-    list.splice(toIdx, 0, moved);
-    await commitSlotOrder(list);
-  }
-
   async function handleAddMissingSlot() {
     if (!taskDetail) return;
     try {
-      await api.addNotebookSlot(taskDetail.id, 'Missing page slot added by owner');
-      onToast('success', 'Added a new page slot.');
+      await api.addNotebookSlot(taskDetail.id, 'Added slot');
+      onToast('success', 'Slot added.');
       await loadTaskDetail(taskDetail.id);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to add page slot');
+      onToast('error', err instanceof Error ? err.message : 'Failed to add slot');
     }
   }
 
   async function handleRestoreHistory(historyId: string) {
     if (!taskDetail) return;
     try {
-      await api.restorePageVersion(historyId, 'Restored previous page version');
-      onToast('success', 'Restored previous page version.');
-      await loadTaskDetail(taskDetail.id);
-      await loadReaderNotebook(selectedSubjectId, taskDetail.id);
+      await api.restorePageVersion(historyId, 'Restored previous version');
+      onToast('success', 'Restored.');
+      await Promise.all([
+        loadTaskDetail(taskDetail.id),
+        loadReaderNotebook(selectedSubjectId, taskDetail.id),
+      ]);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to restore version');
+      onToast('error', err instanceof Error ? err.message : 'Restore failed');
     }
   }
 
-  async function openImportPicker(slot: NotebookPageSelectionRecord, allSubjects: boolean = false) {
-    setImportPickerSlot(slot);
-    setImportAllSubjects(allSubjects);
-    setImportLoading(true);
+  async function handleToggleFinalise() {
+    if (!taskDetail) return;
+    setFinalising(true);
     try {
-      const res = await api.listSubmissions(
-        allSubjects ? {} : { subjectId: taskDetail?.subject_id || selectedSubjectId }
-      );
-      setImportSubmissions(res.submissions);
+      const nextFinalised = taskDetail.status !== 'finalised';
+      await api.finaliseTask(taskDetail.id, nextFinalised);
+      onToast('success', nextFinalised ? 'Chapter finalised.' : 'Chapter reopened.');
+      await Promise.all([
+        loadTaskDetail(taskDetail.id),
+        loadTasksList(),
+        loadReaderNotebook(selectedSubjectId, taskDetail.id),
+      ]);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to load uploads');
+      onToast('error', err instanceof Error ? err.message : 'Action failed');
     } finally {
-      setImportLoading(false);
-    }
-  }
-
-  async function handleMoveTaskOrder(idx: number, direction: -1 | 1) {
-    if (!selectedSubjectId || reorderingTasks) return;
-    const targetIdx = idx + direction;
-    if (targetIdx < 0 || targetIdx >= tasks.length) return;
-    const prevTasks = [...tasks];
-    const nextTasks = [...tasks];
-    [nextTasks[idx], nextTasks[targetIdx]] = [nextTasks[targetIdx], nextTasks[idx]];
-    setTasks(nextTasks);
-    setReorderingTasks(true);
-    try {
-      await api.reorderSubjectTasks(
-        selectedSubjectId,
-        nextTasks.map((t) => t.id)
-      );
-      onToast('success', 'Subject chapter order updated.');
-      await loadReaderNotebook(selectedSubjectId, selectedTaskId);
-    } catch (err) {
-      setTasks(prevTasks);
-      onToast('error', err instanceof Error ? err.message : 'Failed to reorder tasks');
-    } finally {
-      setReorderingTasks(false);
+      setFinalising(false);
     }
   }
 
@@ -640,14 +723,14 @@ export function DigitalNotebookView({
         instructions: editInstructions.trim() || null,
       });
       setEditingTaskDetails(false);
-      onToast('success', 'Task details updated.');
+      onToast('success', 'Saved.');
       await Promise.all([
         loadTaskDetail(taskDetail.id),
         loadTasksList(),
         loadReaderNotebook(selectedSubjectId, taskDetail.id),
       ]);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to update task details');
+      onToast('error', err instanceof Error ? err.message : 'Save failed');
     } finally {
       setSavingTaskDetails(false);
     }
@@ -657,59 +740,59 @@ export function DigitalNotebookView({
     if (!taskDetail) return;
     setDeletingTask(true);
     try {
-      await api.deleteTask(taskDetail.id, 'Deleted by owner from Digital Notebook');
+      await api.deleteTask(taskDetail.id, 'Deleted from Notebook Studio');
       setConfirmDeleteTask(false);
       setEditingTaskDetails(false);
-      onToast('success', `Deleted "${taskDetail.title}".`);
+      onToast('success', 'Chapter deleted.');
       setSelectedTaskId('');
       setTaskDetail(null);
+      setDraftSelections([]);
       await Promise.all([loadTasksList(), loadReaderNotebook(selectedSubjectId)]);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to delete task');
+      onToast('error', err instanceof Error ? err.message : 'Delete failed');
     } finally {
       setDeletingTask(false);
     }
   }
 
-  async function handleToggleFinalise() {
-    if (!taskDetail) return;
-    setFinalising(true);
+  async function openImportPicker(slot: NotebookPageSelectionRecord, allSubjects: boolean = false) {
+    setImportPickerSlot(slot);
+    setImportAllSubjects(allSubjects);
+    setImportLoading(true);
     try {
-      const nextFinalised = taskDetail.status !== 'finalised';
-      await api.finaliseTask(taskDetail.id, nextFinalised);
-      onToast(
-        'success',
-        nextFinalised
-          ? `Task "${taskDetail.title}" finalised in the Digital Notebook.`
-          : `Task "${taskDetail.title}" reopened for curation.`
+      const res = await api.listSubmissions(
+        allSubjects ? {} : { subjectId: taskDetail?.subject_id || selectedSubjectId }
       );
-      await loadTaskDetail(taskDetail.id);
-      await loadTasksList();
-      await loadReaderNotebook(selectedSubjectId, taskDetail.id);
+      setImportSubmissions(res.submissions);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Could not update task status');
+      onToast('error', err instanceof Error ? err.message : 'Failed to load uploads');
     } finally {
-      setFinalising(false);
+      setImportLoading(false);
     }
   }
 
   const finalisationCheck = taskDetail?.selections
     ? checkTaskFinalisationEligibility(taskDetail.selections)
     : null;
-
   const activeReaderItem = readerPages[currentPageIndex] ?? null;
 
   return (
-    <div className="space-y-6">
-      {/* Header & Subject Selector */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E8E0D5] pb-4">
-        <div>
-          <h1 className="text-2xl font-bold text-[#603132] tracking-tight">
-            {selectedSubject ? `${selectedSubject.name} Digital Notebook` : 'Digital Notebook'}
-          </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            Page-by-page Class 5E notebook — read online in full screen or download the complete PDF line-wise.
-          </p>
+    <div className="space-y-5">
+      {/* Sleek Minimal Top Workspace Header */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="h-10 w-10 rounded-xl bg-zinc-900 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <BookOpen className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-xl font-bold text-zinc-900 tracking-tight truncate">
+              {selectedSubject ? selectedSubject.name : 'Digital Notebook'}
+            </h1>
+            <p className="text-xs text-zinc-500 tabular-nums">
+              {readerPages.length} {readerPages.length === 1 ? 'page' : 'pages'} · {chapterIndex.length}{' '}
+              {chapterIndex.length === 1 ? 'chapter' : 'chapters'}
+            </p>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -718,63 +801,58 @@ export function DigitalNotebookView({
               <button
                 type="button"
                 onClick={() => setFullScreen(true)}
-                className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-[#603132] bg-white border border-[#E8E0D5] hover:bg-[#FBF9F6] rounded-lg"
+                className="h-9 inline-flex items-center gap-1.5 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200 hover:bg-zinc-50 rounded-lg transition-colors"
               >
-                <Maximize2 className="w-4 h-4" />
+                <Maximize2 className="w-3.5 h-3.5" />
                 <span>Full Screen</span>
               </button>
-
               <button
                 type="button"
                 disabled={downloadingPdf !== null}
                 onClick={handleDownloadFullNotebookPdf}
-                className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#128807] hover:bg-[#0E6E05] rounded-lg shadow-sm disabled:opacity-50"
+                className="h-9 inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg shadow-sm disabled:opacity-50 transition-colors"
               >
-                <Download className="w-4 h-4" />
-                <span>
-                  {downloadingPdf === 'subject'
-                    ? 'Preparing PDF…'
-                    : `Download Full Notebook PDF (${readerPages.length} pg)`}
-                </span>
+                <Download className="w-3.5 h-3.5" />
+                <span>{downloadingPdf === 'subject' ? 'Exporting…' : 'Export PDF'}</span>
               </button>
             </>
           ) : null}
 
           {isOwner ? (
             <>
-              <div className="inline-flex rounded-lg border border-[#E8E0D5] bg-white p-0.5">
+              <div className="inline-flex rounded-lg bg-zinc-100 p-0.5 border border-zinc-200/80">
                 <button
                   type="button"
                   onClick={() => setViewMode('reader')}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                  className={`h-8 px-3 text-xs font-semibold rounded-md transition-all ${
                     viewMode === 'reader'
-                      ? 'bg-[#603132] text-white'
-                      : 'text-slate-600 hover:text-[#603132]'
+                      ? 'bg-white text-zinc-900 shadow-sm'
+                      : 'text-zinc-500 hover:text-zinc-900'
                   }`}
                 >
-                  Notebook Reader
+                  Reader
                 </button>
                 <button
                   type="button"
-                  onClick={() => setViewMode('curation')}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors inline-flex items-center gap-1.5 ${
-                    viewMode === 'curation'
-                      ? 'bg-[#603132] text-white'
-                      : 'text-slate-600 hover:text-[#603132]'
+                  onClick={() => setViewMode('studio')}
+                  className={`h-8 px-3 text-xs font-semibold rounded-md transition-all inline-flex items-center gap-1.5 ${
+                    viewMode === 'studio'
+                      ? 'bg-white text-zinc-900 shadow-sm'
+                      : 'text-zinc-500 hover:text-zinc-900'
                   }`}
                 >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Owner Review</span>
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Studio</span>
                 </button>
               </div>
 
-              {viewMode === 'curation' ? (
+              {viewMode === 'studio' ? (
                 <button
                   type="button"
                   onClick={() => setPdfStudioOpen(true)}
-                  className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg"
+                  className="h-9 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg transition-colors"
                 >
-                  <FileDown className="w-4 h-4" />
+                  <FileDown className="w-3.5 h-3.5" />
                   <span>PDF Studio</span>
                 </button>
               ) : null}
@@ -783,19 +861,22 @@ export function DigitalNotebookView({
         </div>
       </div>
 
-      {/* Subject Switcher */}
-      <div className="flex flex-wrap gap-2">
+      {/* Minimal Subject Pill Strip */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
         {subjects.map((subj) => {
           const active = subj.id === selectedSubjectId;
           return (
             <button
               key={subj.id}
               type="button"
-              onClick={() => setSelectedSubjectId(subj.id)}
-              className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+              onClick={() => {
+                setSelectedSubjectId(subj.id);
+                setQuickUploadMode('closed');
+              }}
+              className={`shrink-0 h-8 px-3.5 rounded-full text-xs font-medium transition-all ${
                 active
-                  ? 'bg-[#603132] text-white border-[#603132]'
-                  : 'bg-white text-slate-700 border-[#E8E0D5] hover:bg-slate-50'
+                  ? 'bg-zinc-900 text-white shadow-sm'
+                  : 'bg-white text-zinc-600 border border-zinc-200 hover:border-zinc-300 hover:text-zinc-900'
               }`}
             >
               {subj.name}
@@ -805,49 +886,59 @@ export function DigitalNotebookView({
       </div>
 
       {/* ===================================================================== */}
-      {/* MODE 1: CLEAN PAGE-BY-PAGE NOTEBOOK READER (Students + Owner default) */}
+      {/* READER MODE                                                           */}
       {/* ===================================================================== */}
       {viewMode === 'reader' ? (
         loadingReader ? (
-          <div className="rounded-xl border border-[#E8E0D5] bg-white p-8 animate-pulse space-y-4">
-            <div className="h-6 w-1/3 bg-slate-200 rounded" />
-            <div className="h-[440px] w-full bg-slate-100 rounded-xl" />
+          <div className="rounded-2xl border border-zinc-200 bg-white p-8 animate-pulse space-y-4">
+            <div className="h-5 w-40 bg-zinc-200 rounded" />
+            <div className="h-[460px] w-full bg-zinc-100 rounded-xl" />
           </div>
         ) : readerPages.length === 0 ? (
           <EmptyState
             icon={<BookOpen className="w-5 h-5" />}
-            title={`No ready notebook pages in ${selectedSubject?.name || 'this subject'} yet`}
-            description="Once classwork photos are uploaded and selected for the notebook, pages will appear here automatically in chronological order with instant PDF download."
+            title={`No pages in ${selectedSubject?.name || 'this subject'} yet`}
+            description="Pages will appear here automatically once uploaded and selected."
             action={
-              <button
-                type="button"
-                onClick={() => onUploadForTask(selectedSubjectId, '', '')}
-                className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#603132] rounded-lg hover:bg-[#4A2526]"
-              >
-                <Upload className="w-4 h-4" />
-                <span>Upload Work</span>
-              </button>
+              isOwner ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewMode('studio');
+                    setQuickUploadMode('new');
+                  }}
+                  className="h-9 inline-flex items-center gap-1.5 px-4 text-xs font-semibold text-white bg-zinc-900 rounded-lg hover:bg-zinc-800"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload Pages</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onUploadForTask(selectedSubjectId, '', '')}
+                  className="h-9 inline-flex items-center gap-1.5 px-4 text-xs font-semibold text-white bg-zinc-900 rounded-lg hover:bg-zinc-800"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload Work</span>
+                </button>
+              )
             }
           />
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left: Line-Wise Chapter & Task Index */}
-            <aside className="lg:col-span-4 rounded-xl border border-[#E8E0D5] bg-white overflow-hidden">
-              <div className="px-4 py-3 bg-[#FBF9F6] border-b border-[#E8E0D5] flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <ListOrdered className="w-4 h-4 text-[#603132]" />
-                  <h2 className="text-xs font-bold uppercase tracking-wide text-[#603132]">
-                    Notebook Index ({chapterIndex.length})
-                  </h2>
-                </div>
-                <span className="text-[11px] font-medium text-slate-500 tabular-nums">
-                  {readerPages.length} {readerPages.length === 1 ? 'page' : 'pages'}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Clean Chapter Rail */}
+            <aside className="lg:col-span-3 rounded-2xl border border-zinc-200/80 bg-white overflow-hidden">
+              <div className="px-4 py-3 border-b border-zinc-100 flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Chapters
+                </span>
+                <span className="text-[11px] font-medium text-zinc-500 tabular-nums">
+                  {chapterIndex.length}
                 </span>
               </div>
-
-              <div className="divide-y divide-[#F2ECE3] max-h-[68vh] overflow-y-auto">
+              <div className="divide-y divide-zinc-100 max-h-[70vh] overflow-y-auto">
                 {chapterIndex.map((item, idx) => {
-                  const isCurrentTask = activeReaderItem?.task.id === item.task.id;
+                  const isCurrent = activeReaderItem?.task.id === item.task.id;
                   return (
                     <button
                       key={item.task.id}
@@ -856,88 +947,84 @@ export function DigitalNotebookView({
                         setCurrentPageIndex(item.startIndex);
                         setReaderLayout('flip');
                       }}
-                      className={`w-full text-left p-3.5 transition-colors ${
-                        isCurrentTask ? 'bg-[#F5EFE6]' : 'hover:bg-slate-50'
+                      className={`w-full text-left px-4 py-3 transition-colors ${
+                        isCurrent ? 'bg-zinc-900 text-white' : 'hover:bg-zinc-50 text-zinc-800'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
+                      <div className="flex items-center justify-between gap-2 text-[11px] opacity-70 tabular-nums">
+                        <span>{String(idx + 1).padStart(2, '0')} · {formatAcademicDate(item.task.academic_date)}</span>
                         <span>
-                          {idx + 1}. {formatAcademicDate(item.task.academic_date)}
-                        </span>
-                        <span className="font-semibold text-[#603132]">
                           {item.startPage === item.endPage
-                            ? `Pg ${item.startPage}`
-                            : `Pg ${item.startPage}–${item.endPage}`}
+                            ? `p.${item.startPage}`
+                            : `p.${item.startPage}–${item.endPage}`}
                         </span>
                       </div>
-                      <p className="mt-1 text-sm font-semibold text-[#603132] leading-snug">
+                      <p className="mt-1 text-xs font-semibold leading-snug truncate">
                         {item.task.title}
                       </p>
-                      {(item.task.chapter || item.task.exercise) ? (
-                        <p className="mt-0.5 text-[11px] text-slate-500 truncate">
-                          {[item.task.chapter, item.task.exercise].filter(Boolean).join(' · ')}
-                        </p>
-                      ) : null}
                     </button>
                   );
                 })}
               </div>
             </aside>
 
-            {/* Right: Clean Page-by-Page or Line-Wise Scroll Reader */}
-            <div className="lg:col-span-8 space-y-4">
-              {/* Reader Toolbar */}
-              <div className="rounded-xl border border-[#E8E0D5] bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                <div className="inline-flex rounded-lg border border-[#E8E0D5] bg-[#FBF9F6] p-0.5">
+            {/* Paper Stage */}
+            <div className="lg:col-span-9 space-y-3">
+              <div className="rounded-xl border border-zinc-200/80 bg-white px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="inline-flex rounded-lg bg-zinc-100 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setReaderLayout('flip')}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                        readerLayout === 'flip' ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-500'
+                      }`}
+                    >
+                      Single Page
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReaderLayout('scroll')}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                        readerLayout === 'scroll' ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-500'
+                      }`}
+                    >
+                      Continuous
+                    </button>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => setReaderLayout('flip')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-                      readerLayout === 'flip'
-                        ? 'bg-[#603132] text-white'
-                        : 'text-slate-600 hover:text-[#603132]'
-                    }`}
+                    onClick={() => setZoomScale((z) => (z === 1 ? 1.25 : 1))}
+                    aria-label="Toggle zoom"
+                    className="h-7 inline-flex items-center gap-1 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-900 rounded-md hover:bg-zinc-100"
                   >
-                    Page-by-Page
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReaderLayout('scroll')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-                      readerLayout === 'scroll'
-                        ? 'bg-[#603132] text-white'
-                        : 'text-slate-600 hover:text-[#603132]'
-                    }`}
-                  >
-                    Line-Wise Scroll ({readerPages.length})
+                    {zoomScale === 1 ? <ZoomIn className="w-3.5 h-3.5" /> : <ZoomOut className="w-3.5 h-3.5" />}
+                    <span>{zoomScale === 1 ? 'Fit' : '125%'}</span>
                   </button>
                 </div>
 
                 {readerLayout === 'flip' && activeReaderItem ? (
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       disabled={currentPageIndex === 0}
                       onClick={() => setCurrentPageIndex((i) => Math.max(0, i - 1))}
-                      className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold border border-[#E8E0D5] rounded-lg bg-white text-[#603132] hover:bg-slate-50 disabled:opacity-40"
+                      className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-zinc-200 text-zinc-700 hover:bg-zinc-50 disabled:opacity-35"
                     >
                       <ChevronLeft className="w-4 h-4" />
-                      <span>Prev</span>
                     </button>
-
-                    <span className="text-xs font-bold text-[#603132] tabular-nums px-2">
-                      Page {activeReaderItem.globalPage} of {readerPages.length}
+                    <span className="text-xs font-semibold text-zinc-700 tabular-nums px-1.5">
+                      {activeReaderItem.globalPage} / {readerPages.length}
                     </span>
-
                     <button
                       type="button"
                       disabled={currentPageIndex >= readerPages.length - 1}
                       onClick={() =>
                         setCurrentPageIndex((i) => Math.min(readerPages.length - 1, i + 1))
                       }
-                      className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold border border-[#E8E0D5] rounded-lg bg-white text-[#603132] hover:bg-slate-50 disabled:opacity-40"
+                      className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-zinc-200 text-zinc-700 hover:bg-zinc-50 disabled:opacity-35"
                     >
-                      <span>Next</span>
                       <ChevronRight className="w-4 h-4" />
                     </button>
                   </div>
@@ -945,139 +1032,89 @@ export function DigitalNotebookView({
               </div>
 
               {readerLayout === 'flip' && activeReaderItem ? (
-                <div className="rounded-xl border border-[#E8E0D5] bg-white overflow-hidden shadow-sm">
-                  {/* Chapter/Task Header Bar */}
-                  <div className="px-5 py-3.5 bg-[#FBF9F6] border-b border-[#E8E0D5] flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                        <span className="font-semibold text-[#603132]">
-                          {formatAcademicDate(activeReaderItem.task.academic_date, {
-                            includeWeekday: true,
-                          })}
-                        </span>
-                        {activeReaderItem.task.chapter ? (
-                          <span>· {activeReaderItem.task.chapter}</span>
-                        ) : null}
-                        {activeReaderItem.task.exercise ? (
-                          <span>· {activeReaderItem.task.exercise}</span>
-                        ) : null}
-                      </div>
-                      <h3 className="text-base font-bold text-[#603132] mt-0.5">
+                <div className="rounded-2xl border border-zinc-200/80 bg-white overflow-hidden shadow-sm">
+                  <div className="px-5 py-3 border-b border-zinc-100 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-zinc-900 truncate">
                         {activeReaderItem.task.title}
                       </h3>
+                      <p className="text-[11px] text-zinc-500">
+                        {formatAcademicDate(activeReaderItem.task.academic_date, { includeWeekday: true })}
+                        {activeReaderItem.task.chapter ? ` · ${activeReaderItem.task.chapter}` : ''}
+                        {activeReaderItem.task.exercise ? ` · ${activeReaderItem.task.exercise}` : ''}
+                      </p>
                     </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={downloadingPdf !== null}
-                        onClick={() => handleDownloadTaskPdf(activeReaderItem.entry)}
-                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#603132] bg-white border border-[#E8E0D5] hover:bg-slate-50 rounded-lg disabled:opacity-50"
-                      >
-                        <FileDown className="w-3.5 h-3.5" />
-                        <span>Chapter PDF</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setFullScreen(true)}
-                        aria-label="Open Full Screen"
-                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg"
-                      >
-                        <Maximize2 className="w-3.5 h-3.5" />
-                        <span>Full Screen</span>
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      disabled={downloadingPdf !== null}
+                      onClick={() => handleDownloadTaskPdf(activeReaderItem.entry)}
+                      className="h-8 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium text-zinc-700 border border-zinc-200 hover:bg-zinc-50 rounded-lg disabled:opacity-50"
+                    >
+                      <FileDown className="w-3.5 h-3.5" />
+                      <span>Chapter PDF</span>
+                    </button>
                   </div>
 
-                  {/* Notebook Page Image */}
-                  <div className="p-4 sm:p-6 bg-[#F7F4EE] flex items-center justify-center min-h-[460px]">
+                  <div className="p-4 sm:p-8 bg-zinc-100/80 flex items-center justify-center min-h-[480px] overflow-auto">
                     {activeReaderItem.page.signed_url ? (
                       <button
                         type="button"
                         onClick={() => setFullScreen(true)}
-                        className="w-full flex items-center justify-center cursor-zoom-in"
+                        className="flex items-center justify-center cursor-zoom-in transition-transform"
+                        style={{ transform: `scale(${zoomScale})` }}
                       >
                         <img
                           src={activeReaderItem.page.signed_url}
                           alt={`${activeReaderItem.task.title} — Page ${activeReaderItem.globalPage}`}
                           referrerPolicy="no-referrer"
                           style={{ transform: `rotate(${activeReaderItem.page.rotation}deg)` }}
-                          className="max-h-[68vh] max-w-full object-contain rounded-lg shadow-md bg-white"
+                          className="max-h-[70vh] max-w-full object-contain rounded-md shadow-lg bg-white"
                         />
                       </button>
                     ) : (
-                      <div className="py-16 text-center text-xs text-slate-500">
-                        Stored image file is unavailable for this page.
-                      </div>
+                      <p className="text-xs text-zinc-400">Image unavailable</p>
                     )}
                   </div>
 
-                  {/* Page Footer Attribution */}
-                  <div className="px-5 py-3 bg-white border-t border-[#E8E0D5] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                  <div className="px-5 py-2.5 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
                     <span>
-                      Notebook Page {activeReaderItem.globalPage} (Task Pg{' '}
-                      {activeReaderItem.page.slot_number}) · Shared by{' '}
-                      <strong className="text-[#603132]">
-                        {activeReaderItem.page.contributor_name}
-                      </strong>
-                      {activeReaderItem.page.contributor_roll
-                        ? ` (Roll ${activeReaderItem.page.contributor_roll})`
-                        : ''}
+                      {activeReaderItem.page.contributor_name}
+                      {activeReaderItem.page.contributor_roll ? ` · Roll ${activeReaderItem.page.contributor_roll}` : ''}
                     </span>
-                    <span className="tabular-nums">
-                      {formatIstTimestamp(activeReaderItem.page.submitted_at)}
-                    </span>
+                    <span className="tabular-nums">{formatIstTimestamp(activeReaderItem.page.submitted_at)}</span>
                   </div>
                 </div>
               ) : (
-                /* Line-Wise Continuous Scroll View */
-                <div className="space-y-6">
+                <div className="space-y-4">
                   {chapterIndex.map((item, idx) => {
                     const entry = readerPayload!.entries.find((e) => e.task.id === item.task.id)!;
                     return (
-                      <section
-                        key={item.task.id}
-                        className="rounded-xl border border-[#E8E0D5] bg-white overflow-hidden"
-                      >
-                        <div className="px-5 py-3.5 bg-[#FBF9F6] border-b border-[#E8E0D5] flex flex-wrap items-center justify-between gap-3">
+                      <section key={item.task.id} className="rounded-2xl border border-zinc-200/80 bg-white overflow-hidden">
+                        <div className="px-5 py-3 border-b border-zinc-100 flex items-center justify-between gap-2">
                           <div>
-                            <p className="text-xs text-slate-500 tabular-nums">
-                              {idx + 1}. {formatAcademicDate(item.task.academic_date)} ·{' '}
-                              {item.startPage === item.endPage
-                                ? `Page ${item.startPage}`
-                                : `Pages ${item.startPage}–${item.endPage}`}
+                            <p className="text-[11px] text-zinc-400 tabular-nums">
+                              {String(idx + 1).padStart(2, '0')} · {formatAcademicDate(item.task.academic_date)}
                             </p>
-                            <h3 className="text-base font-bold text-[#603132]">
-                              {item.task.title}
-                            </h3>
+                            <h3 className="text-sm font-bold text-zinc-900">{item.task.title}</h3>
                           </div>
                           <button
                             type="button"
                             disabled={downloadingPdf !== null}
                             onClick={() => handleDownloadTaskPdf(entry)}
-                            className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#603132] bg-white border border-[#E8E0D5] hover:bg-slate-50 rounded-lg disabled:opacity-50"
+                            className="h-8 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium text-zinc-700 border border-zinc-200 hover:bg-zinc-50 rounded-lg"
                           >
                             <FileDown className="w-3.5 h-3.5" />
-                            <span>Download Chapter PDF</span>
+                            <span>PDF</span>
                           </button>
                         </div>
-
-                        <div className="p-4 sm:p-5 space-y-5 bg-[#F7F4EE]">
+                        <div className="p-4 sm:p-6 bg-zinc-100/70 space-y-4">
                           {entry.pages.map((pg, pIdx) => {
                             const gPage = item.startPage + pIdx;
                             return (
-                              <div
-                                key={`${item.task.id}-${pg.slot_number}`}
-                                className="rounded-xl border border-[#E8E0D5] bg-white p-3 sm:p-4 space-y-2"
-                              >
-                                <div className="flex items-center justify-between text-xs text-slate-500">
-                                  <span className="font-bold text-[#603132]">
-                                    Page {gPage} of {readerPages.length}
-                                  </span>
-                                  <span>
-                                    {pg.contributor_name}
-                                    {pg.contributor_roll ? ` (Roll ${pg.contributor_roll})` : ''}
-                                  </span>
+                              <div key={`${item.task.id}-${pg.slot_number}`} className="rounded-xl bg-white p-3 shadow-sm">
+                                <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-2">
+                                  <span className="font-semibold text-zinc-700">Page {gPage}</span>
+                                  <span>{pg.contributor_name}</span>
                                 </div>
                                 {pg.signed_url ? (
                                   <button
@@ -1086,7 +1123,7 @@ export function DigitalNotebookView({
                                       setCurrentPageIndex(gPage - 1);
                                       setFullScreen(true);
                                     }}
-                                    className="w-full flex items-center justify-center bg-slate-50 rounded-lg p-2 cursor-zoom-in"
+                                    className="w-full flex items-center justify-center cursor-zoom-in"
                                   >
                                     <img
                                       src={pg.signed_url}
@@ -1097,9 +1134,7 @@ export function DigitalNotebookView({
                                     />
                                   </button>
                                 ) : (
-                                  <div className="py-10 text-center text-xs text-slate-400">
-                                    Image unavailable
-                                  </div>
+                                  <div className="py-10 text-center text-xs text-zinc-400">Image unavailable</div>
                                 )}
                               </div>
                             );
@@ -1115,110 +1150,143 @@ export function DigitalNotebookView({
         )
       ) : (
         /* =================================================================== */
-        /* MODE 2: OWNER REVIEW & CURATION (Hidden from regular students)      */
+        /* STUDIO MODE (Owner — Staged Reorder, Inline Upload & Edit)          */
         /* =================================================================== */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left: Subject Task List */}
-          <aside className="lg:col-span-4 rounded-xl border border-[#E8E0D5] bg-white overflow-hidden">
-            <div className="p-4 border-b border-[#F2ECE3] space-y-3">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Left: Chapters & Staged Chapter Order */}
+          <aside className="lg:col-span-4 rounded-2xl border border-zinc-200/80 bg-white overflow-hidden">
+            <div className="p-3 border-b border-zinc-100 space-y-2.5">
               <div className="flex items-center gap-2">
                 <div className="relative flex-1">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && loadTasksList()}
-                    placeholder="Search tasks to review..."
-                    className="w-full min-h-[38px] pl-8 pr-3 py-1.5 text-xs border border-[#E8E0D5] rounded-lg bg-[#FBF9F6] focus:outline-none focus:border-[#603132]"
+                    placeholder="Filter chapters..."
+                    className="w-full h-8 pl-8 pr-2.5 text-xs border border-zinc-200 rounded-lg bg-zinc-50 focus:outline-none focus:border-zinc-400"
                   />
                 </div>
                 <select
-                  aria-label="Filter tasks by curation status"
+                  aria-label="Filter status"
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
-                  className="min-h-[38px] px-2.5 py-1.5 text-xs border border-[#E8E0D5] rounded-lg bg-white focus:outline-none focus:border-[#603132]"
+                  className="h-8 px-2 text-xs border border-zinc-200 rounded-lg bg-white"
                 >
-                  <option value="">All states</option>
-                  <option value="awaiting_review">Awaiting review</option>
-                  <option value="in_progress">In curation</option>
+                  <option value="">All</option>
+                  <option value="awaiting_review">Review</option>
+                  <option value="in_progress">Draft</option>
                   <option value="finalised">Finalised</option>
                 </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickUploadMode(quickUploadMode === 'new' ? 'closed' : 'new');
+                    setQuickImages([]);
+                  }}
+                  className="h-8 px-2.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg inline-flex items-center gap-1 shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>New</span>
+                </button>
               </div>
+
+              {tasksDirty ? (
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5">
+                  <span className="text-[11px] font-medium text-amber-800">Unsaved chapter order</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftTasks(tasks);
+                        setTasksDirty(false);
+                      }}
+                      className="px-2 py-0.5 text-[11px] text-zinc-600 hover:text-zinc-900"
+                    >
+                      Reset
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingTaskOrder}
+                      onClick={saveChapterOrder}
+                      className="px-2.5 py-0.5 text-[11px] font-semibold bg-zinc-900 text-white rounded hover:bg-zinc-800 disabled:opacity-50"
+                    >
+                      {savingTaskOrder ? 'Saving…' : 'Save Order'}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             {loadingTasks ? (
-              <div className="p-4 space-y-3">
+              <div className="p-3 space-y-2">
                 {[1, 2, 3].map((i) => (
-                  <div key={i} className="h-16 rounded-lg bg-slate-100 animate-pulse" />
+                  <div key={i} className="h-14 rounded-xl bg-zinc-100 animate-pulse" />
                 ))}
               </div>
-            ) : tasks.length === 0 ? (
-              <div className="p-6 text-center space-y-3">
-                <p className="text-sm font-medium text-[#603132]">
-                  No tasks in {selectedSubject?.name || 'this subject'}
-                </p>
+            ) : draftTasks.length === 0 ? (
+              <div className="p-6 text-center space-y-2">
+                <p className="text-xs font-medium text-zinc-600">No chapters yet</p>
                 <button
                   type="button"
-                  onClick={() => onUploadForTask(selectedSubjectId, '', '')}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#603132] rounded-lg hover:bg-[#4A2526]"
+                  onClick={() => setQuickUploadMode('new')}
+                  className="h-8 inline-flex items-center gap-1 px-3 text-xs font-semibold text-white bg-zinc-900 rounded-lg"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  <span>Upload Work</span>
+                  <span>Create Chapter</span>
                 </button>
               </div>
             ) : (
-              <div className="divide-y divide-[#F2ECE3] max-h-[68vh] overflow-y-auto">
-                {tasks.map((t, tIdx) => {
+              <div className="divide-y divide-zinc-100 max-h-[68vh] overflow-y-auto">
+                {draftTasks.map((t, tIdx) => {
                   const active = t.id === selectedTaskId;
                   return (
                     <div
                       key={t.id}
-                      className={`p-3.5 transition-colors flex items-start gap-2 ${
-                        active ? 'bg-[#F5EFE6]' : 'hover:bg-slate-50'
+                      className={`px-3.5 py-3 flex items-center gap-2 transition-colors ${
+                        active ? 'bg-zinc-900 text-white' : 'hover:bg-zinc-50 text-zinc-800'
                       }`}
                     >
                       <button
                         type="button"
                         onClick={() => {
                           setEditingTaskDetails(false);
+                          setQuickUploadMode('closed');
                           setSelectedTaskId(t.id);
                         }}
                         className="flex-1 text-left min-w-0"
                       >
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
-                          <span>
-                            {tIdx + 1}. {formatAcademicDate(t.academic_date)}
-                          </span>
-                          <TaskStatusText status={t.status} />
+                        <div className="flex items-center justify-between gap-2 text-[11px] opacity-70 tabular-nums">
+                          <span>{String(tIdx + 1).padStart(2, '0')} · {formatAcademicDate(t.academic_date)}</span>
+                          <span className="capitalize">{t.status.replace('_', ' ')}</span>
                         </div>
-                        <p className="mt-1 text-sm font-semibold text-[#603132] leading-snug truncate">
-                          {t.title}
-                        </p>
-                        <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                          {t.selected_pages_count} selected · {t.submission_count}{' '}
-                          {t.submission_count === 1 ? 'upload' : 'uploads'}
-                          {t.missing_pages_count > 0 ? ` · ${t.missing_pages_count} missing` : ''}
+                        <p className="mt-0.5 text-xs font-semibold truncate">{t.title}</p>
+                        <p className="mt-0.5 text-[11px] opacity-70 tabular-nums">
+                          {t.selected_pages_count} ready · {t.submission_count} uploads
                         </p>
                       </button>
-
-                      {tasks.length > 1 ? (
-                        <div className="flex flex-col gap-1 shrink-0 pt-0.5">
+                      {draftTasks.length > 1 ? (
+                        <div className="flex flex-col gap-0.5 shrink-0">
                           <button
                             type="button"
-                            disabled={tIdx === 0 || reorderingTasks}
-                            onClick={() => handleMoveTaskOrder(tIdx, -1)}
+                            disabled={tIdx === 0 || savingTaskOrder}
+                            onClick={() => moveDraftTask(tIdx, -1)}
                             aria-label={`Move ${t.title} up`}
-                            className="h-6 w-6 inline-flex items-center justify-center rounded border border-[#E8E0D5] bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                            className={`h-5 w-5 inline-flex items-center justify-center rounded ${
+                              active ? 'hover:bg-white/15 text-white' : 'hover:bg-zinc-200 text-zinc-500'
+                            } disabled:opacity-25`}
                           >
                             <ArrowUp className="w-3 h-3" />
                           </button>
                           <button
                             type="button"
-                            disabled={tIdx === tasks.length - 1 || reorderingTasks}
-                            onClick={() => handleMoveTaskOrder(tIdx, 1)}
+                            disabled={tIdx === draftTasks.length - 1 || savingTaskOrder}
+                            onClick={() => moveDraftTask(tIdx, 1)}
                             aria-label={`Move ${t.title} down`}
-                            className="h-6 w-6 inline-flex items-center justify-center rounded border border-[#E8E0D5] bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                            className={`h-5 w-5 inline-flex items-center justify-center rounded ${
+                              active ? 'hover:bg-white/15 text-white' : 'hover:bg-zinc-200 text-zinc-500'
+                            } disabled:opacity-25`}
                           >
                             <ArrowDown className="w-3 h-3" />
                           </button>
@@ -1231,101 +1299,204 @@ export function DigitalNotebookView({
             )}
           </aside>
 
-          {/* Right: Owner Slot-by-Slot Curation */}
-          <div className="lg:col-span-8 space-y-5">
+          {/* Right: Studio Workspace */}
+          <div className="lg:col-span-8 space-y-4">
+            {/* Inline Quick Uploader (New Chapter OR Existing Chapter) */}
+            {quickUploadMode !== 'closed' ? (
+              <form
+                onSubmit={handleQuickUploadSubmit}
+                className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-3 shadow-sm"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-700">
+                    {quickUploadMode === 'new'
+                      ? `New Chapter · ${selectedSubject?.name || ''}`
+                      : `Upload Pages → ${taskDetail?.title || ''}`}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setQuickUploadMode('closed')}
+                    className="text-zinc-400 hover:text-zinc-700"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {quickUploadMode === 'new' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      value={quickTitle}
+                      onChange={(e) => setQuickTitle(e.target.value)}
+                      placeholder="Chapter / Task title *"
+                      className="sm:col-span-2 h-9 px-3 text-xs border border-zinc-200 rounded-lg bg-zinc-50"
+                    />
+                    <input
+                      type="date"
+                      required
+                      value={quickDate}
+                      onChange={(e) => setQuickDate(e.target.value)}
+                      className="h-9 px-3 text-xs border border-zinc-200 rounded-lg bg-zinc-50"
+                    />
+                  </div>
+                ) : null}
+
+                <div
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    handleQuickFilesSelected(e.dataTransfer.files);
+                  }}
+                  onClick={() => quickFileInputRef.current?.click()}
+                  className="rounded-xl border-2 border-dashed border-zinc-200 hover:border-zinc-400 bg-zinc-50/60 p-4 text-center cursor-pointer transition-colors"
+                >
+                  <input
+                    ref={quickFileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => handleQuickFilesSelected(e.target.files)}
+                  />
+                  <Upload className="w-5 h-5 text-zinc-400 mx-auto mb-1" />
+                  <p className="text-xs font-medium text-zinc-600">
+                    Drop photos here or click to select (auto-compressed)
+                  </p>
+                </div>
+
+                {quickImages.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {quickImages.map((img, idx) => (
+                      <div key={img.id} className="relative w-20 rounded-lg border border-zinc-200 p-1 bg-white">
+                        <img
+                          src={img.previewUrl}
+                          alt={`Upload ${idx + 1}`}
+                          style={{ transform: `rotate(${img.rotation}deg)` }}
+                          className="h-16 w-full object-contain rounded"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setQuickImages((prev) => prev.filter((item) => item.id !== img.id))
+                          }
+                          className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-zinc-900 text-white flex items-center justify-center text-[10px]"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+
+                <div className="flex items-center justify-between gap-2">
+                  {quickUploading ? (
+                    <span className="text-xs text-zinc-500 tabular-nums">
+                      Uploading {quickProgress}%…
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-zinc-400">
+                      {quickImages.length} {quickImages.length === 1 ? 'photo' : 'photos'} ready
+                    </span>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={quickUploading || quickImages.length === 0}
+                    className="h-8 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg disabled:opacity-45"
+                  >
+                    {quickUploading ? 'Uploading…' : 'Upload Now'}
+                  </button>
+                </div>
+              </form>
+            ) : null}
+
             {loadingDetail ? (
-              <div className="rounded-xl border border-[#E8E0D5] bg-white p-8 animate-pulse space-y-4">
-                <div className="h-6 w-2/3 bg-slate-200 rounded" />
-                <div className="h-64 w-full bg-slate-100 rounded-xl" />
+              <div className="rounded-2xl border border-zinc-200 bg-white p-8 animate-pulse space-y-4">
+                <div className="h-5 w-1/2 bg-zinc-200 rounded" />
+                <div className="h-60 w-full bg-zinc-100 rounded-xl" />
               </div>
             ) : !taskDetail ? (
               <EmptyState
                 icon={<BookOpen className="w-5 h-5" />}
-                title="Select a task to review its pages"
-                description="Choose a Class 5 subject and task from the list to select student photos, rotate pages, and finalise the task for the Digital Notebook."
+                title="Select a chapter"
+                description="Choose a chapter on the left or create a new one."
               />
             ) : (
               <>
-                <div className="rounded-xl border border-[#E8E0D5] bg-white p-5 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
-                        <span className="font-medium text-[#603132]">{taskDetail.subject_name}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">
-                          {formatAcademicDate(taskDetail.academic_date, { includeWeekday: true })}
-                        </span>
-                        <span aria-hidden="true">·</span>
+                {/* Compact Task Header Bar */}
+                <div className="rounded-2xl border border-zinc-200/80 bg-white p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-[11px] text-zinc-500 tabular-nums">
+                        <span>{formatAcademicDate(taskDetail.academic_date, { includeWeekday: true })}</span>
+                        <span>·</span>
                         <TaskStatusText status={taskDetail.status} />
                       </div>
-                      <h2 className="text-xl font-bold text-[#603132]">{taskDetail.title}</h2>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
-                        {taskDetail.chapter ? <span>Chapter: {taskDetail.chapter}</span> : null}
-                        {taskDetail.exercise ? <span>· Exercise: {taskDetail.exercise}</span> : null}
-                        {taskDetail.page_numbers ? (
-                          <span>· Book Pg: {taskDetail.page_numbers}</span>
-                        ) : null}
-                        {taskDetail.question_numbers ? (
-                          <span>· Qs: {taskDetail.question_numbers}</span>
-                        ) : null}
-                      </div>
+                      <h2 className="text-lg font-bold text-zinc-900 truncate mt-0.5">
+                        {taskDetail.title}
+                      </h2>
+                      {(taskDetail.chapter || taskDetail.exercise || taskDetail.page_numbers || taskDetail.question_numbers) ? (
+                        <p className="text-xs text-zinc-500 truncate mt-0.5">
+                          {[
+                            taskDetail.chapter,
+                            taskDetail.exercise,
+                            taskDetail.page_numbers ? `Pg ${taskDetail.page_numbers}` : null,
+                            taskDetail.question_numbers ? `Q ${taskDetail.question_numbers}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      ) : null}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={openTaskEditor}
-                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#603132] border border-[#E8E0D5] hover:bg-[#FBF9F6] rounded-lg whitespace-nowrap"
+                        className="h-8 inline-flex items-center gap-1 px-2.5 text-xs font-medium text-zinc-700 border border-zinc-200 hover:bg-zinc-50 rounded-lg"
                       >
                         <Pencil className="w-3.5 h-3.5" />
-                        <span>Edit Details</span>
+                        <span>Edit</span>
                       </button>
-
                       <button
                         type="button"
                         onClick={() => {
                           loadReaderNotebook(selectedSubjectId, taskDetail.id);
                           setViewMode('reader');
                         }}
-                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-[#E8E0D5] hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                        className="h-8 inline-flex items-center gap-1 px-2.5 text-xs font-medium text-zinc-700 border border-zinc-200 hover:bg-zinc-50 rounded-lg"
                       >
                         <Eye className="w-3.5 h-3.5" />
-                        <span>Live Preview</span>
+                        <span>Preview</span>
                       </button>
-
                       <button
                         type="button"
-                        onClick={() =>
-                          onUploadForTask(
-                            taskDetail.subject_id,
-                            taskDetail.id,
-                            taskDetail.academic_date
-                          )
-                        }
-                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-[#E8E0D5] hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                        onClick={() => {
+                          setQuickUploadMode(quickUploadMode === 'existing' ? 'closed' : 'existing');
+                          setQuickImages([]);
+                        }}
+                        className="h-8 inline-flex items-center gap-1 px-2.5 text-xs font-medium text-zinc-700 border border-zinc-200 hover:bg-zinc-50 rounded-lg"
                       >
                         <Upload className="w-3.5 h-3.5" />
-                        <span>Add Submission</span>
+                        <span>+ Upload</span>
                       </button>
-
                       <button
                         type="button"
                         onClick={handleAddMissingSlot}
-                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-[#E8E0D5] hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                        className="h-8 inline-flex items-center gap-1 px-2.5 text-xs font-medium text-zinc-700 border border-zinc-200 hover:bg-zinc-50 rounded-lg"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        <span>Add Page Slot</span>
+                        <span>Slot</span>
                       </button>
-
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteTask(true)}
-                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 border border-red-200 hover:bg-red-50 rounded-lg whitespace-nowrap"
+                        aria-label="Delete chapter"
+                        className="h-8 w-8 inline-flex items-center justify-center text-red-600 border border-red-200 hover:bg-red-50 rounded-lg"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete</span>
                       </button>
-
                       <button
                         type="button"
                         disabled={
@@ -1338,165 +1509,156 @@ export function DigitalNotebookView({
                             ? finalisationCheck.reason
                             : undefined
                         }
-                        className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap disabled:opacity-45 ${
+                        className={`h-8 inline-flex items-center gap-1 px-3 text-xs font-semibold rounded-lg disabled:opacity-45 ${
                           taskDetail.status === 'finalised'
-                            ? 'text-slate-700 bg-slate-100 hover:bg-slate-200'
+                            ? 'text-zinc-700 bg-zinc-100 hover:bg-zinc-200'
                             : 'text-white bg-[#128807] hover:bg-[#0E6E05]'
                         }`}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>
-                          {taskDetail.status === 'finalised' ? 'Reopen Task' : 'Finalise Task'}
-                        </span>
+                        <span>{taskDetail.status === 'finalised' ? 'Reopen' : 'Finalise'}</span>
                       </button>
                     </div>
                   </div>
 
-                  {taskDetail.status !== 'finalised' &&
-                  finalisationCheck &&
-                  !finalisationCheck.canFinalise ? (
-                    <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                      {finalisationCheck.reason}
-                    </p>
-                  ) : null}
-
                   {editingTaskDetails ? (
                     <form
                       onSubmit={handleSaveTaskDetails}
-                      className="rounded-xl border border-[#E8E0D5] bg-[#FBF9F6] p-4 space-y-3"
+                      className="rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 space-y-3"
                     >
-                      <div className="flex items-center justify-between">
-                        <p className="text-xs font-bold text-[#603132]">Edit Task Details</p>
-                        <button
-                          type="button"
-                          onClick={() => setEditingTaskDetails(false)}
-                          className="text-xs text-slate-500 hover:text-slate-800"
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                        <input
+                          type="text"
+                          required
+                          minLength={2}
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          placeholder="Title *"
+                          className="sm:col-span-2 h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
+                        />
+                        <input
+                          type="date"
+                          required
+                          value={editDate}
+                          onChange={(e) => setEditDate(e.target.value)}
+                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
+                        />
+                        <select
+                          value={editSubjectId}
+                          onChange={(e) => setEditSubjectId(e.target.value)}
+                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
                         >
-                          Cancel
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-                        <label className="font-medium text-slate-700 sm:col-span-2">
-                          Task Title *
-                          <input
-                            type="text"
-                            required
-                            minLength={2}
-                            value={editTitle}
-                            onChange={(e) => setEditTitle(e.target.value)}
-                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
-                          />
-                        </label>
-                        <label className="font-medium text-slate-700">
-                          Academic Date *
-                          <input
-                            type="date"
-                            required
-                            value={editDate}
-                            onChange={(e) => setEditDate(e.target.value)}
-                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
-                          />
-                        </label>
-                        <label className="font-medium text-slate-700">
-                          Subject *
-                          <select
-                            value={editSubjectId}
-                            onChange={(e) => setEditSubjectId(e.target.value)}
-                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
-                          >
-                            {subjects.map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <label className="font-medium text-slate-700">
-                          Chapter
-                          <input
-                            type="text"
-                            value={editChapter}
-                            onChange={(e) => setEditChapter(e.target.value)}
-                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
-                          />
-                        </label>
-                        <label className="font-medium text-slate-700">
-                          Exercise
-                          <input
-                            type="text"
-                            value={editExercise}
-                            onChange={(e) => setEditExercise(e.target.value)}
-                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
-                          />
-                        </label>
-                        <label className="font-medium text-slate-700">
-                          Book Pages
-                          <input
-                            type="text"
-                            value={editPages}
-                            onChange={(e) => setEditPages(e.target.value)}
-                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
-                          />
-                        </label>
-                        <label className="font-medium text-slate-700">
-                          Questions
-                          <input
-                            type="text"
-                            value={editQuestions}
-                            onChange={(e) => setEditQuestions(e.target.value)}
-                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
-                          />
-                        </label>
-                        <label className="font-medium text-slate-700 sm:col-span-2 lg:col-span-3">
-                          Instructions
-                          <input
-                            type="text"
-                            value={editInstructions}
-                            onChange={(e) => setEditInstructions(e.target.value)}
-                            className="mt-1 w-full min-h-[36px] px-3 py-1.5 border border-[#E8E0D5] rounded-lg bg-white"
-                          />
-                        </label>
+                          {subjects.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          value={editChapter}
+                          onChange={(e) => setEditChapter(e.target.value)}
+                          placeholder="Chapter"
+                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
+                        />
+                        <input
+                          type="text"
+                          value={editExercise}
+                          onChange={(e) => setEditExercise(e.target.value)}
+                          placeholder="Exercise"
+                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
+                        />
+                        <input
+                          type="text"
+                          value={editPages}
+                          onChange={(e) => setEditPages(e.target.value)}
+                          placeholder="Book Pages"
+                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
+                        />
+                        <input
+                          type="text"
+                          value={editQuestions}
+                          onChange={(e) => setEditQuestions(e.target.value)}
+                          placeholder="Questions"
+                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
+                        />
+                        <input
+                          type="text"
+                          value={editInstructions}
+                          onChange={(e) => setEditInstructions(e.target.value)}
+                          placeholder="Instructions"
+                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
+                        />
                       </div>
                       <div className="flex justify-end gap-2">
                         <button
+                          type="button"
+                          onClick={() => setEditingTaskDetails(false)}
+                          className="h-7 px-3 text-xs text-zinc-600 hover:text-zinc-900"
+                        >
+                          Cancel
+                        </button>
+                        <button
                           type="submit"
                           disabled={savingTaskDetails}
-                          className="min-h-[36px] px-4 py-1.5 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg disabled:opacity-50"
+                          className="h-7 px-3.5 text-xs font-semibold text-white bg-zinc-900 rounded-lg disabled:opacity-50"
                         >
-                          {savingTaskDetails ? 'Saving…' : 'Save Details'}
+                          {savingTaskDetails ? 'Saving…' : 'Save'}
                         </button>
                       </div>
                     </form>
                   ) : null}
                 </div>
 
-                {/* Live Drag & Drop Page Order Strip */}
-                {(taskDetail.selections?.length ?? 0) > 1 ? (
-                  <div className="rounded-xl border border-[#E8E0D5] bg-[#FBF9F6] p-4 space-y-2.5">
+                {/* Staged Page Order Strip (Zero-Error Bulk Save!) */}
+                {draftSelections.length > 1 ? (
+                  <div className="rounded-2xl border border-zinc-200/80 bg-white p-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <GripVertical className="w-4 h-4 text-[#603132]" />
-                        <p className="text-xs font-bold text-[#603132]">
-                          Live Drag &amp; Drop Page Order
-                        </p>
+                        <GripVertical className="w-4 h-4 text-zinc-400" />
+                        <span className="text-xs font-bold text-zinc-800">Page Order</span>
                       </div>
-                      <span className="text-[11px] text-slate-500">
-                        {reorderingLive
-                          ? 'Saving new page order…'
-                          : 'Drag any page tile to reorder Page 1, 2, 3… live'}
-                      </span>
+
+                      {slotsDirty ? (
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-medium text-amber-700">Unsaved order</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDraftSelections(taskDetail.selections ?? []);
+                              setSlotsDirty(false);
+                            }}
+                            className="h-7 px-2.5 text-xs font-medium text-zinc-600 border border-zinc-200 rounded-lg hover:bg-zinc-50"
+                          >
+                            Reset
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingSlotOrder}
+                            onClick={savePageOrder}
+                            className="h-7 inline-flex items-center gap-1 px-3 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg disabled:opacity-50"
+                          >
+                            <Save className="w-3 h-3" />
+                            <span>{savingSlotOrder ? 'Saving…' : 'Save Order'}</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-zinc-400 inline-flex items-center gap-1">
+                          <Check className="w-3 h-3 text-emerald-600" />
+                          <span>Synced</span>
+                        </span>
+                      )}
                     </div>
 
-                    <div className="flex flex-wrap gap-2.5">
-                      {(taskDetail.selections ?? []).map((slot, tileIdx) => {
+                    <div className="flex flex-wrap gap-2">
+                      {draftSelections.map((slot, tileIdx) => {
                         const selPage = slot.selected_page;
                         const isDragging = draggedSlotId === slot.id;
                         const isOver = dragOverSlotId === slot.id && draggedSlotId !== slot.id;
-                        const totalSlots = taskDetail.selections?.length ?? 1;
                         return (
                           <div
-                            key={`drag-tile-${slot.id}`}
-                            draggable={!reorderingLive}
+                            key={`tile-${slot.id}`}
+                            draggable={!savingSlotOrder}
                             onDragStart={(e) => {
                               setDraggedSlotId(slot.id);
                               e.dataTransfer.effectAllowed = 'move';
@@ -1504,37 +1666,50 @@ export function DigitalNotebookView({
                             }}
                             onDragOver={(e) => {
                               e.preventDefault();
-                              e.dataTransfer.dropEffect = 'move';
                               if (dragOverSlotId !== slot.id) setDragOverSlotId(slot.id);
-                            }}
-                            onDragLeave={() => {
-                              if (dragOverSlotId === slot.id) setDragOverSlotId(null);
                             }}
                             onDrop={(e) => {
                               e.preventDefault();
-                              handleDropOnSlot(slot.id);
+                              handleDraftDrop(slot.id);
                             }}
                             onDragEnd={() => {
                               setDraggedSlotId(null);
                               setDragOverSlotId(null);
                             }}
-                            className={`w-28 rounded-lg border bg-white p-1.5 cursor-grab active:cursor-grabbing select-none transition-all space-y-1.5 ${
+                            className={`w-28 rounded-xl border bg-zinc-50/70 p-2 cursor-grab active:cursor-grabbing select-none transition-all space-y-1.5 ${
                               isDragging
-                                ? 'opacity-45 border-dashed border-[#603132]'
+                                ? 'opacity-40 border-dashed border-zinc-400'
                                 : isOver
-                                ? 'border-2 border-[#128807] ring-2 ring-[#128807]/20 scale-[1.03]'
-                                : 'border-[#E8E0D5] hover:border-[#603132]'
+                                ? 'border-2 border-zinc-900 scale-[1.03]'
+                                : 'border-zinc-200 hover:border-zinc-400'
                             }`}
                           >
-                            <div className="flex items-center justify-between text-[11px] font-bold text-[#603132]">
-                              <span>Pg {slot.slot_number}</span>
-                              <GripVertical className="w-3 h-3 text-slate-400" />
+                            <div className="flex items-center justify-between text-[11px] font-bold text-zinc-800">
+                              <span>Pg {tileIdx + 1}</span>
+                              <div className="flex items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  disabled={tileIdx === 0}
+                                  onClick={() => moveDraftSlotToIndex(tileIdx, tileIdx - 1)}
+                                  className="h-4 w-4 inline-flex items-center justify-center rounded hover:bg-zinc-200 disabled:opacity-25"
+                                >
+                                  <ArrowLeft className="w-2.5 h-2.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={tileIdx === draftSelections.length - 1}
+                                  onClick={() => moveDraftSlotToIndex(tileIdx, tileIdx + 1)}
+                                  className="h-4 w-4 inline-flex items-center justify-center rounded hover:bg-zinc-200 disabled:opacity-25"
+                                >
+                                  <ArrowRight className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
                             </div>
-                            <div className="h-14 rounded bg-slate-50 border border-[#F2ECE3] flex items-center justify-center overflow-hidden">
+                            <div className="h-14 rounded-lg bg-white border border-zinc-100 flex items-center justify-center overflow-hidden">
                               {selPage?.signed_url ? (
                                 <img
                                   src={selPage.signed_url}
-                                  alt={`Page ${slot.slot_number}`}
+                                  alt={`Page ${tileIdx + 1}`}
                                   referrerPolicy="no-referrer"
                                   style={{
                                     transform: `rotate(${slot.rotation_override || selPage.rotation || 0}deg)`,
@@ -1542,21 +1717,20 @@ export function DigitalNotebookView({
                                   className="max-h-full max-w-full object-contain pointer-events-none"
                                 />
                               ) : (
-                                <span className="text-[10px] text-slate-400">
+                                <span className="text-[10px] text-zinc-400">
                                   {slot.slot_status === 'missing' ? 'Missing' : 'Empty'}
                                 </span>
                               )}
                             </div>
                             <select
-                              aria-label={`Change page number for Pg ${slot.slot_number}`}
-                              disabled={reorderingLive}
-                              value={slot.slot_number}
-                              onChange={(e) => handleMoveSlotToNumber(tileIdx, Number(e.target.value))}
-                              className="w-full px-1.5 py-1 text-[11px] font-semibold text-[#603132] bg-[#FBF9F6] border border-[#E8E0D5] rounded cursor-pointer"
+                              aria-label={`Set page number for Pg ${tileIdx + 1}`}
+                              value={tileIdx + 1}
+                              onChange={(e) => moveDraftSlotToIndex(tileIdx, Number(e.target.value) - 1)}
+                              className="w-full px-1.5 py-1 text-[11px] font-medium text-zinc-700 bg-white border border-zinc-200 rounded-md cursor-pointer"
                             >
-                              {Array.from({ length: totalSlots }, (_, n) => n + 1).map((num) => (
-                                <option key={num} value={num}>
-                                  Move → Pg {num}
+                              {draftSelections.map((_, n) => (
+                                <option key={n + 1} value={n + 1}>
+                                  → Pg {n + 1}
                                 </option>
                               ))}
                             </select>
@@ -1567,99 +1741,40 @@ export function DigitalNotebookView({
                   </div>
                 ) : null}
 
-                {/* Numbered Page Slots */}
-                <div className="space-y-5">
-                  {(taskDetail.selections ?? []).map((slot, slotIdx) => {
+                {/* Page Slot Cards */}
+                <div className="space-y-4">
+                  {draftSelections.map((slot, slotIdx) => {
                     const selPage = slot.selected_page;
                     const effectiveRot = slot.rotation_override || selPage?.rotation || 0;
                     const historyOpen = Boolean(expandedHistorySlots[slot.id]);
-                    const isBusy = busySlot === slot.id || reorderingLive;
-                    const isOverCard = dragOverSlotId === slot.id && draggedSlotId !== slot.id;
+                    const isBusy = busySlot === slot.id || savingSlotOrder;
 
                     return (
                       <section
                         key={slot.id}
-                        aria-label={`Notebook Page ${slot.slot_number}`}
-                        draggable={!reorderingLive}
-                        onDragStart={(e) => {
-                          setDraggedSlotId(slot.id);
-                          e.dataTransfer.effectAllowed = 'move';
-                          e.dataTransfer.setData('text/plain', slot.id);
-                        }}
-                        onDragOver={(e) => {
-                          e.preventDefault();
-                          if (dragOverSlotId !== slot.id) setDragOverSlotId(slot.id);
-                        }}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          handleDropOnSlot(slot.id);
-                        }}
-                        onDragEnd={() => {
-                          setDraggedSlotId(null);
-                          setDragOverSlotId(null);
-                        }}
-                        className={`rounded-xl border bg-white overflow-hidden transition-all ${
-                          isOverCard
-                            ? 'border-2 border-[#128807] ring-2 ring-[#128807]/20'
-                            : 'border-[#E8E0D5]'
-                        }`}
+                        aria-label={`Notebook Page ${slotIdx + 1}`}
+                        className="rounded-2xl border border-zinc-200/80 bg-white overflow-hidden"
                       >
-                        <div className="px-5 py-3.5 bg-slate-50/70 border-b border-[#F2ECE3] flex flex-wrap items-center justify-between gap-3 cursor-grab active:cursor-grabbing">
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                            <GripVertical className="w-4 h-4 text-slate-400" />
-                            <h3 className="text-sm font-bold text-[#603132] tabular-nums">
-                              Page {slot.slot_number}
-                            </h3>
+                        <div className="px-4 py-3 bg-zinc-50/70 border-b border-zinc-100 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <span className="text-xs font-bold text-zinc-900 tabular-nums">
+                              Page {slotIdx + 1}
+                            </span>
                             <SlotStatusIndicator status={slot.slot_status} />
                             {!slot.include_in_compilation ? (
-                              <span className="text-xs text-slate-500">· Excluded from PDF</span>
+                              <span className="text-[11px] text-zinc-400">· Excluded</span>
                             ) : null}
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {(taskDetail.selections?.length ?? 0) > 1 ? (
-                              <select
-                                aria-label={`Move Page ${slot.slot_number} to page number`}
-                                disabled={isBusy}
-                                value={slot.slot_number}
-                                onChange={(e) => handleMoveSlotToNumber(slotIdx, Number(e.target.value))}
-                                className="min-h-[34px] px-2 py-1 text-xs font-semibold text-[#603132] bg-white border border-[#E8E0D5] rounded-lg cursor-pointer"
-                              >
-                                {Array.from({ length: taskDetail.selections?.length ?? 1 }, (_, n) => n + 1).map((num) => (
-                                  <option key={num} value={num}>
-                                    Page {num}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : null}
-                            <button
-                              type="button"
-                              disabled={slotIdx === 0 || isBusy}
-                              onClick={() => handleReorderSlot(slotIdx, -1)}
-                              aria-label={`Move Page ${slot.slot_number} up`}
-                              className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-[#E8E0D5] bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-35"
-                            >
-                              <ArrowUp className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={
-                                slotIdx === (taskDetail.selections?.length ?? 1) - 1 || isBusy
-                              }
-                              onClick={() => handleReorderSlot(slotIdx, 1)}
-                              aria-label={`Move Page ${slot.slot_number} down`}
-                              className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-[#E8E0D5] bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-35"
-                            >
-                              <ArrowDown className="w-3.5 h-3.5" />
-                            </button>
+                          <div className="flex flex-wrap items-center gap-1">
                             {selPage ? (
                               <button
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => handleRotateSlot(slot, 90)}
-                                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-[#E8E0D5] bg-white rounded-lg text-slate-700 hover:bg-slate-50"
+                                className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-700 hover:bg-zinc-50"
                               >
-                                <RotateCw className="w-3.5 h-3.5" />
+                                <RotateCw className="w-3 h-3" />
                                 <span>Rotate</span>
                               </button>
                             ) : null}
@@ -1667,16 +1782,16 @@ export function DigitalNotebookView({
                               type="button"
                               disabled={isBusy}
                               onClick={() => handleToggleExcludeSlot(slot)}
-                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-[#E8E0D5] bg-white rounded-lg text-slate-700 hover:bg-slate-50"
+                              className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-700 hover:bg-zinc-50"
                             >
                               {slot.include_in_compilation ? (
                                 <>
-                                  <EyeOff className="w-3.5 h-3.5" />
+                                  <EyeOff className="w-3 h-3" />
                                   <span>Exclude</span>
                                 </>
                               ) : (
                                 <>
-                                  <Eye className="w-3.5 h-3.5" />
+                                  <Eye className="w-3 h-3" />
                                   <span>Include</span>
                                 </>
                               )}
@@ -1685,19 +1800,19 @@ export function DigitalNotebookView({
                               type="button"
                               disabled={isBusy}
                               onClick={() => handleMarkMissing(slot)}
-                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-amber-200 bg-amber-50 rounded-lg text-amber-800 hover:bg-amber-100"
+                              className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-amber-200 bg-amber-50 rounded-md text-amber-800 hover:bg-amber-100"
                             >
-                              <AlertTriangle className="w-3.5 h-3.5" />
-                              <span>Mark Missing</span>
+                              <AlertTriangle className="w-3 h-3" />
+                              <span>Missing</span>
                             </button>
                             <button
                               type="button"
                               disabled={isBusy}
                               onClick={() => openImportPicker(slot, false)}
-                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-[#E8E0D5] bg-white rounded-lg text-[#603132] hover:bg-[#FBF9F6]"
+                              className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-800 hover:bg-zinc-50"
                             >
-                              <FolderSearch className="w-3.5 h-3.5" />
-                              <span>Pick Other Upload</span>
+                              <FolderSearch className="w-3 h-3" />
+                              <span>Pick Upload</span>
                             </button>
                             <button
                               type="button"
@@ -1707,24 +1822,21 @@ export function DigitalNotebookView({
                                   [slot.id]: !prev[slot.id],
                                 }))
                               }
-                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-[#E8E0D5] bg-white rounded-lg text-slate-700 hover:bg-slate-50"
+                              className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-600 hover:bg-zinc-50"
                             >
-                              <History className="w-3.5 h-3.5" />
-                              <span>History ({slot.version_history?.length ?? 0})</span>
+                              <History className="w-3 h-3" />
+                              <span>{slot.version_history?.length ?? 0}</span>
                             </button>
                           </div>
                         </div>
 
-                        <div className="p-5 space-y-5">
+                        <div className="p-4 space-y-4">
                           {selPage ? (
-                            <div className="space-y-2.5">
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between text-[11px] text-zinc-500">
                                 <span>
-                                  Selected page by{' '}
-                                  <strong className="text-[#603132]">
-                                    {selPage.contributor_name} (Roll {selPage.contributor_roll})
-                                  </strong>{' '}
-                                  · {selPage.submitted_at ? formatIstTimestamp(selPage.submitted_at) : ''}
+                                  <strong className="text-zinc-800">{selPage.contributor_name}</strong>{' '}
+                                  (Roll {selPage.contributor_roll})
                                 </span>
                                 <button
                                   type="button"
@@ -1737,184 +1849,142 @@ export function DigitalNotebookView({
                                       contributorName: selPage.contributor_name || 'Student',
                                     })
                                   }
-                                  className="inline-flex items-center gap-1 text-slate-500 hover:text-red-700"
+                                  className="inline-flex items-center gap-1 hover:text-red-600"
                                 >
                                   <Flag className="w-3 h-3" />
                                   <span>Report</span>
                                 </button>
                               </div>
-
                               <button
                                 type="button"
                                 onClick={() =>
                                   setLightbox({
                                     url: selPage.signed_url || '',
-                                    title: `${taskDetail.title} — Selected Page ${slot.slot_number}`,
-                                    subtitle: `Photo by ${selPage.contributor_name} (Roll ${selPage.contributor_roll})`,
+                                    title: `${taskDetail.title} — Page ${slotIdx + 1}`,
+                                    subtitle: `${selPage.contributor_name} (Roll ${selPage.contributor_roll})`,
                                     rot: effectiveRot,
                                   })
                                 }
-                                className="w-full rounded-xl border border-[#E8E0D5] bg-slate-50 p-3 flex items-center justify-center hover:border-[#603132] transition-colors"
+                                className="w-full rounded-xl border border-zinc-200 bg-zinc-50 p-3 flex items-center justify-center hover:border-zinc-400 transition-colors"
                               >
                                 {selPage.signed_url ? (
                                   <img
                                     src={selPage.signed_url}
-                                    alt={`${taskDetail.title} selected page ${slot.slot_number}`}
+                                    alt={`${taskDetail.title} page ${slotIdx + 1}`}
                                     referrerPolicy="no-referrer"
                                     style={{ transform: `rotate(${effectiveRot}deg)` }}
-                                    className="max-h-[460px] max-w-full object-contain rounded"
+                                    className="max-h-[420px] max-w-full object-contain rounded"
                                   />
                                 ) : (
-                                  <div className="py-12 px-4 text-center text-xs text-slate-500">
-                                    Stored image file is missing from archive storage.
-                                  </div>
+                                  <span className="py-10 text-xs text-zinc-400">Image unavailable</span>
                                 )}
                               </button>
                             </div>
                           ) : (
-                            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/80 p-6 text-center space-y-2">
-                              <AlertTriangle className="w-5 h-5 text-amber-600 mx-auto" />
-                              <p className="text-sm font-semibold text-[#603132]">
-                                No page selected yet for Page {slot.slot_number}
+                            <div className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50 p-5 text-center space-y-2">
+                              <p className="text-xs font-semibold text-zinc-700">
+                                Empty Page {slotIdx + 1}
                               </p>
-                              <p className="text-xs text-slate-500 max-w-md mx-auto">
-                                {slot.alternatives.length > 0
-                                  ? 'Choose the clearest student-uploaded image from the alternatives below, or pick a photo from another task.'
-                                  : 'No student has uploaded a photo directly to this slot yet. You can import a photo from any other upload in this subject.'}
-                              </p>
-                              <div className="pt-1">
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => openImportPicker(slot, false)}
-                                  className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg"
-                                >
-                                  <FolderSearch className="w-3.5 h-3.5" />
-                                  <span>Pick Photo from Other Uploads</span>
-                                </button>
-                              </div>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => openImportPicker(slot, false)}
+                                className="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg"
+                              >
+                                <FolderSearch className="w-3.5 h-3.5" />
+                                <span>Pick from Uploads</span>
+                              </button>
                             </div>
                           )}
 
                           {slot.alternatives.length > 0 ? (
-                            <div className="space-y-2.5">
-                              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                                Available Student Uploads ({slot.alternatives.length})
-                              </p>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                                {slot.alternatives.map((alt) => {
-                                  const isSelected = selPage?.id === alt.id;
-                                  return (
-                                    <div
-                                      key={alt.id}
-                                      className={`rounded-xl border p-3 flex flex-col gap-2.5 ${
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                              {slot.alternatives.map((alt) => {
+                                const isSelected = selPage?.id === alt.id;
+                                return (
+                                  <div
+                                    key={alt.id}
+                                    className={`rounded-xl border p-2 flex flex-col gap-2 ${
+                                      isSelected
+                                        ? 'border-emerald-600 bg-emerald-50/40'
+                                        : 'border-zinc-200 bg-white'
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setLightbox({
+                                          url: alt.signed_url || '',
+                                          title: `${taskDetail.title} — Pg ${alt.page_number}`,
+                                          subtitle: `${alt.contributor_name} (Roll ${alt.contributor_roll})`,
+                                          rot: alt.rotation,
+                                        })
+                                      }
+                                      className="aspect-[4/3] rounded-lg bg-zinc-50 overflow-hidden flex items-center justify-center"
+                                    >
+                                      {alt.signed_url ? (
+                                        <img
+                                          src={alt.signed_url}
+                                          alt={`Pg ${alt.page_number}`}
+                                          referrerPolicy="no-referrer"
+                                          style={{ transform: `rotate(${alt.rotation}deg)` }}
+                                          className="max-h-full max-w-full object-contain"
+                                        />
+                                      ) : (
+                                        <span className="text-[10px] text-zinc-400">Unavailable</span>
+                                      )}
+                                    </button>
+                                    <div className="text-[11px] truncate text-zinc-600">
+                                      {alt.contributor_name} · Pg {alt.page_number}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy || isSelected}
+                                      onClick={() =>
+                                        handleSelectSlot(slot, alt, selPage ? 'replace' : 'select')
+                                      }
+                                      className={`mt-auto h-7 w-full text-[11px] font-semibold rounded-md ${
                                         isSelected
-                                          ? 'border-[#128807] bg-emerald-50/40'
-                                          : 'border-[#E8E0D5] bg-white'
+                                          ? 'bg-emerald-600 text-white'
+                                          : 'bg-zinc-900 text-white hover:bg-zinc-800'
                                       }`}
                                     >
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setLightbox({
-                                            url: alt.signed_url || '',
-                                            title: `${taskDetail.title} — Alternative Pg ${alt.page_number}`,
-                                            subtitle: `${alt.contributor_name} (Roll ${alt.contributor_roll})`,
-                                            rot: alt.rotation,
-                                          })
-                                        }
-                                        className="aspect-[4/3] rounded-lg bg-slate-50 border border-[#E8E0D5] overflow-hidden flex items-center justify-center"
-                                      >
-                                        {alt.signed_url ? (
-                                          <img
-                                            src={alt.signed_url}
-                                            alt={`Alternative page ${alt.page_number} by ${alt.contributor_name}`}
-                                            referrerPolicy="no-referrer"
-                                            style={{ transform: `rotate(${alt.rotation}deg)` }}
-                                            className="max-h-full max-w-full object-contain"
-                                          />
-                                        ) : (
-                                          <span className="text-[11px] text-slate-400 px-2 text-center">
-                                            Image unavailable
-                                          </span>
-                                        )}
-                                      </button>
-
-                                      <div className="text-xs">
-                                        <p className="font-semibold text-[#603132] truncate">
-                                          {alt.contributor_name} (Roll {alt.contributor_roll})
-                                        </p>
-                                        <p className="text-[11px] text-slate-500 tabular-nums">
-                                          Uploaded Pg {alt.page_number} ·{' '}
-                                          {alt.submitted_at ? formatIstTimestamp(alt.submitted_at) : ''}
-                                        </p>
-                                      </div>
-
-                                      <button
-                                        type="button"
-                                        disabled={isBusy || isSelected}
-                                        onClick={() =>
-                                          handleSelectSlot(slot, alt, selPage ? 'replace' : 'select')
-                                        }
-                                        className={`mt-auto min-h-[34px] w-full px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
-                                          isSelected
-                                            ? 'bg-[#128807] text-white cursor-default'
-                                            : 'bg-[#603132] text-white hover:bg-[#4A2526]'
-                                        }`}
-                                      >
-                                        {isSelected
-                                          ? 'Selected in Notebook'
-                                          : selPage
-                                          ? `Use for Page ${slot.slot_number}`
-                                          : `Select for Page ${slot.slot_number}`}
-                                      </button>
-                                    </div>
-                                  );
-                                })}
-                              </div>
+                                      {isSelected ? 'Selected' : 'Use'}
+                                    </button>
+                                  </div>
+                                );
+                              })}
                             </div>
                           ) : null}
 
                           {historyOpen ? (
-                            <div className="rounded-xl border border-[#E8E0D5] bg-[#FBF9F6] p-4 space-y-2.5">
-                              <p className="text-xs font-semibold text-[#603132]">
-                                Page Version History
-                              </p>
-                              {!slot.version_history || slot.version_history.length === 0 ? (
-                                <p className="text-xs text-slate-500">
-                                  No previous versions recorded for this page slot yet.
-                                </p>
+                            <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 space-y-1.5">
+                              {(slot.version_history ?? []).length === 0 ? (
+                                <p className="text-[11px] text-zinc-400">No history yet.</p>
                               ) : (
-                                <div className="space-y-2">
-                                  {slot.version_history.map((h) => (
-                                    <div
-                                      key={h.id}
-                                      className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white border border-[#E8E0D5] rounded-lg px-3 py-2"
-                                    >
-                                      <div>
-                                        <span className="font-semibold text-[#603132] capitalize">
-                                          {h.action_type.replace(/_/g, ' ')}
-                                        </span>{' '}
-                                        <span className="text-slate-500">
-                                          by {h.changed_by_name} · {formatIstTimestamp(h.created_at)}
-                                        </span>
-                                        {h.reason ? (
-                                          <p className="text-[11px] text-slate-600 mt-0.5">{h.reason}</p>
-                                        ) : null}
-                                      </div>
-                                      {h.previous_submission_page_id ? (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleRestoreHistory(h.id)}
-                                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium border border-[#E8E0D5] rounded-lg hover:bg-slate-50 text-[#603132]"
-                                        >
-                                          <RotateCcw className="w-3 h-3" />
-                                          <span>Restore previous</span>
-                                        </button>
-                                      ) : null}
-                                    </div>
-                                  ))}
-                                </div>
+                                (slot.version_history ?? []).map((h) => (
+                                  <div
+                                    key={h.id}
+                                    className="flex items-center justify-between gap-2 text-[11px] bg-white border border-zinc-200 rounded-lg px-2.5 py-1.5"
+                                  >
+                                    <span className="text-zinc-600">
+                                      <strong className="text-zinc-900 capitalize">
+                                        {h.action_type.replace(/_/g, ' ')}
+                                      </strong>{' '}
+                                      · {h.changed_by_name} · {formatIstTimestamp(h.created_at)}
+                                    </span>
+                                    {h.previous_submission_page_id ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRestoreHistory(h.id)}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium border border-zinc-200 rounded hover:bg-zinc-50"
+                                      >
+                                        <RotateCcw className="w-2.5 h-2.5" />
+                                        <span>Restore</span>
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                ))
                               )}
                             </div>
                           ) : null}
@@ -1929,63 +1999,53 @@ export function DigitalNotebookView({
         </div>
       )}
 
-      {/* ===================================================================== */}
-      {/* FULL-SCREEN PAGE-BY-PAGE READER MODAL (Portal to document.body)       */}
-      {/* ===================================================================== */}
+      {/* Full-Screen Reader Portal */}
       {fullScreen && activeReaderItem && typeof document !== 'undefined'
         ? createPortal(
             <div
               role="dialog"
               aria-modal="true"
               aria-label="Full Screen Digital Notebook Reader"
-              className="fixed inset-0 z-[100] bg-slate-950 text-white flex flex-col"
+              className="fixed inset-0 z-[100] bg-zinc-950 text-white flex flex-col"
             >
-              {/* Top Full-Screen Bar */}
-              <div className="px-4 sm:px-6 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-3 bg-slate-900">
+              <div className="px-4 sm:px-6 py-3 border-b border-white/10 flex items-center justify-between gap-3 bg-zinc-900/90">
                 <div className="min-w-0">
-                  <p className="text-[11px] text-amber-300 font-semibold uppercase tracking-wide">
-                    {selectedSubject?.name} Digital Notebook ·{' '}
-                    {formatAcademicDate(activeReaderItem.task.academic_date)}
+                  <p className="text-[11px] text-zinc-400">
+                    {selectedSubject?.name} · {formatAcademicDate(activeReaderItem.task.academic_date)}
                   </p>
-                  <h2 className="text-sm sm:text-base font-bold truncate">
-                    {activeReaderItem.task.title}
-                  </h2>
+                  <h2 className="text-sm font-bold truncate">{activeReaderItem.task.title}</h2>
                 </div>
-
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     disabled={downloadingPdf !== null}
                     onClick={handleDownloadFullNotebookPdf}
-                    className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#128807] hover:bg-[#0E6E05] text-white rounded-lg disabled:opacity-50"
+                    className="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-semibold bg-white text-zinc-900 hover:bg-zinc-100 rounded-lg disabled:opacity-50"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>{downloadingPdf === 'subject' ? 'Preparing…' : 'Download Full PDF'}</span>
+                    <span>{downloadingPdf === 'subject' ? 'Exporting…' : 'Export PDF'}</span>
                   </button>
-
                   <button
                     type="button"
                     onClick={() => setFullScreen(false)}
-                    className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-lg"
+                    className="h-8 inline-flex items-center gap-1 px-2.5 text-xs font-medium bg-white/10 hover:bg-white/20 text-white rounded-lg"
                   >
                     <Minimize2 className="w-3.5 h-3.5" />
-                    <span>Exit Full Screen</span>
+                    <span>Exit</span>
                   </button>
                 </div>
               </div>
 
-              {/* Center Full-Screen Page Canvas */}
-              <div className="flex-1 min-h-0 flex items-center justify-between gap-2 sm:gap-4 p-3 sm:p-6">
+              <div className="flex-1 min-h-0 flex items-center justify-between gap-3 p-4 sm:p-6">
                 <button
                   type="button"
                   disabled={currentPageIndex === 0}
                   onClick={() => setCurrentPageIndex((i) => Math.max(0, i - 1))}
                   aria-label="Previous Page"
-                  className="shrink-0 h-12 w-10 sm:w-12 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center disabled:opacity-25"
+                  className="shrink-0 h-11 w-11 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center disabled:opacity-20"
                 >
-                  <ChevronLeft className="w-6 h-6" />
+                  <ChevronLeft className="w-5 h-5" />
                 </button>
-
                 <div className="flex-1 h-full flex items-center justify-center overflow-hidden">
                   {activeReaderItem.page.signed_url ? (
                     <img
@@ -1996,31 +2056,28 @@ export function DigitalNotebookView({
                       className="max-h-full max-w-full object-contain rounded-lg shadow-2xl bg-white"
                     />
                   ) : (
-                    <p className="text-sm text-slate-400">Image unavailable</p>
+                    <p className="text-xs text-zinc-400">Image unavailable</p>
                   )}
                 </div>
-
                 <button
                   type="button"
                   disabled={currentPageIndex >= readerPages.length - 1}
-                  onClick={() => setCurrentPageIndex((i) => Math.min(readerPages.length - 1, i + 1))}
+                  onClick={() =>
+                    setCurrentPageIndex((i) => Math.min(readerPages.length - 1, i + 1))
+                  }
                   aria-label="Next Page"
-                  className="shrink-0 h-12 w-10 sm:w-12 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center disabled:opacity-25"
+                  className="shrink-0 h-11 w-11 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center disabled:opacity-20"
                 >
-                  <ChevronRight className="w-6 h-6" />
+                  <ChevronRight className="w-5 h-5" />
                 </button>
               </div>
 
-              {/* Bottom Full-Screen Page Bar */}
-              <div className="px-4 sm:px-6 py-2.5 border-t border-white/10 bg-slate-900 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+              <div className="px-4 sm:px-6 py-2.5 border-t border-white/10 bg-zinc-900/90 flex items-center justify-between text-xs text-zinc-400 tabular-nums">
                 <span>
                   Page <strong className="text-white">{activeReaderItem.globalPage}</strong> of{' '}
-                  <strong className="text-white">{readerPages.length}</strong> · Shared by{' '}
-                  {activeReaderItem.page.contributor_name}
+                  {readerPages.length}
                 </span>
-                <span className="text-[11px] text-slate-400">
-                  Use ← / → arrow keys to flip pages · Press Esc to exit
-                </span>
+                <span>{activeReaderItem.page.contributor_name}</span>
               </div>
             </div>,
             document.body
@@ -2057,67 +2114,62 @@ export function DigitalNotebookView({
           contributorName={reportTarget.contributorName}
           onSubmitted={() => {
             setReportTarget(null);
-            onToast('success', 'Report sent to the Class 5E archive owner.');
+            onToast('success', 'Report sent.');
           }}
         />
       ) : null}
 
-      {/* Pick Photo from Other Uploads / Tasks Modal */}
+      {/* Cross-Task Upload Picker Portal */}
       {importPickerSlot && typeof document !== 'undefined'
         ? createPortal(
             <div
               role="dialog"
               aria-modal="true"
               aria-label={`Pick photo for Page ${importPickerSlot.slot_number}`}
-              className="fixed inset-0 z-[100] bg-slate-950/70 flex items-center justify-center p-4"
+              className="fixed inset-0 z-[100] bg-zinc-950/70 flex items-center justify-center p-4"
             >
-              <div className="bg-white rounded-2xl border border-[#E8E0D5] shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden">
-                <div className="px-5 py-4 border-b border-[#E8E0D5] bg-[#FBF9F6] flex items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-base font-bold text-[#603132]">
-                      Pick Photo for Page {importPickerSlot.slot_number}
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Select any uploaded photo from other tasks or submissions to fill this page slot.
-                    </p>
-                  </div>
+              <div className="bg-white rounded-2xl border border-zinc-200 shadow-2xl w-full max-w-4xl max-h-[86vh] flex flex-col overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-zinc-100 flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-zinc-900">
+                    Pick Upload for Page {importPickerSlot.slot_number}
+                  </h3>
                   <button
                     type="button"
                     onClick={() => setImportPickerSlot(null)}
                     aria-label="Close upload picker"
-                    className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-[#E8E0D5] bg-white text-slate-600 hover:bg-slate-50"
+                    className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-zinc-200 text-zinc-500 hover:bg-zinc-50"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
 
-                <div className="px-5 py-3 border-b border-[#F2ECE3] flex flex-wrap items-center gap-3">
+                <div className="px-5 py-2.5 border-b border-zinc-100 flex flex-wrap items-center gap-3">
                   <div className="relative flex-1 min-w-[200px]">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={importSearch}
                       onChange={(e) => setImportSearch(e.target.value)}
-                      placeholder="Search by task title, student name, or date..."
-                      className="w-full min-h-[38px] pl-8 pr-3 py-1.5 text-xs border border-[#E8E0D5] rounded-lg bg-[#FBF9F6]"
+                      placeholder="Search uploads..."
+                      className="w-full h-8 pl-8 pr-3 text-xs border border-zinc-200 rounded-lg bg-zinc-50"
                     />
                   </div>
-                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                  <label className="inline-flex items-center gap-1.5 text-xs text-zinc-600 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={importAllSubjects}
                       onChange={(e) => openImportPicker(importPickerSlot, e.target.checked)}
-                      className="h-4 w-4 accent-[#603132]"
+                      className="h-3.5 w-3.5 accent-zinc-900"
                     />
-                    <span>Show all subjects</span>
+                    <span>All subjects</span>
                   </label>
                 </div>
 
                 <div className="flex-1 overflow-y-auto p-5">
                   {importLoading ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                       {[1, 2, 3].map((i) => (
-                        <div key={i} className="h-52 rounded-xl bg-slate-100 animate-pulse" />
+                        <div key={i} className="h-44 rounded-xl bg-zinc-100 animate-pulse" />
                       ))}
                     </div>
                   ) : (
@@ -2133,20 +2185,13 @@ export function DigitalNotebookView({
                         }
                       }
                       if (candidates.length === 0) {
-                        return (
-                          <p className="text-center text-sm text-slate-500 py-10">
-                            No matching uploaded photos found. Try checking &ldquo;Show all subjects&rdquo;.
-                          </p>
-                        );
+                        return <p className="text-center text-xs text-zinc-400 py-10">No uploads found.</p>;
                       }
                       return (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                           {candidates.map(({ sub, page }) => (
-                            <div
-                              key={page.id}
-                              className="rounded-xl border border-[#E8E0D5] bg-white p-3 flex flex-col gap-2.5"
-                            >
-                              <div className="aspect-[4/3] rounded-lg bg-slate-50 border border-[#F2ECE3] overflow-hidden flex items-center justify-center">
+                            <div key={page.id} className="rounded-xl border border-zinc-200 p-2.5 flex flex-col gap-2">
+                              <div className="aspect-[4/3] rounded-lg bg-zinc-50 overflow-hidden flex items-center justify-center">
                                 <img
                                   src={page.signed_url}
                                   alt={`${sub.task_title || 'Upload'} Pg ${page.page_number}`}
@@ -2155,17 +2200,8 @@ export function DigitalNotebookView({
                                   className="max-h-full max-w-full object-contain"
                                 />
                               </div>
-                              <div className="text-xs space-y-0.5">
-                                <p className="font-bold text-[#603132] truncate">
-                                  {sub.task_title || 'Classwork Upload'}
-                                </p>
-                                <p className="text-[11px] text-slate-500 truncate">
-                                  {sub.subject_short_name ? `${sub.subject_short_name} · ` : ''}
-                                  {formatAcademicDate(sub.academic_date)} · Pg {page.page_number}
-                                </p>
-                                <p className="text-[11px] text-slate-600 truncate">
-                                  {sub.contributor_name} (Roll {sub.contributor_roll})
-                                </p>
+                              <div className="text-[11px] truncate text-zinc-700 font-medium">
+                                {sub.task_title || 'Upload'} · Pg {page.page_number}
                               </div>
                               <button
                                 type="button"
@@ -2178,7 +2214,7 @@ export function DigitalNotebookView({
                                     slot.selected_page ? 'replace' : 'select'
                                   );
                                 }}
-                                className="mt-auto min-h-[34px] w-full px-3 py-1.5 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg"
+                                className="mt-auto h-7 w-full text-[11px] font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-md"
                               >
                                 Use for Page {importPickerSlot.slot_number}
                               </button>
@@ -2197,9 +2233,9 @@ export function DigitalNotebookView({
 
       <ConfirmDialog
         open={confirmDeleteTask}
-        title={`Permanently delete "${taskDetail?.title || 'this task'}"?`}
-        message="This permanently removes this task, its submissions, notebook selections, and stale PDFs. Audit history is preserved."
-        confirmLabel="Delete task permanently"
+        title={`Delete "${taskDetail?.title || 'this chapter'}"?`}
+        message="This permanently removes this chapter, its uploads, and stale PDFs."
+        confirmLabel="Delete permanently"
         destructive={true}
         busy={deletingTask}
         onConfirm={handleDeleteCurrentTask}

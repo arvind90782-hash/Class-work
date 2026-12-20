@@ -1453,11 +1453,39 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         expected_page_count: Math.max(1, input.expectedPageCount || 1),
         created_by: input.createdBy,
       })
-      .select('id')
+      .select('*')
       .single();
     if (error || !data) throw new Error(error?.message || 'Failed to create task');
-    await this.ensureTaskSlots(data.id, Math.max(1, input.expectedPageCount || 1));
-    return (await this.getTaskDetail(data.id, true))!;
+    const expectedCount = Math.max(1, input.expectedPageCount || 1);
+    await this.ensureTaskSlots(String(data.id), expectedCount);
+    return {
+      id: String(data.id),
+      class_id: String(data.class_id),
+      subject_id: String(data.subject_id),
+      subject_name: '',
+      subject_short_name: '',
+      subject_code: '',
+      academic_date: String(data.academic_date),
+      title: String(data.title),
+      chapter: data.chapter ? String(data.chapter) : null,
+      exercise: data.exercise ? String(data.exercise) : null,
+      page_numbers: data.page_numbers ? String(data.page_numbers) : null,
+      question_numbers: data.question_numbers ? String(data.question_numbers) : null,
+      instructions: data.instructions ? String(data.instructions) : null,
+      status: (data.status as TaskStatus) || 'awaiting_review',
+      expected_page_count: expectedCount,
+      created_by: String(data.created_by),
+      created_by_name: '',
+      finalised_by: null,
+      finalised_at: null,
+      merged_into_task_id: null,
+      created_at: String(data.created_at),
+      updated_at: String(data.updated_at),
+      submission_count: 0,
+      total_pages_uploaded: 0,
+      selected_pages_count: 0,
+      missing_pages_count: 0,
+    };
   }
 
   async updateTaskByOwner(
@@ -1673,31 +1701,35 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       );
       const pdfObjects = stalePdfs.map((a) => ({ bucket: a.storage_bucket, path: a.storage_path }));
 
-      await this.checkedWrite(() => this.admin.from('page_version_history').delete().eq('task_id', taskId), 'Unable to clear page version history');
-      await this.checkedWrite(() => this.admin.from('notebook_page_selections').delete().eq('task_id', taskId), 'Unable to clear notebook slots');
-      await this.checkedWrite(() => this.admin.from('reports').delete().eq('task_id', taskId), 'Unable to clear task reports');
-      if (subIds.length > 0) {
-        await this.checkedWrite(() => this.admin.from('submissions').delete().eq('task_id', taskId), 'Unable to clear task submissions');
-      }
       const legacy = await this.getLegacyCols();
       const unmergeUpdate: Record<string, unknown> = { merged_into_task_id: null };
       if (legacy.taskMergedInto) unmergeUpdate.merged_into = null;
-      await this.checkedWrite(() => this.admin.from('tasks').update(unmergeUpdate).eq('merged_into_task_id', taskId), 'Unable to clear merged task references');
-      if (stalePdfs.length > 0) {
-        await this.checkedWrite(() => this.admin.from('daily_pdf_archives').delete().in('id', stalePdfs.map((p) => p.id)), 'Unable to invalidate stale PDFs');
+      await Promise.all([
+        this.checkedWrite(() => this.admin.from('page_version_history').delete().eq('task_id', taskId), 'Unable to clear page version history'),
+        this.checkedWrite(() => this.admin.from('notebook_page_selections').delete().eq('task_id', taskId), 'Unable to clear notebook slots'),
+        this.checkedWrite(() => this.admin.from('reports').delete().eq('task_id', taskId), 'Unable to clear task reports'),
+        this.checkedWrite(() => this.admin.from('tasks').update(unmergeUpdate).eq('merged_into_task_id', taskId), 'Unable to clear merged task references'),
+        ...(stalePdfs.length > 0
+          ? [this.checkedWrite(() => this.admin.from('daily_pdf_archives').delete().in('id', stalePdfs.map((p) => p.id)), 'Unable to invalidate stale PDFs')]
+          : []),
+      ]);
+      if (subIds.length > 0) {
+        await this.checkedWrite(() => this.admin.from('submissions').delete().eq('task_id', taskId), 'Unable to clear task submissions');
       }
       await this.checkedWrite(() => this.admin.from('tasks').delete().eq('id', taskId), 'Unable to delete task');
 
-      await this.logAudit(
-        actorId,
-        'task_permanently_deleted',
-        'tasks',
-        taskId,
-        { title: task.title, academic_date: task.academic_date, subject_id: task.subject_id },
-        { submissions_deleted: subIds.length, pages_deleted: pageObjects.length, pdf_archives_invalidated: stalePdfs.length },
-        reason?.trim() || 'Task and all related uploads, notebook history, reports, and stale PDFs permanently deleted by owner.'
-      );
-      await this.removeTaskStorageObjects({ page_objects: pageObjects, pdf_objects: pdfObjects });
+      await Promise.all([
+        this.logAudit(
+          actorId,
+          'task_permanently_deleted',
+          'tasks',
+          taskId,
+          { title: task.title, academic_date: task.academic_date, subject_id: task.subject_id },
+          { submissions_deleted: subIds.length, pages_deleted: pageObjects.length, pdf_archives_invalidated: stalePdfs.length },
+          reason?.trim() || 'Task and all related uploads, notebook history, reports, and stale PDFs permanently deleted by owner.'
+        ),
+        this.removeTaskStorageObjects({ page_objects: pageObjects, pdf_objects: pdfObjects }),
+      ]);
       return;
     }
     if (!data || typeof data !== 'object') throw new Error('Task deletion did not return a cleanup receipt. Apply migration 0005 first.');
@@ -2296,8 +2328,25 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     await this.logAudit(actorId, 'notebook_slots_reordered', 'tasks', taskId, null, {
       ordered_selection_ids: orderedSelectionIds,
     });
-    const detail = await this.getTaskDetail(taskId, true);
-    return detail?.selections ?? [];
+    const { data: rows } = await this.admin
+      .from('notebook_page_selections')
+      .select('id, task_id, slot_number, selected_submission_page_id, rotation_override, slot_status, include_in_compilation, selected_by, note, updated_at')
+      .eq('task_id', taskId)
+      .order('slot_number', { ascending: true });
+    return ((rows ?? []) as Array<Record<string, unknown>>).map((s) => ({
+      id: String(s.id),
+      task_id: String(s.task_id),
+      slot_number: Number(s.slot_number),
+      selected_submission_page_id: s.selected_submission_page_id ? String(s.selected_submission_page_id) : null,
+      rotation_override: Number(s.rotation_override ?? 0),
+      slot_status: s.slot_status as PageSlotStatus,
+      include_in_compilation: Boolean(s.include_in_compilation),
+      selected_by: s.selected_by ? String(s.selected_by) : null,
+      note: s.note ? String(s.note) : null,
+      updated_at: String(s.updated_at),
+      alternatives: [],
+      version_history: [],
+    }));
   }
 
   async restorePageVersion(
