@@ -47,7 +47,18 @@ export function AdminPanelView({
   onOpenTaskInNotebook: (taskId: string) => void;
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
-  const [tab, setTab] = useState<AdminTab>('students');
+  const [tab, setTab] = useState<AdminTab>(() => {
+    const t = new URLSearchParams(window.location.search).get('tab') as AdminTab | null;
+    return t && ['students', 'tasks', 'moderation', 'class', 'audit'].includes(t) ? t : 'students';
+  });
+
+  useEffect(() => {
+    if (window.location.pathname !== '/admin') return;
+    const url = new URL(window.location.href);
+    if (tab === 'students') url.searchParams.delete('tab');
+    else url.searchParams.set('tab', tab);
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  }, [tab]);
   const [students, setStudents] = useState<StudentProfile[]>([]);
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);

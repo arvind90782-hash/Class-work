@@ -84,9 +84,12 @@ export function DigitalNotebookView({
   const isOwner = user.role === 'owner';
 
   const [selectedSubjectId, setSelectedSubjectId] = useState(
-    initialSubjectId || subjects[0]?.id || ''
+    initialSubjectId || new URLSearchParams(window.location.search).get('subject') || subjects[0]?.id || ''
   );
-  const [viewMode, setViewMode] = useState<'reader' | 'studio'>('reader');
+  const [viewMode, setViewMode] = useState<'reader' | 'studio'>(() => {
+    const m = new URLSearchParams(window.location.search).get('mode');
+    return isOwner && m === 'studio' ? 'studio' : 'reader';
+  });
   const [readerLayout, setReaderLayout] = useState<'flip' | 'scroll'>('flip');
   const [zoomScale, setZoomScale] = useState<1 | 1.25>(1);
   const [fullScreen, setFullScreen] = useState(false);
@@ -180,6 +183,19 @@ export function DigitalNotebookView({
       setSelectedSubjectId(subjects[0].id);
     }
   }, [selectedSubjectId, subjects]);
+
+  // Keep /notebook deep-link URL synchronized so refresh preserves subject, chapter, and mode
+  useEffect(() => {
+    if (window.location.pathname !== '/notebook') return;
+    const url = new URL(window.location.href);
+    if (selectedSubjectId) url.searchParams.set('subject', selectedSubjectId);
+    else url.searchParams.delete('subject');
+    if (selectedTaskId) url.searchParams.set('task', selectedTaskId);
+    else url.searchParams.delete('task');
+    if (isOwner && viewMode === 'studio') url.searchParams.set('mode', 'studio');
+    else url.searchParams.delete('mode');
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  }, [selectedSubjectId, selectedTaskId, viewMode, isOwner]);
 
   const readerPages = useMemo<ReaderPageItem[]>(() => {
     if (!readerPayload) return [];

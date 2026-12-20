@@ -385,7 +385,11 @@ export function createApiApp(): express.Express {
         display_name: z.string().trim().min(2).max(80).optional(),
         contact: studentContactSchema.nullable().optional(),
       });
-      const parsed = schema.safeParse(req.body);
+      const rawBody = {
+        ...req.body,
+        contact: typeof req.body?.contact === 'string' && req.body.contact.trim() === '' ? null : req.body?.contact,
+      };
+      const parsed = schema.safeParse(rawBody);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile details' });
         return;

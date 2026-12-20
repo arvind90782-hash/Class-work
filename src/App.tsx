@@ -16,7 +16,7 @@ import {
 import type { AuthSessionResponse, SubjectRecord } from './types/classwork';
 import { api, setMemoryBearerToken } from './services/api';
 import { signOutFirebase } from './services/firebase';
-import { getTodayIstDate } from './utils/academicDate';
+import { getTodayIstDate, isValidAcademicDate } from './utils/academicDate';
 import { AuthGate } from './components/AuthGate';
 import { DashboardView } from './components/DashboardView';
 import { ToastContainer, type ToastMessage } from './components/ui/CommonUI';
@@ -47,11 +47,30 @@ const NAV_TABS: NavTab[] = [
   'dashboard', 'daily', 'upload', 'notebook', 'submissions', 'contributions', 'feedback', 'admin', 'settings',
 ];
 
-function getInitialTab(): NavTab {
+function getRouteStateFromUrl(): {
+  tab: NavTab;
+  date: string | null;
+  subject: string;
+  task: string;
+} {
   const pathSegment = window.location.pathname.replace(/^\/+|\/+$/g, '') as NavTab;
-  if (pathSegment && NAV_TABS.includes(pathSegment)) return pathSegment;
-  const requested = new URLSearchParams(window.location.search).get('section') as NavTab | null;
-  return requested && NAV_TABS.includes(requested) ? requested : 'dashboard';
+  const sp = new URLSearchParams(window.location.search);
+  const legacySection = sp.get('section') as NavTab | null;
+  const tab =
+    pathSegment && NAV_TABS.includes(pathSegment)
+      ? pathSegment
+      : legacySection && NAV_TABS.includes(legacySection)
+      ? legacySection
+      : 'dashboard';
+  const rawDate = sp.get('date') || '';
+  const date = isValidAcademicDate(rawDate) ? rawDate : null;
+  const subject = sp.get('subject') || '';
+  const task = sp.get('task') || '';
+  return { tab, date, subject, task };
+}
+
+function getInitialTab(): NavTab {
+  return getRouteStateFromUrl().tab;
 }
 
 const FALLBACK_DEFAULT_SESSION: AuthSessionResponse = {
@@ -81,41 +100,85 @@ export default function App() {
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
 
-  const [activeTab, setActiveTab] = useState<NavTab>(getInitialTab);
+  const initialRoute = getRouteStateFromUrl();
+  const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
   const [sectionDirection, setSectionDirection] = useState<'forward' | 'backward'>('forward');
-  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIstDate());
+  const [selectedDate, setSelectedDate] = useState<string>(() => initialRoute.date || getTodayIstDate());
 
   // Cross-view contextual navigation handoffs
-  const [dailySubjectFilter, setDailySubjectFilter] = useState<string>('');
-  const [notebookSubjectId, setNotebookSubjectId] = useState<string>('');
-  const [notebookTaskId, setNotebookTaskId] = useState<string>('');
+  const [dailySubjectFilter, setDailySubjectFilter] = useState<string>(() =>
+    initialRoute.tab === 'daily' ? initialRoute.subject : ''
+  );
+  const [notebookSubjectId, setNotebookSubjectId] = useState<string>(() =>
+    initialRoute.tab === 'notebook' ? initialRoute.subject : ''
+  );
+  const [notebookTaskId, setNotebookTaskId] = useState<string>(() =>
+    initialRoute.tab === 'notebook' ? initialRoute.task : ''
+  );
   const [uploadContext, setUploadContext] = useState<{
     subjectId?: string;
     taskId?: string;
     date?: string;
-  }>({});
+  }>(() =>
+    initialRoute.tab === 'upload'
+      ? {
+          subjectId: initialRoute.subject || undefined,
+          taskId: initialRoute.task || undefined,
+          date: initialRoute.date || undefined,
+        }
+      : {}
+  );
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  function navigateToTab(tab: NavTab) {
-    if (tab !== activeTab) {
-      setSectionDirection(NAV_TABS.indexOf(tab) >= NAV_TABS.indexOf(activeTab) ? 'forward' : 'backward');
-    }
-    setActiveTab(tab);
-    const url = new URL(window.location.href);
-    url.searchParams.delete('section');
-    url.pathname = tab === 'dashboard' ? '/' : `/${tab}`;
-    window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
-  }
+  const navigateToTab = useCallback(
+    (
+      tab: NavTab,
+      params?: { date?: string; subject?: string; task?: string; mode?: string; adminTab?: string; replace?: boolean }
+    ) => {
+      if (tab !== activeTab) {
+        setSectionDirection(NAV_TABS.indexOf(tab) >= NAV_TABS.indexOf(activeTab) ? 'forward' : 'backward');
+      }
+      setActiveTab(tab);
+      const url = new URL(window.location.href);
+      url.pathname = tab === 'dashboard' ? '/' : `/${tab}`;
+      url.search = '';
+      if (params?.date) url.searchParams.set('date', params.date);
+      if (params?.subject) url.searchParams.set('subject', params.subject);
+      if (params?.task) url.searchParams.set('task', params.task);
+      if (params?.mode) url.searchParams.set('mode', params.mode);
+      if (params?.adminTab) url.searchParams.set('tab', params.adminTab);
+      const targetUrl = `${url.pathname}${url.search}${url.hash}`;
+      if (params?.replace) {
+        window.history.replaceState({}, '', targetUrl);
+      } else {
+        window.history.pushState({}, '', targetUrl);
+      }
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+    },
+    [activeTab]
+  );
 
   useEffect(() => {
     const syncTabFromUrl = () => {
-      const requested = getInitialTab();
-      setSectionDirection(NAV_TABS.indexOf(requested) >= NAV_TABS.indexOf(activeTab) ? 'forward' : 'backward');
-      setActiveTab(requested);
+      const next = getRouteStateFromUrl();
+      setSectionDirection(NAV_TABS.indexOf(next.tab) >= NAV_TABS.indexOf(activeTab) ? 'forward' : 'backward');
+      setActiveTab(next.tab);
+      if (next.date) setSelectedDate(next.date);
+      if (next.tab === 'daily') setDailySubjectFilter(next.subject);
+      if (next.tab === 'notebook') {
+        setNotebookSubjectId(next.subject);
+        setNotebookTaskId(next.task);
+      }
+      if (next.tab === 'upload') {
+        setUploadContext({
+          subjectId: next.subject || undefined,
+          taskId: next.task || undefined,
+          date: next.date || undefined,
+        });
+      }
     };
     window.addEventListener('popstate', syncTabFromUrl);
     return () => window.removeEventListener('popstate', syncTabFromUrl);
@@ -187,28 +250,40 @@ export default function App() {
 
   function handleOpenSubjectDaily(subjectId: string) {
     setDailySubjectFilter(subjectId);
-    navigateToTab('daily');
+    navigateToTab('daily', { date: selectedDate, subject: subjectId });
   }
 
   function handleOpenSubjectNotebook(subjectId: string) {
     setNotebookSubjectId(subjectId);
     setNotebookTaskId('');
-    navigateToTab('notebook');
+    navigateToTab('notebook', { subject: subjectId });
   }
 
   function handleOpenTaskInNotebook(taskId: string) {
     setNotebookTaskId(taskId);
-    navigateToTab('notebook');
+    navigateToTab('notebook', { task: taskId });
   }
 
   function handleUploadForTask(subjectId: string, taskId: string, academicDate: string) {
+    const nextDate = academicDate || selectedDate;
     setUploadContext({
       subjectId: subjectId || undefined,
       taskId: taskId || undefined,
-      date: academicDate || selectedDate,
+      date: nextDate,
     });
-    navigateToTab('upload');
+    navigateToTab('upload', {
+      subject: subjectId || undefined,
+      task: taskId || undefined,
+      date: nextDate,
+    });
   }
+
+  useEffect(() => {
+    if (session?.authenticated && session.user?.role !== 'owner' && activeTab === 'admin') {
+      navigateToTab('dashboard', { replace: true });
+      pushToast('info', 'Owner authorization required for Admin Panel.');
+    }
+  }, [session, activeTab, navigateToTab, pushToast]);
 
   if (loadingSession) {
     return (

@@ -52,11 +52,11 @@ export function SettingsView({
     try {
       const { profile: saved } = await api.updateMyProfile({
         display_name: profile.display_name,
-        contact: profile.contact,
+        contact: profile.contact?.trim() || null,
       });
       setProfile(saved);
-      await onRefreshSession();
       setProfileSuccess('Your profile details are saved. Only you and the archive owner can view them.');
+      onRefreshSession().catch(() => undefined);
     } catch (err) {
       setProfileError(err instanceof Error ? err.message : 'Unable to save your profile.');
     } finally {
@@ -207,8 +207,8 @@ export function SettingsView({
             <input id="profile-display-name" required minLength={2} maxLength={80} value={profile.display_name} onChange={(e) => setProfile((p) => ({ ...p, display_name: e.target.value }))} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3 text-sm" />
           </div>
           <div>
-            <label htmlFor="profile-contact" className="block text-xs font-medium text-slate-700">Your email or phone</label>
-            <input id="profile-contact" required value={profile.contact || ''} onChange={(e) => setProfile((p) => ({ ...p, contact: e.target.value }))} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3 text-sm" />
+            <label htmlFor="profile-contact" className="block text-xs font-medium text-slate-700">Your email or phone (optional)</label>
+            <input id="profile-contact" value={profile.contact || ''} onChange={(e) => setProfile((p) => ({ ...p, contact: e.target.value }))} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3 text-sm" />
           </div>
           {profile.email && !profile.email.endsWith('@class5.classwork.local') ? (
             <div className="sm:col-span-2">

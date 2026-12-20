@@ -1039,12 +1039,14 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
 
   async getDashboardSummary(selectedDate: string, isOwner: boolean): Promise<DashboardSummary> {
     const todayIst = getTodayIstDate();
-    const subjects = await this.listSubjects();
-    const allTasks = await this.listTasks({}, isOwner);
-    const allSubmissions = await this.listSubmissions({ includeHidden: isOwner }, isOwner);
-    const allPdfs = await this.listPdfArchives(isOwner);
-    const reports = await this.listReports('', true);
-    const students = await this.listStudents();
+    const [subjects, allTasks, allSubmissions, allPdfs, reports, students] = await Promise.all([
+      this.listSubjects(),
+      this.listTasks({}, isOwner),
+      this.listSubmissions({ includeHidden: isOwner }, isOwner),
+      this.listPdfArchives(isOwner),
+      isOwner ? this.listReports('', true) : Promise.resolve([]),
+      isOwner ? this.listStudents() : Promise.resolve([]),
+    ]);
 
     const subjectStats = subjects.map((subj) => {
       const subTasks = allTasks.filter((t) => t.subject_id === subj.id);
