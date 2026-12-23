@@ -12,6 +12,7 @@ import { validateUploadPageMetadata } from './db/submissionPageValidation.ts';
 import type { PrivateStorageService } from './storage.ts';
 import { verifyFirebaseIdToken } from './firebaseAuth.ts';
 import { safeApiError } from './apiErrors.ts';
+import { notifyAdminsOfActivity } from './adminAlerts.ts';
 import {
   createSessionToken,
   parseCookieHeader,
@@ -364,6 +365,12 @@ export function createApiApp(): express.Express {
       }
 
       const student = await repo.registerStudent(parsed.data);
+      notifyAdminsOfActivity({
+        event: 'New Student Join Request',
+        actor: `${student.display_name} (Roll ${student.roll_number})`,
+        summary: 'A new student requested access to Class 5E Sangrah.',
+        details: { Roll: student.roll_number, Contact: student.contact || 'N/A', Status: student.status },
+      });
       const token = createSessionToken(student.id, student.role, student.class_id);
       setSessionCookie(req, res, token);
       res.status(201).json({ user: student, token });
@@ -1066,6 +1073,12 @@ export function createApiApp(): express.Express {
         });
 
         uploadedStoragePaths.length = 0;
+        notifyAdminsOfActivity({
+          event: 'New Notebook Work Uploaded',
+          actor: `${req.authUser!.display_name} (Roll ${req.authUser!.roll_number})`,
+          summary: `Uploaded ${uploadedPages.length} ${uploadedPages.length === 1 ? 'page' : 'pages'} for ${academicDate}.`,
+          details: { Date: academicDate, Pages: uploadedPages.length, Status: requestedStatus },
+        });
         res.status(201).json({ submission, taskId });
       } catch (err) {
         if (storageForCleanup && uploadedStoragePaths.length > 0) {
@@ -1158,6 +1171,12 @@ export function createApiApp(): express.Express {
           pages
         );
         uploadedStoragePaths.length = 0;
+        notifyAdminsOfActivity({
+          event: 'More Pages Added to Submission',
+          actor: `${req.authUser!.display_name} (Roll ${req.authUser!.roll_number})`,
+          summary: `Added ${pages.length} more ${pages.length === 1 ? 'page' : 'pages'} to an existing submission.`,
+          details: { SubmissionId: submissionId, AddedPages: pages.length },
+        });
         res.json({ submission });
       } catch (err) {
         if (storageForCleanup && uploadedStoragePaths.length > 0) {
@@ -1763,6 +1782,12 @@ export function createApiApp(): express.Express {
         ...parsed.data,
         reportedBy: req.authUser!.id,
       });
+      notifyAdminsOfActivity({
+        event: 'New Page Issue Reported',
+        actor: `${req.authUser!.display_name} (Roll ${req.authUser!.roll_number})`,
+        summary: parsed.data.details,
+        details: { Category: parsed.data.reasonCategory, TaskId: parsed.data.taskId },
+      });
       res.status(201).json({ report });
     } catch (err) {
       res.status(400).json({ error: safeApiError(err, 'Failed to submit report') });
@@ -2036,6 +2061,12 @@ export function createApiApp(): express.Express {
         subjectId: parsed.data.subjectId ?? null,
         rating: parsed.data.rating,
         message: parsed.data.message,
+      });
+      notifyAdminsOfActivity({
+        event: 'New Student Feedback',
+        actor: `${req.authUser!.display_name} (Roll ${req.authUser!.roll_number})`,
+        summary: parsed.data.message,
+        details: { Category: parsed.data.category, Rating: `${parsed.data.rating}/5` },
       });
       res.status(201).json({ feedback });
     } catch (err) {
