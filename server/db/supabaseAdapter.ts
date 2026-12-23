@@ -2360,6 +2360,10 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       await this.ensureTaskSlots(String(existingRow.task_id), Math.max(1, count ?? 1));
     }
 
+    if (actorRole === 'owner' && (updates.status === 'approved' || updates.status === 'finalized')) {
+      await this.approveSubmissionByOwner(actorId, submissionId).catch(() => undefined);
+    }
+
     await this.logAudit(actorId, 'submission_lifecycle_updated', 'submissions', submissionId, { status: currentStatus }, {
       status: updates.status,
       review_note: updates.review_note ?? null,

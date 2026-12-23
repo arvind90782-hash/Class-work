@@ -2319,6 +2319,10 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       throw err;
     }
 
+    if (actorRole === 'owner' && (updates.status === 'approved' || updates.status === 'finalized')) {
+      await this.approveSubmissionByOwner(actorId, submissionId).catch(() => undefined);
+    }
+
     this.logAudit(actorId, 'submission_lifecycle_updated', 'submissions', submissionId, { status: currentStatus }, {
       status: updates.status,
       review_note: updates.review_note ?? null,

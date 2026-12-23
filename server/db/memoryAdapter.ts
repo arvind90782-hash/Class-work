@@ -1187,6 +1187,9 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     }
     sub.version += 1;
     sub.updated_at = now;
+    if (actorRole === 'owner' && (updates.status === 'approved' || updates.status === 'finalized') && sub.pages.length > 0) {
+      await this.approveSubmissionByOwner(actorId, submissionId);
+    }
     this.logAudit(actorId, `submission_${updates.status}`, 'submissions', submissionId, null, {
       status: sub.status,
       review_note: sub.review_note,

@@ -156,12 +156,15 @@ export function DigitalNotebookView({
   const [quickProgress, setQuickProgress] = useState(0);
   const quickFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Cross-Task Photo Picker
+  // Cross-Task Photo Picker (single & batch multi-select)
   const [importPickerSlot, setImportPickerSlot] = useState<NotebookPageSelectionRecord | null>(null);
   const [importSubmissions, setImportSubmissions] = useState<SubmissionRecord[]>([]);
   const [importLoading, setImportLoading] = useState(false);
   const [importSearch, setImportSearch] = useState('');
   const [importAllSubjects, setImportAllSubjects] = useState(false);
+  const [batchFillOpen, setBatchFillOpen] = useState(false);
+  const [batchSelectedPages, setBatchSelectedPages] = useState<SubmissionPageRecord[]>([]);
+  const [batchFilling, setBatchFilling] = useState(false);
 
   // Modals
   const [pdfStudioOpen, setPdfStudioOpen] = useState(false);
@@ -569,14 +572,60 @@ export function DigitalNotebookView({
       await api.reorderSubjectPages(selectedSubjectId, orderedIds);
       setSubjectPagesDirty(false);
       onToast('success', 'Subject notebook page order saved.');
-      await Promise.all([
-        loadReaderNotebook(selectedSubjectId),
-        loadSubjectStudioPages(selectedSubjectId, orderedIds),
-      ]);
+      void loadReaderNotebook(selectedSubjectId);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Could not save page order');
     } finally {
       setSavingSlotOrder(false);
+    }
+  }
+
+  async function openBatchFillPicker() {
+    setBatchSelectedPages([]);
+    setBatchFillOpen(true);
+    if (importSubmissions.length === 0) {
+      setImportLoading(true);
+      try {
+        const res = await api.listSubmissions({ includeHidden: '0' });
+        setImportSubmissions(res.submissions);
+      } catch (err) {
+        onToast('error', err instanceof Error ? err.message : 'Failed to load uploads');
+      } finally {
+        setImportLoading(false);
+      }
+    }
+  }
+
+  async function handleApplyBatchFill() {
+    const emptyTargets = subjectPages.filter((p) => !p.slot.selected_page);
+    if (emptyTargets.length === 0 || batchSelectedPages.length === 0) return;
+    const count = Math.min(emptyTargets.length, batchSelectedPages.length);
+    setBatchFilling(true);
+    try {
+      await Promise.all(
+        Array.from({ length: count }).map((_, idx) => {
+          const target = emptyTargets[idx];
+          const page = batchSelectedPages[idx];
+          return api.selectNotebookPage(target.task.id, target.slot.slot_number, {
+            submissionPageId: page.id,
+            rotationOverride: page.rotation,
+            slotStatus: 'selected',
+            includeInCompilation: true,
+            actionType: 'select',
+          });
+        })
+      );
+      setBatchFillOpen(false);
+      setBatchSelectedPages([]);
+      onToast('success', `Filled ${count} empty ${count === 1 ? 'page' : 'pages'} in one step.`);
+      await Promise.all([
+        loadSubjectStudioPages(selectedSubjectId),
+        loadReaderNotebook(selectedSubjectId),
+      ]);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Batch fill failed');
+    } finally {
+      setBatchFilling(false);
     }
   }
 
@@ -817,9 +866,13 @@ export function DigitalNotebookView({
   async function handleRotateSlot(slot: NotebookPageSelectionRecord, delta: number) {
     const tid = slot.task_id || taskDetail?.id;
     if (!tid || !slot.selected_submission_page_id) return;
+    const nextRot = normalizeRotation((slot.rotation_override || 0) + delta);
+    // Instant optimistic update
+    setSubjectPages((prev) =>
+      prev.map((p) => (p.slot.id === slot.id ? { ...p, slot: { ...p.slot, rotation_override: nextRot } } : p))
+    );
     setBusySlot(slot.id);
     try {
-      const nextRot = normalizeRotation((slot.rotation_override || 0) + delta);
       await api.selectNotebookPage(tid, slot.slot_number, {
         submissionPageId: slot.selected_submission_page_id,
         rotationOverride: nextRot,
@@ -828,13 +881,10 @@ export function DigitalNotebookView({
         actionType: 'rotate',
         reason: `Rotated ${nextRot}°`,
       });
-      await Promise.all([
-        loadTaskDetail(tid),
-        loadSubjectStudioPages(selectedSubjectId),
-        loadReaderNotebook(selectedSubjectId, tid),
-      ]);
+      void loadReaderNotebook(selectedSubjectId, tid);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Rotate failed');
+      void loadSubjectStudioPages(selectedSubjectId);
     } finally {
       setBusySlot(null);
     }
@@ -843,27 +893,32 @@ export function DigitalNotebookView({
   async function handleToggleExcludeSlot(slot: NotebookPageSelectionRecord) {
     const tid = slot.task_id || taskDetail?.id;
     if (!tid) return;
+    const nextInclude = !slot.include_in_compilation;
+    const nextStatus = nextInclude
+      ? slot.selected_submission_page_id
+        ? 'selected'
+        : 'missing'
+      : 'awaiting_review';
+    setSubjectPages((prev) =>
+      prev.map((p) =>
+        p.slot.id === slot.id
+          ? { ...p, slot: { ...p.slot, include_in_compilation: nextInclude, slot_status: nextStatus } }
+          : p
+      )
+    );
     setBusySlot(slot.id);
     try {
-      const nextInclude = !slot.include_in_compilation;
       await api.selectNotebookPage(tid, slot.slot_number, {
         submissionPageId: slot.selected_submission_page_id,
         rotationOverride: slot.rotation_override,
-        slotStatus: nextInclude
-          ? slot.selected_submission_page_id
-            ? 'selected'
-            : 'missing'
-          : 'awaiting_review',
+        slotStatus: nextStatus,
         includeInCompilation: nextInclude,
         actionType: 'remove_from_compilation',
       });
-      await Promise.all([
-        loadTaskDetail(tid),
-        loadSubjectStudioPages(selectedSubjectId),
-        loadReaderNotebook(selectedSubjectId, tid),
-      ]);
+      void loadReaderNotebook(selectedSubjectId, tid);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Update failed');
+      void loadSubjectStudioPages(selectedSubjectId);
     } finally {
       setBusySlot(null);
     }
@@ -872,6 +927,13 @@ export function DigitalNotebookView({
   async function handleMarkMissing(slot: NotebookPageSelectionRecord) {
     const tid = slot.task_id || taskDetail?.id;
     if (!tid) return;
+    setSubjectPages((prev) =>
+      prev.map((p) =>
+        p.slot.id === slot.id
+          ? { ...p, slot: { ...p.slot, selected_submission_page_id: null, selected_page: null, slot_status: 'missing' } }
+          : p
+      )
+    );
     setBusySlot(slot.id);
     try {
       await api.selectNotebookPage(tid, slot.slot_number, {
@@ -880,13 +942,10 @@ export function DigitalNotebookView({
         includeInCompilation: true,
         actionType: 'mark_missing',
       });
-      await Promise.all([
-        loadTaskDetail(tid),
-        loadSubjectStudioPages(selectedSubjectId),
-        loadReaderNotebook(selectedSubjectId, tid),
-      ]);
+      void loadReaderNotebook(selectedSubjectId, tid);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to mark missing');
+      void loadSubjectStudioPages(selectedSubjectId);
     } finally {
       setBusySlot(null);
     }
@@ -1534,6 +1593,15 @@ export function DigitalNotebookView({
                     >
                       Auto 1..N
                     </button>
+                    {subjectPages.some((p) => !p.slot.selected_page) ? (
+                      <button
+                        type="button"
+                        onClick={() => void openBatchFillPicker()}
+                        className="h-7 px-2 text-[11px] font-semibold border border-amber-300 rounded-lg bg-amber-50 text-amber-900 hover:bg-amber-100"
+                      >
+                        Fill Empty ({subjectPages.filter((p) => !p.slot.selected_page).length})
+                      </button>
+                    ) : null}
                   </div>
                 </div>
 
@@ -2069,6 +2137,94 @@ export function DigitalNotebookView({
                       );
                     })()
                   )}
+                </div>
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
+
+      {batchFillOpen && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Fill Empty Notebook Pages"
+              className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
+            >
+              <div className="bg-white rounded-2xl border border-zinc-200 max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+                <div className="px-5 py-3.5 border-b border-zinc-100 flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-bold text-zinc-900">
+                      Fill {subjectPages.filter((p) => !p.slot.selected_page).length} Empty Notebook Pages
+                    </h3>
+                    <p className="text-xs text-zinc-500">
+                      Click multiple uploaded pages in order, then assign them all in one step.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={batchFilling || batchSelectedPages.length === 0}
+                      onClick={() => void handleApplyBatchFill()}
+                      className="h-8 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg disabled:opacity-45"
+                    >
+                      {batchFilling
+                        ? 'Assigning…'
+                        : `Assign ${Math.min(
+                            batchSelectedPages.length,
+                            subjectPages.filter((p) => !p.slot.selected_page).length
+                          )} Selected`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBatchFillOpen(false)}
+                      className="text-zinc-400 hover:text-zinc-700"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="p-4 overflow-y-auto grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {importSubmissions
+                    .flatMap((sub) => sub.pages.map((page) => ({ sub, page })))
+                    .map(({ sub, page }) => {
+                      const selIdx = batchSelectedPages.findIndex((x) => x.id === page.id);
+                      const isPicked = selIdx !== -1;
+                      return (
+                        <button
+                          key={page.id}
+                          type="button"
+                          onClick={() => {
+                            setBatchSelectedPages((prev) =>
+                              isPicked ? prev.filter((x) => x.id !== page.id) : [...prev, page]
+                            );
+                          }}
+                          className={`relative rounded-xl border p-2 text-left transition-all ${
+                            isPicked
+                              ? 'border-zinc-900 ring-2 ring-zinc-900/20 bg-zinc-50'
+                              : 'border-zinc-200 hover:border-zinc-400'
+                          }`}
+                        >
+                          {isPicked ? (
+                            <span className="absolute top-2 right-2 z-10 w-6 h-6 rounded-full bg-zinc-900 text-white text-xs font-bold flex items-center justify-center">
+                              {selIdx + 1}
+                            </span>
+                          ) : null}
+                          <div className="aspect-[3/4] rounded-lg bg-zinc-50 overflow-hidden flex items-center justify-center">
+                            <img
+                              src={page.signed_url}
+                              alt={sub.task_title || 'Upload'}
+                              referrerPolicy="no-referrer"
+                              className="max-h-full max-w-full object-contain"
+                            />
+                          </div>
+                          <div className="mt-1.5 text-[11px] font-medium text-zinc-700 truncate">
+                            {sub.task_title || 'Upload'} · Pg {page.page_number}
+                          </div>
+                        </button>
+                      );
+                    })}
                 </div>
               </div>
             </div>,

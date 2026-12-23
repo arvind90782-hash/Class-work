@@ -33,6 +33,7 @@ const DRAFT_STORAGE_KEY = 'classwork_upload_form_draft_v1';
 
 type UploadQueueItem = PreparedNotebookImage & {
   notebookPageNumber?: number | null;
+  pageLabel?: string;
   isPdf?: boolean;
 };
 
@@ -70,6 +71,7 @@ export function UploadWorkView({
   const [selectedTaskId, setSelectedTaskId] = useState(initialTaskId || savedDraft?.selectedTaskId || '');
 
   const [academicDate, setAcademicDate] = useState(initialDate || savedDraft?.academicDate || getTodayIstDate());
+  const [isUndatedWork, setIsUndatedWork] = useState(false);
   const [title, setTitle] = useState(savedDraft?.title || '');
   const [chapter, setChapter] = useState(savedDraft?.chapter || '');
   const [exercise, setExercise] = useState(savedDraft?.exercise || '');
@@ -306,6 +308,12 @@ export function UploadWorkView({
     );
   }
 
+  function updatePageLabel(id: string, value: string) {
+    setImages((prev) =>
+      prev.map((img) => (img.id === id ? { ...img, pageLabel: value.slice(0, 80) } : img))
+    );
+  }
+
   async function submitWithMode(targetStatus: 'draft' | 'submitted') {
     if (submitLockRef.current || submitting || savingDraft) return;
     setFormError(null);
@@ -340,7 +348,9 @@ export function UploadWorkView({
       const effectiveDate =
         taskMode === 'existing' && activeExistingTask
           ? activeExistingTask.academic_date
-          : academicDate;
+          : isUndatedWork
+            ? getTodayIstDate()
+            : academicDate;
 
       // If resuming an existing server draft / changes_requested submission:
       if (activeSubmissionId) {
@@ -383,13 +393,19 @@ export function UploadWorkView({
       fd.append('academicDate', effectiveDate);
       fd.append('confirmationChecked', 'true');
       fd.append('status', targetStatus);
-      if (notes.trim()) fd.append('notes', notes.trim());
+      const pageLabelsSummary = images
+        .map((img, idx) => (img.pageLabel?.trim() ? `P${idx + 1}: ${img.pageLabel.trim()}` : ''))
+        .filter(Boolean)
+        .join(' | ');
+      const combinedNotes = [notes.trim(), pageLabelsSummary].filter(Boolean).join(' — ');
+      if (combinedNotes) fd.append('notes', combinedNotes.slice(0, 500));
 
       if (taskMode === 'existing') {
         fd.append('taskId', selectedTaskId);
       } else {
         fd.append('title', title.trim());
-        if (chapter.trim()) fd.append('chapter', chapter.trim());
+        const effectiveChapter = chapter.trim() || (isUndatedWork ? 'Index / Drawing' : '');
+        if (effectiveChapter) fd.append('chapter', effectiveChapter);
         if (exercise.trim()) fd.append('exercise', exercise.trim());
         if (pageNumbers.trim()) fd.append('pageNumbers', pageNumbers.trim());
         if (questionNumbers.trim()) fd.append('questionNumbers', questionNumbers.trim());
@@ -658,22 +674,41 @@ export function UploadWorkView({
             </div>
 
             <div>
-              <label htmlFor="upload-date" className="block text-xs font-medium text-[#4A3E3A]">
-                Academic Work Date (IST)
-              </label>
-              <input
-                id="upload-date"
-                type="date"
-                required
-                disabled={taskMode === 'existing' && Boolean(activeExistingTask)}
-                value={
-                  taskMode === 'existing' && activeExistingTask
-                    ? activeExistingTask.academic_date
-                    : academicDate
-                }
-                onChange={(e) => setAcademicDate(e.target.value)}
-                className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] bg-white px-3 py-2 text-sm text-[#2C1B1B] tabular-nums disabled:bg-[#FAF8F5] disabled:text-[#8C7B73] focus:border-[#603132] focus:outline-none"
-              />
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="upload-date" className="block text-xs font-medium text-[#4A3E3A]">
+                  Academic Work Date (IST)
+                </label>
+                {taskMode === 'new' ? (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#603132] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isUndatedWork}
+                      onChange={(e) => setIsUndatedWork(e.target.checked)}
+                      className="rounded border-[#D7B56D] text-[#603132]"
+                    />
+                    <span>No Date (Index / Drawing)</span>
+                  </label>
+                ) : null}
+              </div>
+              {isUndatedWork && taskMode === 'new' ? (
+                <div className="mt-1.5 w-full min-h-[44px] rounded-lg border border-dashed border-[#D7B56D] bg-[#FBF6EA] px-3 py-2.5 text-xs text-[#603132] flex items-center">
+                  Undated item (Index / Drawing / Cover — no date required)
+                </div>
+              ) : (
+                <input
+                  id="upload-date"
+                  type="date"
+                  required
+                  disabled={taskMode === 'existing' && Boolean(activeExistingTask)}
+                  value={
+                    taskMode === 'existing' && activeExistingTask
+                      ? activeExistingTask.academic_date
+                      : academicDate
+                  }
+                  onChange={(e) => setAcademicDate(e.target.value)}
+                  className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] bg-white px-3 py-2 text-sm text-[#2C1B1B] tabular-nums disabled:bg-[#FAF8F5] disabled:text-[#8C7B73] focus:border-[#603132] focus:outline-none"
+                />
+              )}
             </div>
           </div>
 
@@ -979,6 +1014,15 @@ export function UploadWorkView({
                       />
                     )}
                   </div>
+
+                  <input
+                    type="text"
+                    value={img.pageLabel ?? ''}
+                    onChange={(e) => updatePageLabel(img.id, e.target.value)}
+                    placeholder="Optional details (e.g. Index, Diagram, Q1-Q3)"
+                    aria-label={`Optional details for Display ${idx + 1}`}
+                    className="w-full rounded-lg border border-[#E8E0D5] bg-white px-2.5 py-1.5 text-xs text-[#2C1B1B] placeholder:text-[#8C7B73]"
+                  />
 
                   <div className="flex items-center justify-between gap-1">
                     <div className="flex items-center gap-1">
