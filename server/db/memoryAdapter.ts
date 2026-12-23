@@ -82,6 +82,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
   private reports = new Map<string, ReportRecord>();
   private feedbacks = new Map<string, FeedbackRecord>();
   private taskOrderBySubject = new Map<string, string[]>();
+  private pageOrderBySubject = new Map<string, string[]>();
   private pdfArchives = new Map<string, PdfArchiveRecord>();
   private auditLogs: AuditLogRecord[] = [];
 
@@ -797,6 +798,16 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     });
   }
 
+  async reorderSubjectPages(
+    _actorId: string,
+    subjectId: string,
+    orderedSelectionIds: string[]
+  ): Promise<string[]> {
+    const unique = [...new Set(orderedSelectionIds)];
+    this.pageOrderBySubject.set(subjectId, unique);
+    return unique;
+  }
+
   async finaliseTaskByOwner(actorId: string, taskId: string, finalised: boolean): Promise<TaskRecord> {
     const task = this.tasks.get(taskId);
     if (!task) throw new Error('Task not found');
@@ -1404,6 +1415,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
       nextVersionNumber: 1,
       generatedAtIst: nowIst,
       entries: [],
+      subject_page_order: params.subjectId ? (this.pageOrderBySubject.get(params.subjectId) ?? []) : undefined,
       warnings: [],
       totalSelectedPages: 0,
       totalMissingPages: 0,

@@ -2781,6 +2781,46 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     }));
   }
 
+  async reorderSubjectPages(
+    actorId: string,
+    subjectId: string,
+    orderedSelectionIds: string[]
+  ): Promise<string[]> {
+    const { data: clsRow, error: clsErr } = await this.admin
+      .from('classes')
+      .select('id, settings')
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .single();
+    if (clsErr || !clsRow) throw new Error('Class record not found');
+
+    const prevSettings = (clsRow.settings as Record<string, unknown>) || {};
+    const prevMap =
+      prevSettings.page_order_by_subject && typeof prevSettings.page_order_by_subject === 'object'
+        ? (prevSettings.page_order_by_subject as Record<string, string[]>)
+        : {};
+    const uniqueIds = [...new Set(orderedSelectionIds)];
+    const nextSettings = {
+      ...prevSettings,
+      page_order_by_subject: {
+        ...prevMap,
+        [subjectId]: uniqueIds,
+      },
+    };
+    await this.checkedWrite(
+      () =>
+        this.admin
+          .from('classes')
+          .update({ settings: nextSettings, updated_at: new Date().toISOString() })
+          .eq('id', clsRow.id),
+      'Unable to save subject page order'
+    );
+    await this.logAudit(actorId, 'subject_pages_reordered', 'subjects', subjectId, null, {
+      ordered_selection_ids: uniqueIds,
+    });
+    return uniqueIds;
+  }
+
   async updateNotebookSlotNumber(
     actorId: string,
     taskId: string,
@@ -2987,7 +3027,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     if (taskIds.length > 0) {
       const { data: selRows, error: selErr } = await this.admin
         .from('notebook_page_selections')
-        .select('task_id, slot_number, slot_status, include_in_compilation, rotation_override, selected_submission_page_id')
+        .select('id, task_id, slot_number, slot_status, include_in_compilation, rotation_override, selected_submission_page_id')
         .in('task_id', taskIds)
         .order('slot_number', { ascending: true });
       if (selErr) throw new Error(selErr.message);
@@ -3058,6 +3098,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           const contributor = (sub.contributor as Record<string, unknown>) || {};
           const path = String(pageRow.storage_path ?? '');
           pages.push({
+            selection_id: String(slot.id),
             slot_number: Number(slot.slot_number),
             slot_status: slot.slot_status as PdfCompilationTaskEntry['pages'][number]['slot_status'],
             rotation: normalizeRotation(Number(slot.rotation_override ?? 0) || Number(pageRow.rotation ?? 0)),
@@ -3083,6 +3124,21 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       }
     }
 
+    let subjectPageOrder: string[] | undefined;
+    if (params.subjectId) {
+      const { data: clsSettingsRow } = await this.admin
+        .from('classes')
+        .select('settings')
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      const settingsObj = (clsSettingsRow?.settings as Record<string, unknown>) || {};
+      const orderMap = settingsObj.page_order_by_subject as Record<string, string[]> | undefined;
+      if (orderMap && Array.isArray(orderMap[params.subjectId])) {
+        subjectPageOrder = orderMap[params.subjectId];
+      }
+    }
+
     return {
       pdfType: params.pdfType,
       title,
@@ -3092,6 +3148,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       nextVersionNumber,
       generatedAtIst: formatIstTimestamp(new Date().toISOString()),
       entries,
+      subject_page_order: subjectPageOrder,
       warnings,
       totalSelectedPages,
       totalMissingPages,

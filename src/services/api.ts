@@ -541,6 +541,16 @@ export const api = {
     });
   },
 
+  reorderSubjectPages(
+    subjectId: string,
+    orderedSelectionIds: string[]
+  ): Promise<{ orderedSelectionIds: string[] }> {
+    return requestJson(`/api/notebook/subjects/${encodeURIComponent(subjectId)}/pages/reorder`, {
+      method: 'PUT',
+      body: JSON.stringify({ orderedSelectionIds }),
+    });
+  },
+
   restorePageVersion(
     historyId: string,
     reason?: string

@@ -123,6 +123,12 @@ export function DigitalNotebookView({
   const [draggedSlotId, setDraggedSlotId] = useState<string | null>(null);
   const [dragOverSlotId, setDragOverSlotId] = useState<string | null>(null);
 
+  // Unified Subject-Wide Studio Pages (no chapter isolation)
+  const [subjectPages, setSubjectPages] = useState<Array<{ task: TaskRecord; slot: NotebookPageSelectionRecord }>>([]);
+  const [subjectPagesDirty, setSubjectPagesDirty] = useState(false);
+  const [activeStudioSlotId, setActiveStudioSlotId] = useState<string>('');
+  const [loadingSubjectPages, setLoadingSubjectPages] = useState(false);
+
   const [expandedHistorySlots, setExpandedHistorySlots] = useState<Record<string, boolean>>({});
   const [busySlot, setBusySlot] = useState<string | null>(null);
   const [finalising, setFinalising] = useState(false);
@@ -204,14 +210,24 @@ export function DigitalNotebookView({
   const readerPages = useMemo<ReaderPageItem[]>(() => {
     if (!readerPayload) return [];
     const items: ReaderPageItem[] = [];
-    let globalPage = 1;
     for (const entry of readerPayload.entries) {
       for (const page of entry.pages) {
-        items.push({ globalPage, task: entry.task, entry, page });
-        globalPage += 1;
+        items.push({ globalPage: 0, task: entry.task, entry, page });
       }
     }
-    return items;
+    const order = readerPayload.subject_page_order;
+    if (order && order.length > 0) {
+      const pos = new Map(order.map((id, idx) => [id, idx]));
+      items.sort((a, b) => {
+        const pa = a.page.selection_id ? pos.get(a.page.selection_id) : undefined;
+        const pb = b.page.selection_id ? pos.get(b.page.selection_id) : undefined;
+        if (pa !== undefined && pb !== undefined) return pa - pb;
+        if (pa !== undefined) return -1;
+        if (pb !== undefined) return 1;
+        return 0;
+      });
+    }
+    return items.map((item, idx) => ({ ...item, globalPage: idx + 1 }));
   }, [readerPayload]);
 
   const chapterIndex = useMemo(() => {
@@ -269,9 +285,60 @@ export function DigitalNotebookView({
     }
   }
 
+  async function loadSubjectStudioPages(subjectId: string, preferredOrder?: string[]) {
+    if (!subjectId || !isOwner) return;
+    setLoadingSubjectPages(true);
+    try {
+      const [tasksRes, payloadRes] = await Promise.all([
+        api.listTasks({ subjectId }),
+        api.getPdfCompilationPayload({ pdfType: 'subject_notebook', subjectId }).catch(() => null),
+      ]);
+      const details = await Promise.all(
+        tasksRes.tasks.map((t) => api.getTaskDetail(t.id).then((r) => r.task).catch(() => null))
+      );
+      const flat: Array<{ task: TaskRecord; slot: NotebookPageSelectionRecord }> = [];
+      for (const detail of details) {
+        if (!detail) continue;
+        for (const slot of detail.selections ?? []) {
+          flat.push({ task: detail, slot });
+        }
+      }
+      const order = preferredOrder ?? payloadRes?.subject_page_order;
+      if (order && order.length > 0) {
+        const pos = new Map(order.map((id, idx) => [id, idx]));
+        flat.sort((a, b) => {
+          const pa = pos.get(a.slot.id);
+          const pb = pos.get(b.slot.id);
+          if (pa !== undefined && pb !== undefined) return pa - pb;
+          if (pa !== undefined) return -1;
+          if (pb !== undefined) return 1;
+          return 0;
+        });
+      }
+      setSubjectPages(flat);
+      setSubjectPagesDirty(false);
+      setTasks(tasksRes.tasks);
+      if (tasksRes.tasks.length > 0 && !tasksRes.tasks.some((t) => t.id === selectedTaskId)) {
+        setSelectedTaskId(tasksRes.tasks[0].id);
+      }
+      if (flat.length > 0) {
+        setActiveStudioSlotId((prev) => (prev && flat.some((p) => p.slot.id === prev) ? prev : flat[0].slot.id));
+      } else {
+        setActiveStudioSlotId('');
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to load subject pages');
+    } finally {
+      setLoadingSubjectPages(false);
+    }
+  }
+
   useEffect(() => {
     if (selectedSubjectId) {
       loadReaderNotebook(selectedSubjectId, initialTaskId);
+      if (isOwner) {
+        void loadSubjectStudioPages(selectedSubjectId);
+      }
     }
   }, [selectedSubjectId]);
 
@@ -473,6 +540,91 @@ export function DigitalNotebookView({
     }
   }
 
+  function moveSubjectPageToIndex(fromIdx: number, toIdx: number) {
+    if (fromIdx === toIdx || toIdx < 0 || toIdx >= subjectPages.length) return;
+    const next = [...subjectPages];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    setSubjectPages(next);
+    setSubjectPagesDirty(true);
+  }
+
+  function handleSubjectPageDrop(targetSlotId: string) {
+    const sourceId = draggedSlotId;
+    setDraggedSlotId(null);
+    setDragOverSlotId(null);
+    if (!sourceId || sourceId === targetSlotId) return;
+    const fromIdx = subjectPages.findIndex((p) => p.slot.id === sourceId);
+    const toIdx = subjectPages.findIndex((p) => p.slot.id === targetSlotId);
+    if (fromIdx !== -1 && toIdx !== -1) {
+      moveSubjectPageToIndex(fromIdx, toIdx);
+    }
+  }
+
+  async function saveSubjectPageOrder() {
+    if (!selectedSubjectId || !subjectPagesDirty) return;
+    setSavingSlotOrder(true);
+    try {
+      const orderedIds = subjectPages.map((p) => p.slot.id);
+      await api.reorderSubjectPages(selectedSubjectId, orderedIds);
+      setSubjectPagesDirty(false);
+      onToast('success', 'Subject notebook page order saved.');
+      await Promise.all([
+        loadReaderNotebook(selectedSubjectId),
+        loadSubjectStudioPages(selectedSubjectId, orderedIds),
+      ]);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not save page order');
+    } finally {
+      setSavingSlotOrder(false);
+    }
+  }
+
+  async function handleSubjectAutoRenumber() {
+    if (subjectPages.length === 0) return;
+    setSavingSlotOrder(true);
+    try {
+      const updates = computeSequentialRenumbering(
+        subjectPages.map((p) => ({
+          id: p.slot.id,
+          display_position: p.slot.slot_number,
+          notebook_page_number: p.slot.notebook_page_number ?? null,
+          is_excluded: !p.slot.include_in_compilation,
+        })),
+        1
+      );
+      const slotTaskMap = new Map(subjectPages.map((p) => [p.slot.id, p.task.id]));
+      await Promise.all(
+        updates.map((u) =>
+          api.updateNotebookSlotNumber(slotTaskMap.get(u.id) || '', u.id, u.notebook_page_number)
+        )
+      );
+      onToast('success', 'Applied sequential notebook page numbers (1..N).');
+      await loadSubjectStudioPages(selectedSubjectId);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to auto-renumber pages');
+    } finally {
+      setSavingSlotOrder(false);
+    }
+  }
+
+  const subjectAnomalies = useMemo(() => {
+    return detectPageNumberAnomalies(
+      subjectPages.map((p, idx) => ({
+        id: p.slot.id,
+        display_position: idx + 1,
+        notebook_page_number: p.slot.notebook_page_number ?? p.slot.selected_page?.notebook_page_number ?? null,
+        is_excluded: !p.slot.include_in_compilation,
+      }))
+    );
+  }, [subjectPages]);
+
+  const activeSubjectPageIndex = Math.max(
+    0,
+    subjectPages.findIndex((p) => p.slot.id === activeStudioSlotId)
+  );
+  const activeSubjectPage = subjectPages[activeSubjectPageIndex] || subjectPages[0] || null;
+
   async function savePageOrder() {
     if (!taskDetail || !slotsDirty) return;
     setSavingSlotOrder(true);
@@ -485,6 +637,7 @@ export function DigitalNotebookView({
       onToast('success', 'Page order saved (notebook page numbers preserved).');
       await Promise.all([
         loadTaskDetail(taskDetail.id),
+        loadSubjectStudioPages(selectedSubjectId),
         loadReaderNotebook(selectedSubjectId, taskDetail.id),
       ]);
     } catch (err) {
@@ -498,7 +651,8 @@ export function DigitalNotebookView({
     slot: NotebookPageSelectionRecord,
     rawValue: string
   ) {
-    if (!taskDetail) return;
+    const tid = slot.task_id || taskDetail?.id;
+    if (!tid) return;
     const trimmed = rawValue.trim();
     const nextNum = trimmed === '' ? null : Math.max(1, Math.min(9999, Math.trunc(Number(trimmed))));
     if (trimmed !== '' && !Number.isFinite(nextNum)) return;
@@ -506,12 +660,15 @@ export function DigitalNotebookView({
     setDraftSelections((prev) =>
       prev.map((s) => (s.id === slot.id ? { ...s, notebook_page_number: nextNum } : s))
     );
+    setSubjectPages((prev) =>
+      prev.map((p) => (p.slot.id === slot.id ? { ...p, slot: { ...p.slot, notebook_page_number: nextNum } } : p))
+    );
     try {
-      await api.updateNotebookSlotNumber(taskDetail.id, slot.id, nextNum);
+      await api.updateNotebookSlotNumber(tid, slot.id, nextNum);
       onToast('success', nextNum ? `Notebook page number set to ${nextNum}.` : 'Notebook page number cleared.');
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to update notebook page number');
-      await loadTaskDetail(taskDetail.id);
+      await loadSubjectStudioPages(selectedSubjectId);
     }
   }
 
@@ -632,21 +789,23 @@ export function DigitalNotebookView({
     submissionPage: SubmissionPageRecord,
     actionType: 'select' | 'replace' | 'student_suggestion'
   ) {
-    if (!taskDetail) return;
+    const tid = slot.task_id || taskDetail?.id;
+    if (!tid) return;
     setBusySlot(slot.id);
     try {
-      await api.selectNotebookPage(taskDetail.id, slot.slot_number, {
+      await api.selectNotebookPage(tid, slot.slot_number, {
         submissionPageId: submissionPage.id,
         rotationOverride: submissionPage.rotation,
         slotStatus: 'selected',
         includeInCompilation: true,
         actionType,
       });
-      onToast('success', `Page ${slot.slot_number} updated.`);
+      onToast('success', 'Page updated.');
       await Promise.all([
-        loadTaskDetail(taskDetail.id),
+        loadTaskDetail(tid),
         loadTasksList(),
-        loadReaderNotebook(selectedSubjectId, taskDetail.id),
+        loadSubjectStudioPages(selectedSubjectId),
+        loadReaderNotebook(selectedSubjectId, tid),
       ]);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to update page');
@@ -656,11 +815,12 @@ export function DigitalNotebookView({
   }
 
   async function handleRotateSlot(slot: NotebookPageSelectionRecord, delta: number) {
-    if (!taskDetail || !slot.selected_submission_page_id) return;
+    const tid = slot.task_id || taskDetail?.id;
+    if (!tid || !slot.selected_submission_page_id) return;
     setBusySlot(slot.id);
     try {
       const nextRot = normalizeRotation((slot.rotation_override || 0) + delta);
-      await api.selectNotebookPage(taskDetail.id, slot.slot_number, {
+      await api.selectNotebookPage(tid, slot.slot_number, {
         submissionPageId: slot.selected_submission_page_id,
         rotationOverride: nextRot,
         slotStatus: slot.slot_status,
@@ -669,8 +829,9 @@ export function DigitalNotebookView({
         reason: `Rotated ${nextRot}°`,
       });
       await Promise.all([
-        loadTaskDetail(taskDetail.id),
-        loadReaderNotebook(selectedSubjectId, taskDetail.id),
+        loadTaskDetail(tid),
+        loadSubjectStudioPages(selectedSubjectId),
+        loadReaderNotebook(selectedSubjectId, tid),
       ]);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Rotate failed');
@@ -680,11 +841,12 @@ export function DigitalNotebookView({
   }
 
   async function handleToggleExcludeSlot(slot: NotebookPageSelectionRecord) {
-    if (!taskDetail) return;
+    const tid = slot.task_id || taskDetail?.id;
+    if (!tid) return;
     setBusySlot(slot.id);
     try {
       const nextInclude = !slot.include_in_compilation;
-      await api.selectNotebookPage(taskDetail.id, slot.slot_number, {
+      await api.selectNotebookPage(tid, slot.slot_number, {
         submissionPageId: slot.selected_submission_page_id,
         rotationOverride: slot.rotation_override,
         slotStatus: nextInclude
@@ -696,8 +858,9 @@ export function DigitalNotebookView({
         actionType: 'remove_from_compilation',
       });
       await Promise.all([
-        loadTaskDetail(taskDetail.id),
-        loadReaderNotebook(selectedSubjectId, taskDetail.id),
+        loadTaskDetail(tid),
+        loadSubjectStudioPages(selectedSubjectId),
+        loadReaderNotebook(selectedSubjectId, tid),
       ]);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Update failed');
@@ -707,18 +870,20 @@ export function DigitalNotebookView({
   }
 
   async function handleMarkMissing(slot: NotebookPageSelectionRecord) {
-    if (!taskDetail) return;
+    const tid = slot.task_id || taskDetail?.id;
+    if (!tid) return;
     setBusySlot(slot.id);
     try {
-      await api.selectNotebookPage(taskDetail.id, slot.slot_number, {
+      await api.selectNotebookPage(tid, slot.slot_number, {
         submissionPageId: null,
         slotStatus: 'missing',
         includeInCompilation: true,
         actionType: 'mark_missing',
       });
       await Promise.all([
-        loadTaskDetail(taskDetail.id),
-        loadReaderNotebook(selectedSubjectId, taskDetail.id),
+        loadTaskDetail(tid),
+        loadSubjectStudioPages(selectedSubjectId),
+        loadReaderNotebook(selectedSubjectId, tid),
       ]);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to mark missing');
@@ -745,6 +910,7 @@ export function DigitalNotebookView({
       onToast('success', 'Restored.');
       await Promise.all([
         loadTaskDetail(taskDetail.id),
+        loadSubjectStudioPages(selectedSubjectId),
         loadReaderNotebook(selectedSubjectId, taskDetail.id),
       ]);
     } catch (err) {
@@ -1227,238 +1393,93 @@ export function DigitalNotebookView({
         )
       ) : (
         /* =================================================================== */
-        /* STUDIO MODE (Owner — Staged Reorder, Inline Upload & Edit)          */
+        /* STUDIO MODE (Owner — Unified Subject Pages + Live Preview)          */
         /* =================================================================== */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Left: Chapters & Staged Chapter Order */}
-          <aside className="lg:col-span-4 rounded-2xl border border-zinc-200/80 bg-white overflow-hidden">
-            <div className="p-3 border-b border-zinc-100 space-y-2.5">
-              <div className="flex items-center gap-2">
-                <div className="relative flex-1">
-                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+        <div className="space-y-4">
+          {/* Inline Quick Uploader (adds pages directly to subject) */}
+          {quickUploadMode !== 'closed' ? (
+            <form
+              onSubmit={async (e) => {
+                await handleQuickUploadSubmit(e);
+                await loadSubjectStudioPages(selectedSubjectId);
+              }}
+              className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-3 shadow-sm"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-700">
+                  Add Pages to {selectedSubject?.name || 'Subject'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setQuickUploadMode('closed')}
+                  className="text-zinc-400 hover:text-zinc-700"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              {quickUploadMode === 'new' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <input
                     type="text"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && loadTasksList()}
-                    placeholder="Filter chapters..."
-                    className="w-full h-8 pl-8 pr-2.5 text-xs border border-zinc-200 rounded-lg bg-zinc-50 focus:outline-none focus:border-zinc-400"
+                    required
+                    minLength={2}
+                    value={quickTitle}
+                    onChange={(e) => setQuickTitle(e.target.value)}
+                    placeholder="Topic / Work label *"
+                    className="sm:col-span-2 h-9 px-3 text-xs border border-zinc-200 rounded-lg bg-zinc-50"
                   />
-                </div>
-                <select
-                  aria-label="Filter status"
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  className="h-8 px-2 text-xs border border-zinc-200 rounded-lg bg-white"
-                >
-                  <option value="">All</option>
-                  <option value="awaiting_review">Review</option>
-                  <option value="in_progress">Draft</option>
-                  <option value="finalised">Finalised</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuickUploadMode(quickUploadMode === 'new' ? 'closed' : 'new');
-                    setQuickImages([]);
-                  }}
-                  className="h-8 px-2.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg inline-flex items-center gap-1 shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>New</span>
-                </button>
-              </div>
-
-              {tasksDirty ? (
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5">
-                  <span className="text-[11px] font-medium text-amber-800">Unsaved chapter order</span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraftTasks(tasks);
-                        setTasksDirty(false);
-                      }}
-                      className="px-2 py-0.5 text-[11px] text-zinc-600 hover:text-zinc-900"
-                    >
-                      Reset
-                    </button>
-                    <button
-                      type="button"
-                      disabled={savingTaskOrder}
-                      onClick={saveChapterOrder}
-                      className="px-2.5 py-0.5 text-[11px] font-semibold bg-zinc-900 text-white rounded hover:bg-zinc-800 disabled:opacity-50"
-                    >
-                      {savingTaskOrder ? 'Saving…' : 'Save Order'}
-                    </button>
-                  </div>
+                  <input
+                    type="date"
+                    required
+                    value={quickDate}
+                    onChange={(e) => setQuickDate(e.target.value)}
+                    className="h-9 px-3 text-xs border border-zinc-200 rounded-lg bg-zinc-50"
+                  />
                 </div>
               ) : null}
-            </div>
-
-            {loadingTasks ? (
-              <div className="p-3 space-y-2">
-                {[1, 2, 3].map((i) => (
-                  <div key={i} className="h-14 rounded-xl bg-zinc-100 animate-pulse" />
-                ))}
-              </div>
-            ) : draftTasks.length === 0 ? (
-              <div className="p-6 text-center space-y-2">
-                <p className="text-xs font-medium text-zinc-600">No chapters yet</p>
-                <button
-                  type="button"
-                  onClick={() => setQuickUploadMode('new')}
-                  className="h-8 inline-flex items-center gap-1 px-3 text-xs font-semibold text-white bg-zinc-900 rounded-lg"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Create Chapter</span>
-                </button>
-              </div>
-            ) : (
-              <div className="divide-y divide-zinc-100 max-h-[68vh] overflow-y-auto">
-                {draftTasks.map((t, tIdx) => {
-                  const active = t.id === selectedTaskId;
-                  return (
-                    <div
-                      key={t.id}
-                      className={`px-3.5 py-3 flex items-center gap-2 transition-colors ${
-                        active ? 'bg-zinc-900 text-white' : 'hover:bg-zinc-50 text-zinc-800'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingTaskDetails(false);
-                          setQuickUploadMode('closed');
-                          setSelectedTaskId(t.id);
-                        }}
-                        className="flex-1 text-left min-w-0"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[11px] opacity-70 tabular-nums">
-                          <span>{String(tIdx + 1).padStart(2, '0')} · {formatAcademicDate(t.academic_date)}</span>
-                          <span className="capitalize">{t.status.replace('_', ' ')}</span>
-                        </div>
-                        <p className="mt-0.5 text-xs font-semibold truncate">{t.title}</p>
-                        <p className="mt-0.5 text-[11px] opacity-70 tabular-nums">
-                          {t.selected_pages_count} ready · {t.submission_count} uploads
-                        </p>
-                      </button>
-                      {draftTasks.length > 1 ? (
-                        <div className="flex flex-col gap-0.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={tIdx === 0 || savingTaskOrder}
-                            onClick={() => moveDraftTask(tIdx, -1)}
-                            aria-label={`Move ${t.title} up`}
-                            className={`h-5 w-5 inline-flex items-center justify-center rounded ${
-                              active ? 'hover:bg-white/15 text-white' : 'hover:bg-zinc-200 text-zinc-500'
-                            } disabled:opacity-25`}
-                          >
-                            <ArrowUp className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={tIdx === draftTasks.length - 1 || savingTaskOrder}
-                            onClick={() => moveDraftTask(tIdx, 1)}
-                            aria-label={`Move ${t.title} down`}
-                            className={`h-5 w-5 inline-flex items-center justify-center rounded ${
-                              active ? 'hover:bg-white/15 text-white' : 'hover:bg-zinc-200 text-zinc-500'
-                            } disabled:opacity-25`}
-                          >
-                            <ArrowDown className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </aside>
-
-          {/* Right: Studio Workspace */}
-          <div className="lg:col-span-8 space-y-4">
-            {/* Inline Quick Uploader (New Chapter OR Existing Chapter) */}
-            {quickUploadMode !== 'closed' ? (
-              <form
-                onSubmit={handleQuickUploadSubmit}
-                className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-3 shadow-sm"
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  void handleQuickFilesSelected(e.dataTransfer.files);
+                }}
+                className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50 p-4 text-center space-y-2"
               >
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-700">
-                    {quickUploadMode === 'new'
-                      ? `New Chapter · ${selectedSubject?.name || ''}`
-                      : `Upload Pages → ${taskDetail?.title || ''}`}
-                  </h3>
+                <input
+                  ref={quickFileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleQuickFilesSelected(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+                <p className="text-xs text-zinc-600">
+                  Drag &amp; drop notebook photos here, or{' '}
                   <button
                     type="button"
-                    onClick={() => setQuickUploadMode('closed')}
-                    className="text-zinc-400 hover:text-zinc-700"
+                    onClick={() => quickFileInputRef.current?.click()}
+                    className="font-semibold text-zinc-900 underline"
                   >
-                    <X className="w-4 h-4" />
+                    browse files
                   </button>
-                </div>
-
-                {quickUploadMode === 'new' ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <input
-                      type="text"
-                      required
-                      minLength={2}
-                      value={quickTitle}
-                      onChange={(e) => setQuickTitle(e.target.value)}
-                      placeholder="Chapter / Task title *"
-                      className="sm:col-span-2 h-9 px-3 text-xs border border-zinc-200 rounded-lg bg-zinc-50"
-                    />
-                    <input
-                      type="date"
-                      required
-                      value={quickDate}
-                      onChange={(e) => setQuickDate(e.target.value)}
-                      className="h-9 px-3 text-xs border border-zinc-200 rounded-lg bg-zinc-50"
-                    />
-                  </div>
-                ) : null}
-
-                <div
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    handleQuickFilesSelected(e.dataTransfer.files);
-                  }}
-                  onClick={() => quickFileInputRef.current?.click()}
-                  className="rounded-xl border-2 border-dashed border-zinc-200 hover:border-zinc-400 bg-zinc-50/60 p-4 text-center cursor-pointer transition-colors"
-                >
-                  <input
-                    ref={quickFileInputRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => handleQuickFilesSelected(e.target.files)}
-                  />
-                  <Upload className="w-5 h-5 text-zinc-400 mx-auto mb-1" />
-                  <p className="text-xs font-medium text-zinc-600">
-                    Drop photos here or click to select (auto-compressed)
-                  </p>
-                </div>
-
+                </p>
                 {quickImages.length > 0 ? (
-                  <div className="flex flex-wrap gap-2">
-                    {quickImages.map((img, idx) => (
-                      <div key={img.id} className="relative w-20 rounded-lg border border-zinc-200 p-1 bg-white">
+                  <div className="flex flex-wrap gap-2 pt-2 justify-center">
+                    {quickImages.map((img, i) => (
+                      <div key={img.id} className="relative w-16 h-20 rounded-lg overflow-hidden border border-zinc-200 bg-white">
                         <img
                           src={img.previewUrl}
-                          alt={`Upload ${idx + 1}`}
+                          alt={`Queue ${i + 1}`}
                           style={{ transform: `rotate(${img.rotation}deg)` }}
-                          className="h-16 w-full object-contain rounded"
+                          className="w-full h-full object-cover"
                         />
                         <button
                           type="button"
-                          onClick={() =>
-                            setQuickImages((prev) => prev.filter((item) => item.id !== img.id))
-                          }
-                          className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-zinc-900 text-white flex items-center justify-center text-[10px]"
+                          onClick={() => setQuickImages((prev) => prev.filter((x) => x.id !== img.id))}
+                          className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/70 text-white text-[10px] flex items-center justify-center"
                         >
                           ×
                         </button>
@@ -1466,663 +1487,359 @@ export function DigitalNotebookView({
                     ))}
                   </div>
                 ) : null}
-
-                <div className="flex items-center justify-between gap-2">
-                  {quickUploading ? (
-                    <span className="text-xs text-zinc-500 tabular-nums">
-                      Uploading {quickProgress}%…
-                    </span>
-                  ) : (
-                    <span className="text-[11px] text-zinc-400">
-                      {quickImages.length} {quickImages.length === 1 ? 'photo' : 'photos'} ready
-                    </span>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={quickUploading || quickImages.length === 0}
-                    className="h-8 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg disabled:opacity-45"
-                  >
-                    {quickUploading ? 'Uploading…' : 'Upload Now'}
-                  </button>
-                </div>
-              </form>
-            ) : null}
-
-            {loadingDetail ? (
-              <div className="rounded-2xl border border-zinc-200 bg-white p-8 animate-pulse space-y-4">
-                <div className="h-5 w-1/2 bg-zinc-200 rounded" />
-                <div className="h-60 w-full bg-zinc-100 rounded-xl" />
               </div>
-            ) : !taskDetail ? (
-              <EmptyState
-                icon={<BookOpen className="w-5 h-5" />}
-                title="Select a chapter"
-                description="Choose a chapter on the left or create a new one."
-              />
-            ) : (
-              <>
-                {/* Compact Task Header Bar */}
-                <div className="rounded-2xl border border-zinc-200/80 bg-white p-4 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-[11px] text-zinc-500 tabular-nums">
-                        <span>{formatAcademicDate(taskDetail.academic_date, { includeWeekday: true })}</span>
-                        <span>·</span>
-                        <TaskStatusText status={taskDetail.status} />
-                      </div>
-                      <h2 className="text-lg font-bold text-zinc-900 truncate mt-0.5">
-                        {taskDetail.title}
-                      </h2>
-                      {(taskDetail.chapter || taskDetail.exercise || taskDetail.page_numbers || taskDetail.question_numbers) ? (
-                        <p className="text-xs text-zinc-500 truncate mt-0.5">
-                          {[
-                            taskDetail.chapter,
-                            taskDetail.exercise,
-                            taskDetail.page_numbers ? `Pg ${taskDetail.page_numbers}` : null,
-                            taskDetail.question_numbers ? `Q ${taskDetail.question_numbers}` : null,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </p>
-                      ) : null}
-                    </div>
+              <div className="flex items-center justify-end gap-2">
+                {quickUploading ? (
+                  <span className="text-xs text-zinc-500 tabular-nums">Uploading {quickProgress}%</span>
+                ) : null}
+                <button
+                  type="submit"
+                  disabled={quickUploading || quickImages.length === 0}
+                  className="h-8 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg disabled:opacity-50"
+                >
+                  {quickUploading ? 'Uploading…' : `Upload ${quickImages.length || ''} Pages`}
+                </button>
+              </div>
+            </form>
+          ) : null}
 
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={openTaskEditor}
-                        className="h-8 inline-flex items-center gap-1 px-2.5 text-xs font-medium text-zinc-700 border border-zinc-200 hover:bg-zinc-50 rounded-lg"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          loadReaderNotebook(selectedSubjectId, taskDetail.id);
-                          setViewMode('reader');
-                        }}
-                        className="h-8 inline-flex items-center gap-1 px-2.5 text-xs font-medium text-zinc-700 border border-zinc-200 hover:bg-zinc-50 rounded-lg"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>Preview</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setQuickUploadMode(quickUploadMode === 'existing' ? 'closed' : 'existing');
-                          setQuickImages([]);
-                        }}
-                        className="h-8 inline-flex items-center gap-1 px-2.5 text-xs font-medium text-zinc-700 border border-zinc-200 hover:bg-zinc-50 rounded-lg"
-                      >
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>+ Upload</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleAddMissingSlot}
-                        className="h-8 inline-flex items-center gap-1 px-2.5 text-xs font-medium text-zinc-700 border border-zinc-200 hover:bg-zinc-50 rounded-lg"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Slot</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteTask(true)}
-                        aria-label="Delete chapter"
-                        className="h-8 w-8 inline-flex items-center justify-center text-red-600 border border-red-200 hover:bg-red-50 rounded-lg"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={
-                          finalising ||
-                          (taskDetail.status !== 'finalised' && !finalisationCheck?.canFinalise)
-                        }
-                        onClick={handleToggleFinalise}
-                        title={
-                          taskDetail.status !== 'finalised' && finalisationCheck?.reason
-                            ? finalisationCheck.reason
-                            : undefined
-                        }
-                        className={`h-8 inline-flex items-center gap-1 px-3 text-xs font-semibold rounded-lg disabled:opacity-45 ${
-                          taskDetail.status === 'finalised'
-                            ? 'text-zinc-700 bg-zinc-100 hover:bg-zinc-200'
-                            : 'text-white bg-[#128807] hover:bg-[#0E6E05]'
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>{taskDetail.status === 'finalised' ? 'Reopen' : 'Finalise'}</span>
-                      </button>
-                    </div>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Left: Unified Subject Pages (Drag & Drop Reorder, NO Chapters Sidebar) */}
+            <div className="lg:col-span-5 rounded-2xl border border-zinc-200/80 bg-white overflow-hidden">
+              <div className="p-3.5 border-b border-zinc-100 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <GripVertical className="w-4 h-4 text-zinc-400" />
+                    <span className="text-xs font-bold text-zinc-900">
+                      All Pages ({subjectPages.length})
+                    </span>
                   </div>
-
-                  {editingTaskDetails ? (
-                    <form
-                      onSubmit={handleSaveTaskDetails}
-                      className="rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 space-y-3"
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickUploadMode(quickUploadMode === 'closed' ? 'new' : 'closed');
+                        setQuickImages([]);
+                      }}
+                      className="h-7 px-2.5 text-[11px] font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg inline-flex items-center gap-1"
                     >
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
-                        <input
-                          type="text"
-                          required
-                          minLength={2}
-                          value={editTitle}
-                          onChange={(e) => setEditTitle(e.target.value)}
-                          placeholder="Title *"
-                          className="sm:col-span-2 h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
-                        />
-                        <input
-                          type="date"
-                          required
-                          value={editDate}
-                          onChange={(e) => setEditDate(e.target.value)}
-                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
-                        />
-                        <select
-                          value={editSubjectId}
-                          onChange={(e) => setEditSubjectId(e.target.value)}
-                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
-                        >
-                          {subjects.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="text"
-                          value={editChapter}
-                          onChange={(e) => setEditChapter(e.target.value)}
-                          placeholder="Chapter"
-                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
-                        />
-                        <input
-                          type="text"
-                          value={editExercise}
-                          onChange={(e) => setEditExercise(e.target.value)}
-                          placeholder="Exercise"
-                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
-                        />
-                        <input
-                          type="text"
-                          value={editPages}
-                          onChange={(e) => setEditPages(e.target.value)}
-                          placeholder="Book Pages"
-                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
-                        />
-                        <input
-                          type="text"
-                          value={editQuestions}
-                          onChange={(e) => setEditQuestions(e.target.value)}
-                          placeholder="Questions"
-                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
-                        />
-                        <input
-                          type="text"
-                          value={editInstructions}
-                          onChange={(e) => setEditInstructions(e.target.value)}
-                          placeholder="Instructions"
-                          className="h-8 px-2.5 border border-zinc-200 rounded-lg bg-white"
-                        />
-                      </div>
-                      <div className="flex justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setEditingTaskDetails(false)}
-                          className="h-7 px-3 text-xs text-zinc-600 hover:text-zinc-900"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={savingTaskDetails}
-                          className="h-7 px-3.5 text-xs font-semibold text-white bg-zinc-900 rounded-lg disabled:opacity-50"
-                        >
-                          {savingTaskDetails ? 'Saving…' : 'Save'}
-                        </button>
-                      </div>
-                    </form>
-                  ) : null}
+                      <Plus className="w-3 h-3" />
+                      <span>Add Pages</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingSlotOrder || subjectPages.length === 0}
+                      onClick={handleSubjectAutoRenumber}
+                      className="h-7 px-2 text-[11px] font-medium border border-zinc-200 rounded-lg bg-zinc-50 text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
+                    >
+                      Auto 1..N
+                    </button>
+                  </div>
                 </div>
 
-                {/* Staged Page Order Strip (Zero-Error Bulk Save!) */}
-                {draftSelections.length > 1 ? (
-                  <div className="rounded-2xl border border-zinc-200/80 bg-white p-3.5 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <GripVertical className="w-4 h-4 text-zinc-400" />
-                        <span className="text-xs font-bold text-zinc-800">Page Order &amp; Numbering</span>
-                        <button
-                          type="button"
-                          disabled={savingSlotOrder}
-                          onClick={handleAutoRenumberSlots}
-                          className="h-6 px-2 text-[11px] font-medium border border-zinc-200 rounded bg-zinc-50 text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
-                        >
-                          Auto-Number 1..N
-                        </button>
-                      </div>
-
-                      {slotsDirty ? (
-                        <div className="flex items-center gap-2">
-                          <span className="text-[11px] font-medium text-amber-700">Unsaved order</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDraftSelections(taskDetail.selections ?? []);
-                              setSlotsDirty(false);
-                            }}
-                            className="h-7 px-2.5 text-xs font-medium text-zinc-600 border border-zinc-200 rounded-lg hover:bg-zinc-50"
-                          >
-                            Reset
-                          </button>
-                          <button
-                            type="button"
-                            disabled={savingSlotOrder}
-                            onClick={savePageOrder}
-                            className="h-7 inline-flex items-center gap-1 px-3 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg disabled:opacity-50"
-                          >
-                            <Save className="w-3 h-3" />
-                            <span>{savingSlotOrder ? 'Saving…' : 'Save Order'}</span>
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="text-[11px] text-zinc-400 inline-flex items-center gap-1">
-                          <Check className="w-3 h-3 text-emerald-600" />
-                          <span>Synced</span>
-                        </span>
-                      )}
-                    </div>
-
-                    {slotAnomalies.duplicates.length > 0 || slotAnomalies.missing.length > 0 ? (
-                      <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 flex flex-wrap items-center gap-2">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
-                        {slotAnomalies.duplicates.length > 0 ? (
-                          <span>
-                            Duplicate notebook page {slotAnomalies.duplicates.length === 1 ? 'number' : 'numbers'}:{' '}
-                            <strong>{slotAnomalies.duplicates.map((d) => d.pageNumber).join(', ')}</strong>
-                          </span>
-                        ) : null}
-                        {slotAnomalies.missing.length > 0 ? (
-                          <span>
-                            Missing notebook page {slotAnomalies.missing.length === 1 ? 'number' : 'numbers'}:{' '}
-                            <strong>{slotAnomalies.missing.join(', ')}</strong>
-                          </span>
-                        ) : null}
-                      </div>
-                    ) : null}
-
-                    <div className="flex flex-wrap gap-2">
-                      {draftSelections.map((slot, tileIdx) => {
-                        const selPage = slot.selected_page;
-                        const isDragging = draggedSlotId === slot.id;
-                        const isOver = dragOverSlotId === slot.id && draggedSlotId !== slot.id;
-                        return (
-                          <div
-                            key={`tile-${slot.id}`}
-                            draggable={!savingSlotOrder}
-                            onDragStart={(e) => {
-                              setDraggedSlotId(slot.id);
-                              e.dataTransfer.effectAllowed = 'move';
-                              e.dataTransfer.setData('text/plain', slot.id);
-                            }}
-                            onDragOver={(e) => {
-                              e.preventDefault();
-                              if (dragOverSlotId !== slot.id) setDragOverSlotId(slot.id);
-                            }}
-                            onDrop={(e) => {
-                              e.preventDefault();
-                              handleDraftDrop(slot.id);
-                            }}
-                            onDragEnd={() => {
-                              setDraggedSlotId(null);
-                              setDragOverSlotId(null);
-                            }}
-                            className={`w-28 rounded-xl border bg-zinc-50/70 p-2 cursor-grab active:cursor-grabbing select-none transition-all space-y-1.5 ${
-                              isDragging
-                                ? 'opacity-40 border-dashed border-zinc-400'
-                                : isOver
-                                ? 'border-2 border-zinc-900 scale-[1.03]'
-                                : 'border-zinc-200 hover:border-zinc-400'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between text-[11px] font-bold text-zinc-800">
-                              <span>Pg {tileIdx + 1}</span>
-                              <div className="flex items-center gap-0.5">
-                                <button
-                                  type="button"
-                                  disabled={tileIdx === 0}
-                                  onClick={() => moveDraftSlotToIndex(tileIdx, tileIdx - 1)}
-                                  className="h-4 w-4 inline-flex items-center justify-center rounded hover:bg-zinc-200 disabled:opacity-25"
-                                >
-                                  <ArrowLeft className="w-2.5 h-2.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={tileIdx === draftSelections.length - 1}
-                                  onClick={() => moveDraftSlotToIndex(tileIdx, tileIdx + 1)}
-                                  className="h-4 w-4 inline-flex items-center justify-center rounded hover:bg-zinc-200 disabled:opacity-25"
-                                >
-                                  <ArrowRight className="w-2.5 h-2.5" />
-                                </button>
-                              </div>
-                            </div>
-                            <div className="h-14 rounded-lg bg-white border border-zinc-100 flex items-center justify-center overflow-hidden">
-                              {selPage?.signed_url ? (
-                                <img
-                                  src={selPage.signed_url}
-                                  alt={`Page ${tileIdx + 1}`}
-                                  referrerPolicy="no-referrer"
-                                  style={{
-                                    transform: `rotate(${slot.rotation_override || selPage.rotation || 0}deg)`,
-                                  }}
-                                  className="max-h-full max-w-full object-contain pointer-events-none"
-                                />
-                              ) : (
-                                <span className="text-[10px] text-zinc-400">
-                                  {slot.slot_status === 'missing' ? 'Missing' : 'Empty'}
-                                </span>
-                              )}
-                            </div>
-                            <select
-                              aria-label={`Set page number for Pg ${tileIdx + 1}`}
-                              value={tileIdx + 1}
-                              onChange={(e) => moveDraftSlotToIndex(tileIdx, Number(e.target.value) - 1)}
-                              className="w-full px-1.5 py-1 text-[11px] font-medium text-zinc-700 bg-white border border-zinc-200 rounded-md cursor-pointer"
-                            >
-                              {draftSelections.map((_, n) => (
-                                <option key={n + 1} value={n + 1}>
-                                  → Pg {n + 1}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        );
-                      })}
+                {subjectPagesDirty ? (
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5">
+                    <span className="text-[11px] font-medium text-amber-800">Unsaved page order</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void loadSubjectStudioPages(selectedSubjectId)}
+                        className="px-2 py-0.5 text-[11px] text-zinc-600 hover:text-zinc-900"
+                      >
+                        Reset
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingSlotOrder}
+                        onClick={saveSubjectPageOrder}
+                        className="h-6 inline-flex items-center gap-1 px-2.5 text-[11px] font-semibold bg-zinc-900 text-white rounded hover:bg-zinc-800 disabled:opacity-50"
+                      >
+                        <Save className="w-3 h-3" />
+                        <span>{savingSlotOrder ? 'Saving…' : 'Save Order'}</span>
+                      </button>
                     </div>
                   </div>
                 ) : null}
 
-                {/* Page Slot Cards */}
-                <div className="space-y-4">
-                  {draftSelections.map((slot, slotIdx) => {
+                {subjectAnomalies.duplicates.length > 0 || subjectAnomalies.missing.length > 0 ? (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900 flex flex-wrap items-center gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+                    {subjectAnomalies.duplicates.length > 0 ? (
+                      <span>
+                        Duplicate Pg #:{' '}
+                        <strong>{subjectAnomalies.duplicates.map((d) => d.pageNumber).join(', ')}</strong>
+                      </span>
+                    ) : null}
+                    {subjectAnomalies.missing.length > 0 ? (
+                      <span>
+                        Missing Pg #:{' '}
+                        <strong>{subjectAnomalies.missing.join(', ')}</strong>
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+
+              {loadingSubjectPages ? (
+                <div className="p-4 space-y-2">
+                  {[1, 2, 3, 4].map((i) => (
+                    <div key={i} className="h-16 rounded-xl bg-zinc-100 animate-pulse" />
+                  ))}
+                </div>
+              ) : subjectPages.length === 0 ? (
+                <div className="p-8 text-center space-y-2">
+                  <p className="text-xs font-medium text-zinc-600">No notebook pages in this subject yet</p>
+                  <button
+                    type="button"
+                    onClick={() => setQuickUploadMode('new')}
+                    className="h-8 inline-flex items-center gap-1 px-3 text-xs font-semibold text-white bg-zinc-900 rounded-lg"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Upload First Pages</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="divide-y divide-zinc-100 max-h-[72vh] overflow-y-auto">
+                  {subjectPages.map(({ task, slot }, idx) => {
                     const selPage = slot.selected_page;
-                    const effectiveRot = slot.rotation_override || selPage?.rotation || 0;
-                    const historyOpen = Boolean(expandedHistorySlots[slot.id]);
-                    const isBusy = busySlot === slot.id || savingSlotOrder;
-
+                    const isActive = activeSubjectPage?.slot.id === slot.id;
+                    const isDragging = draggedSlotId === slot.id;
+                    const isOver = dragOverSlotId === slot.id && draggedSlotId !== slot.id;
+                    const rot = slot.rotation_override || selPage?.rotation || 0;
                     return (
-                      <section
+                      <div
                         key={slot.id}
-                        aria-label={`Notebook Page ${slotIdx + 1}`}
-                        className="rounded-2xl border border-zinc-200/80 bg-white overflow-hidden"
+                        draggable={!savingSlotOrder}
+                        onDragStart={(e) => {
+                          setDraggedSlotId(slot.id);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', slot.id);
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          if (dragOverSlotId !== slot.id) setDragOverSlotId(slot.id);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          handleSubjectPageDrop(slot.id);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedSlotId(null);
+                          setDragOverSlotId(null);
+                        }}
+                        onClick={() => setActiveStudioSlotId(slot.id)}
+                        className={`p-2.5 flex items-center gap-2.5 cursor-pointer select-none transition-colors ${
+                          isActive
+                            ? 'bg-zinc-900 text-white'
+                            : isOver
+                              ? 'bg-amber-50 border-y border-amber-400'
+                              : 'hover:bg-zinc-50 text-zinc-800'
+                        } ${isDragging ? 'opacity-40' : ''}`}
                       >
-                        <div className="px-4 py-3 bg-zinc-50/70 border-b border-zinc-100 flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2.5">
-                            <span className="text-xs font-bold text-zinc-900 tabular-nums">
-                              Display #{slotIdx + 1}
-                            </span>
-                            <label className="inline-flex items-center gap-1 text-[11px] text-zinc-600">
-                              <span>Notebook Pg #</span>
-                              <input
-                                type="number"
-                                min={1}
-                                max={9999}
-                                aria-label={`Notebook page number for Display ${slotIdx + 1}`}
-                                value={slot.notebook_page_number ?? ''}
-                                onChange={(e) => {
-                                  const v = e.target.value;
-                                  setDraftSelections((prev) =>
-                                    prev.map((s) =>
-                                      s.id === slot.id
-                                        ? {
-                                            ...s,
-                                            notebook_page_number: v === '' ? null : Math.trunc(Number(v)),
-                                          }
-                                        : s
-                                    )
-                                  );
-                                }}
-                                onBlur={(e) => void handleUpdateNotebookPageNumber(slot, e.target.value)}
-                                className="w-14 h-6 px-1.5 text-xs font-mono border border-zinc-200 rounded bg-white text-zinc-900 tabular-nums"
-                              />
-                            </label>
-                            <SlotStatusIndicator status={slot.slot_status} />
-                            {!slot.include_in_compilation ? (
-                              <span className="text-[11px] text-zinc-400">· Excluded</span>
-                            ) : null}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1">
-                            {selPage ? (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleRotateSlot(slot, 90)}
-                                className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-700 hover:bg-zinc-50"
-                              >
-                                <RotateCw className="w-3 h-3" />
-                                <span>Rotate</span>
-                              </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleToggleExcludeSlot(slot)}
-                              className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-700 hover:bg-zinc-50"
-                            >
-                              {slot.include_in_compilation ? (
-                                <>
-                                  <EyeOff className="w-3 h-3" />
-                                  <span>Exclude</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Eye className="w-3 h-3" />
-                                  <span>Include</span>
-                                </>
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleMarkMissing(slot)}
-                              className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-amber-200 bg-amber-50 rounded-md text-amber-800 hover:bg-amber-100"
-                            >
-                              <AlertTriangle className="w-3 h-3" />
-                              <span>Missing</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => openImportPicker(slot, false)}
-                              className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-800 hover:bg-zinc-50"
-                            >
-                              <FolderSearch className="w-3 h-3" />
-                              <span>Pick Upload</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedHistorySlots((prev) => ({
-                                  ...prev,
-                                  [slot.id]: !prev[slot.id],
-                                }))
-                              }
-                              className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-600 hover:bg-zinc-50"
-                            >
-                              <History className="w-3 h-3" />
-                              <span>{slot.version_history?.length ?? 0}</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="p-4 space-y-4">
-                          {selPage ? (
-                            <div className="space-y-2">
-                              <div className="flex items-center justify-between text-[11px] text-zinc-500">
-                                <span>
-                                  <strong className="text-zinc-800">{selPage.contributor_name}</strong>{' '}
-                                  (Roll {selPage.contributor_roll})
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setReportTarget({
-                                      taskId: taskDetail.id,
-                                      taskTitle: taskDetail.title,
-                                      submissionId: selPage.submission_id,
-                                      submissionPageId: selPage.id,
-                                      contributorName: selPage.contributor_name || 'Student',
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 hover:text-red-600"
-                                >
-                                  <Flag className="w-3 h-3" />
-                                  <span>Report</span>
-                                </button>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setLightbox({
-                                    url: selPage.signed_url || '',
-                                    title: `${taskDetail.title} — Page ${slotIdx + 1}`,
-                                    subtitle: `${selPage.contributor_name} (Roll ${selPage.contributor_roll})`,
-                                    rot: effectiveRot,
-                                  })
-                                }
-                                className="w-full rounded-xl border border-zinc-200 bg-zinc-50 p-3 flex items-center justify-center hover:border-zinc-400 transition-colors"
-                              >
-                                {selPage.signed_url ? (
-                                  <img
-                                    src={selPage.signed_url}
-                                    alt={`${taskDetail.title} page ${slotIdx + 1}`}
-                                    referrerPolicy="no-referrer"
-                                    style={{ transform: `rotate(${effectiveRot}deg)` }}
-                                    className="max-h-[420px] max-w-full object-contain rounded"
-                                  />
-                                ) : (
-                                  <span className="py-10 text-xs text-zinc-400">Image unavailable</span>
-                                )}
-                              </button>
-                            </div>
+                        <GripVertical className={`w-4 h-4 shrink-0 cursor-grab ${isActive ? 'text-zinc-400' : 'text-zinc-300'}`} />
+                        <div className="w-11 h-14 rounded-md border border-zinc-200 bg-white overflow-hidden shrink-0 flex items-center justify-center">
+                          {selPage?.signed_url ? (
+                            <img
+                              src={selPage.signed_url}
+                              alt={`Page ${idx + 1}`}
+                              referrerPolicy="no-referrer"
+                              style={{ transform: `rotate(${rot}deg)` }}
+                              className="w-full h-full object-cover"
+                            />
                           ) : (
-                            <div className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50 p-5 text-center space-y-2">
-                              <p className="text-xs font-semibold text-zinc-700">
-                                Empty Page {slotIdx + 1}
-                              </p>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => openImportPicker(slot, false)}
-                                className="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg"
-                              >
-                                <FolderSearch className="w-3.5 h-3.5" />
-                                <span>Pick from Uploads</span>
-                              </button>
-                            </div>
+                            <span className="text-[9px] text-zinc-400 font-medium">Empty</span>
                           )}
-
-                          {slot.alternatives.length > 0 ? (
-                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
-                              {slot.alternatives.map((alt) => {
-                                const isSelected = selPage?.id === alt.id;
-                                return (
-                                  <div
-                                    key={alt.id}
-                                    className={`rounded-xl border p-2 flex flex-col gap-2 ${
-                                      isSelected
-                                        ? 'border-emerald-600 bg-emerald-50/40'
-                                        : 'border-zinc-200 bg-white'
-                                    }`}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setLightbox({
-                                          url: alt.signed_url || '',
-                                          title: `${taskDetail.title} — Pg ${alt.page_number}`,
-                                          subtitle: `${alt.contributor_name} (Roll ${alt.contributor_roll})`,
-                                          rot: alt.rotation,
-                                        })
-                                      }
-                                      className="aspect-[4/3] rounded-lg bg-zinc-50 overflow-hidden flex items-center justify-center"
-                                    >
-                                      {alt.signed_url ? (
-                                        <img
-                                          src={alt.signed_url}
-                                          alt={`Pg ${alt.page_number}`}
-                                          referrerPolicy="no-referrer"
-                                          style={{ transform: `rotate(${alt.rotation}deg)` }}
-                                          className="max-h-full max-w-full object-contain"
-                                        />
-                                      ) : (
-                                        <span className="text-[10px] text-zinc-400">Unavailable</span>
-                                      )}
-                                    </button>
-                                    <div className="text-[11px] truncate text-zinc-600">
-                                      {alt.contributor_name} · Pg {alt.page_number}
-                                    </div>
-                                    <button
-                                      type="button"
-                                      disabled={isBusy || isSelected}
-                                      onClick={() =>
-                                        handleSelectSlot(slot, alt, selPage ? 'replace' : 'select')
-                                      }
-                                      className={`mt-auto h-7 w-full text-[11px] font-semibold rounded-md ${
-                                        isSelected
-                                          ? 'bg-emerald-600 text-white'
-                                          : 'bg-zinc-900 text-white hover:bg-zinc-800'
-                                      }`}
-                                    >
-                                      {isSelected ? 'Selected' : 'Use'}
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          ) : null}
-
-                          {historyOpen ? (
-                            <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 space-y-1.5">
-                              {(slot.version_history ?? []).length === 0 ? (
-                                <p className="text-[11px] text-zinc-400">No history yet.</p>
-                              ) : (
-                                (slot.version_history ?? []).map((h) => (
-                                  <div
-                                    key={h.id}
-                                    className="flex items-center justify-between gap-2 text-[11px] bg-white border border-zinc-200 rounded-lg px-2.5 py-1.5"
-                                  >
-                                    <span className="text-zinc-600">
-                                      <strong className="text-zinc-900 capitalize">
-                                        {h.action_type.replace(/_/g, ' ')}
-                                      </strong>{' '}
-                                      · {h.changed_by_name} · {formatIstTimestamp(h.created_at)}
-                                    </span>
-                                    {h.previous_submission_page_id ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleRestoreHistory(h.id)}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium border border-zinc-200 rounded hover:bg-zinc-50"
-                                      >
-                                        <RotateCcw className="w-2.5 h-2.5" />
-                                        <span>Restore</span>
-                                      </button>
-                                    ) : null}
-                                  </div>
-                                ))
-                              )}
-                            </div>
-                          ) : null}
                         </div>
-                      </section>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold tabular-nums">Page {idx + 1}</span>
+                            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isActive ? 'bg-white/15 text-zinc-200' : 'bg-zinc-100 text-zinc-600'}`}>
+                              {slot.notebook_page_number ? `Pg #${slot.notebook_page_number}` : 'Unnumbered'}
+                            </span>
+                            {!slot.include_in_compilation ? (
+                              <span className="text-[10px] text-amber-400">Excluded</span>
+                            ) : null}
+                          </div>
+                          <p className={`text-[11px] truncate mt-0.5 ${isActive ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                            {task.title} · {formatAcademicDate(task.academic_date)}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            disabled={idx === 0 || savingSlotOrder}
+                            onClick={() => moveSubjectPageToIndex(idx, idx - 1)}
+                            aria-label={`Move Page ${idx + 1} up`}
+                            className={`h-6 w-6 inline-flex items-center justify-center rounded ${isActive ? 'hover:bg-white/15 text-white' : 'hover:bg-zinc-200 text-zinc-500'} disabled:opacity-25`}
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === subjectPages.length - 1 || savingSlotOrder}
+                            onClick={() => moveSubjectPageToIndex(idx, idx + 1)}
+                            aria-label={`Move Page ${idx + 1} down`}
+                            className={`h-6 w-6 inline-flex items-center justify-center rounded ${isActive ? 'hover:bg-white/15 text-white' : 'hover:bg-zinc-200 text-zinc-500'} disabled:opacity-25`}
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
-              </>
-            )}
+              )}
+            </div>
+
+            {/* Right: Live Page Preview & Controls */}
+            <div className="lg:col-span-7 rounded-2xl border border-zinc-200/80 bg-white overflow-hidden">
+              {!activeSubjectPage ? (
+                <div className="p-12 text-center text-xs text-zinc-500">
+                  Select a page on the left to preview, reorder, or edit its notebook page number.
+                </div>
+              ) : (() => {
+                const { task, slot } = activeSubjectPage;
+                const selPage = slot.selected_page;
+                const effectiveRot = slot.rotation_override || selPage?.rotation || 0;
+                const isBusy = busySlot === slot.id || savingSlotOrder;
+                return (
+                  <div>
+                    <div className="px-4 py-3 bg-zinc-50/70 border-b border-zinc-100 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold text-zinc-900 tabular-nums">
+                          Live Preview · Page {activeSubjectPageIndex + 1} of {subjectPages.length}
+                        </span>
+                        <label className="inline-flex items-center gap-1 text-[11px] text-zinc-600">
+                          <span>Pg #</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={9999}
+                            aria-label={`Notebook page number for Page ${activeSubjectPageIndex + 1}`}
+                            value={slot.notebook_page_number ?? ''}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              const parsed = v === '' ? null : Math.trunc(Number(v));
+                              setSubjectPages((prev) =>
+                                prev.map((p) =>
+                                  p.slot.id === slot.id
+                                    ? { ...p, slot: { ...p.slot, notebook_page_number: parsed } }
+                                    : p
+                                )
+                              );
+                            }}
+                            onBlur={(e) => void handleUpdateNotebookPageNumber(slot, e.target.value)}
+                            className="w-14 h-6 px-1.5 text-xs font-mono border border-zinc-200 rounded bg-white text-zinc-900 tabular-nums"
+                          />
+                        </label>
+                        <SlotStatusIndicator status={slot.slot_status} />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={activeSubjectPageIndex <= 0}
+                          onClick={() => setActiveStudioSlotId(subjectPages[activeSubjectPageIndex - 1].slot.id)}
+                          className="h-7 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-700 hover:bg-zinc-50 disabled:opacity-35"
+                        >
+                          Prev
+                        </button>
+                        <button
+                          type="button"
+                          disabled={activeSubjectPageIndex >= subjectPages.length - 1}
+                          onClick={() => setActiveStudioSlotId(subjectPages[activeSubjectPageIndex + 1].slot.id)}
+                          className="h-7 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-700 hover:bg-zinc-50 disabled:opacity-35"
+                        >
+                          Next
+                        </button>
+                        {selPage ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleRotateSlot(slot, 90)}
+                            className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-700 hover:bg-zinc-50"
+                          >
+                            <RotateCw className="w-3 h-3" />
+                            <span>Rotate</span>
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleToggleExcludeSlot(slot)}
+                          className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-700 hover:bg-zinc-50"
+                        >
+                          {slot.include_in_compilation ? (
+                            <>
+                              <EyeOff className="w-3 h-3" />
+                              <span>Exclude</span>
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="w-3 h-3" />
+                              <span>Include</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleMarkMissing(slot)}
+                          className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-amber-200 bg-amber-50 rounded-md text-amber-800 hover:bg-amber-100"
+                        >
+                          <AlertTriangle className="w-3 h-3" />
+                          <span>Missing</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => openImportPicker(slot, false)}
+                          className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-800 hover:bg-zinc-50"
+                        >
+                          <FolderSearch className="w-3 h-3" />
+                          <span>Replace</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="p-4 bg-zinc-50/40 flex flex-col items-center justify-center min-h-[54vh]">
+                      {selPage?.signed_url ? (
+                        <img
+                          src={selPage.signed_url}
+                          alt={`Live preview Page ${activeSubjectPageIndex + 1}`}
+                          referrerPolicy="no-referrer"
+                          style={{ transform: `rotate(${effectiveRot}deg)` }}
+                          className="max-h-[62vh] w-auto object-contain rounded-lg border border-zinc-200 bg-white shadow-sm"
+                        />
+                      ) : (
+                        <div className="py-16 text-center space-y-2">
+                          <p className="text-xs text-zinc-500">No page image selected for this slot.</p>
+                          <button
+                            type="button"
+                            onClick={() => openImportPicker(slot, false)}
+                            className="h-8 px-3 text-xs font-semibold text-white bg-zinc-900 rounded-lg"
+                          >
+                            Pick Uploaded Photo
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="px-4 py-2.5 border-t border-zinc-100 bg-white flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
+                      <span>
+                        {task.title} · {formatAcademicDate(task.academic_date)}
+                      </span>
+                      {selPage ? (
+                        <span>
+                          {selPage.contributor_name || 'Student'}
+                          {selPage.contributor_roll ? ` (Roll ${selPage.contributor_roll})` : ''}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
           </div>
         </div>
       )}

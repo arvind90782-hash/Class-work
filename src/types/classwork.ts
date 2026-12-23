@@ -311,6 +311,7 @@ export interface DashboardSummary {
 export interface PdfCompilationTaskEntry {
   task: TaskRecord;
   pages: Array<{
+    selection_id?: string;
     slot_number: number;
     slot_status: PageSlotStatus;
     rotation: number;
@@ -353,6 +354,7 @@ export interface PdfCompilationPayload {
   nextVersionNumber: number;
   generatedAtIst: string;
   entries: PdfCompilationTaskEntry[];
+  subject_page_order?: string[];
   warnings: string[];
   totalSelectedPages: number;
   totalMissingPages: number;

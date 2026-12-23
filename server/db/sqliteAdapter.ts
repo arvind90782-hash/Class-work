@@ -2647,6 +2647,19 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     return detail?.selections ?? [];
   }
 
+  async reorderSubjectPages(
+    actorId: string,
+    subjectId: string,
+    orderedSelectionIds: string[]
+  ): Promise<string[]> {
+    const unique = [...new Set(orderedSelectionIds)];
+    this.setMeta(`subject_page_order:${subjectId}`, JSON.stringify(unique));
+    this.logAudit(actorId, 'subject_pages_reordered', 'subjects', subjectId, null, {
+      ordered_selection_ids: unique,
+    });
+    return unique;
+  }
+
   async updateNotebookSlotNumber(
     actorId: string,
     taskId: string,
@@ -2862,6 +2875,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
           );
         }
         selectedPages.push({
+          selection_id: slot.id,
           slot_number: slot.slot_number,
           slot_status: slot.slot_status,
           rotation: normalizeRotation(slot.rotation_override || slot.selected_page.rotation),
@@ -2897,6 +2911,12 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       );
     }
 
+    const rawOrder = params.subjectId ? this.getMeta(`subject_page_order:${params.subjectId}`) : null;
+    let subjectPageOrder: string[] | undefined;
+    if (rawOrder) {
+      try { subjectPageOrder = JSON.parse(rawOrder) as string[]; } catch { subjectPageOrder = undefined; }
+    }
+
     return {
       pdfType: params.pdfType,
       title,
@@ -2906,6 +2926,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       nextVersionNumber,
       generatedAtIst: formatIstTimestamp(new Date().toISOString()),
       entries,
+      subject_page_order: subjectPageOrder,
       warnings,
       totalSelectedPages,
       totalMissingPages,

@@ -1500,6 +1500,30 @@ export function createApiApp(): express.Express {
   );
 
   app.put(
+    '/api/notebook/subjects/:subjectId/pages/reorder',
+    requireOwner,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const schema = z.object({ orderedSelectionIds: z.array(z.string().min(1)) });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Provide ordered selection IDs.' });
+          return;
+        }
+        const { repo } = getBackendServices();
+        const orderedSelectionIds = await repo.reorderSubjectPages(
+          req.authUser!.id,
+          String(req.params.subjectId),
+          parsed.data.orderedSelectionIds
+        );
+        res.json({ orderedSelectionIds });
+      } catch (err) {
+        res.status(400).json({ error: safeApiError(err, 'Failed to reorder subject pages') });
+      }
+    }
+  );
+
+  app.put(
     '/api/notebook/subjects/:subjectId/tasks/reorder',
     requireOwner,
     async (req: AuthenticatedRequest, res: Response) => {
