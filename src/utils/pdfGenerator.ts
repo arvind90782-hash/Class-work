@@ -45,11 +45,15 @@ async function fetchAndOrientImage(
     const rot = normalizeRotation(rotation);
     const natW = img.naturalWidth || 1200;
     const natH = img.naturalHeight || 1600;
+    const maxPdfDim = 1650;
+    const scale = Math.max(natW, natH) > maxPdfDim ? maxPdfDim / Math.max(natW, natH) : 1;
+    const drawW = Math.max(1, Math.round(natW * scale));
+    const drawH = Math.max(1, Math.round(natH * scale));
     const swapped = rot === 90 || rot === 270;
 
     const canvas = document.createElement('canvas');
-    canvas.width = swapped ? natH : natW;
-    canvas.height = swapped ? natW : natH;
+    canvas.width = swapped ? drawH : drawW;
+    canvas.height = swapped ? drawW : drawH;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D context unavailable');
 
@@ -57,12 +61,18 @@ async function fetchAndOrientImage(
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.translate(canvas.width / 2, canvas.height / 2);
     ctx.rotate((rot * Math.PI) / 180);
-    ctx.drawImage(img, -natW / 2, -natH / 2, natW, natH);
+    ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+
+    const outW = canvas.width;
+    const outH = canvas.height;
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+    canvas.width = 0;
+    canvas.height = 0;
 
     return {
-      dataUrl: canvas.toDataURL('image/jpeg', 0.88),
-      width: canvas.width,
-      height: canvas.height,
+      dataUrl,
+      width: outW,
+      height: outH,
     };
   } finally {
     URL.revokeObjectURL(objectUrl);
@@ -271,10 +281,52 @@ export async function generateClassworkPdf(
   }
 
   // --------------------------------------------------------------------------
-  // 3. Render Every Selected Notebook Page (One Image per A4 Page, Correct Orientation)
+  // 3. Render Every Selected Notebook Page (Respecting Subject Page Order)
   // --------------------------------------------------------------------------
-  const totalImages = payload.entries.reduce((sum, e) => sum + e.pages.length, 0);
-  let processedImages = 0;
+  const flatItems: Array<{
+    entry: PdfCompilationPayload['entries'][number];
+    page: PdfCompilationPayload['entries'][number]['pages'][number];
+    isFirstInTask: boolean;
+  }> = [];
+  for (const entry of payload.entries) {
+    entry.pages.forEach((page, pIdx) => {
+      flatItems.push({ entry, page, isFirstInTask: pIdx === 0 });
+    });
+  }
+  if (payload.subject_page_order && payload.subject_page_order.length > 0) {
+    const pos = new Map(payload.subject_page_order.map((id, idx) => [id, idx]));
+    flatItems.sort((a, b) => {
+      const pa = a.page.selection_id ? pos.get(a.page.selection_id) : undefined;
+      const pb = b.page.selection_id ? pos.get(b.page.selection_id) : undefined;
+      if (pa !== undefined && pb !== undefined) return pa - pb;
+      if (pa !== undefined) return -1;
+      if (pb !== undefined) return 1;
+      return 0;
+    });
+  }
+
+  const totalImages = flatItems.length;
+  onProgress?.(`Fetching ${totalImages} notebook pages...`, 12);
+
+  // Pre-fetch and orient images in parallel batches of 4 for fast PDF generation
+  const loadedResults: Array<LoadedCanvasImage | null> = new Array(totalImages).fill(null);
+  for (let start = 0; start < flatItems.length; start += 4) {
+    const batch = flatItems.slice(start, start + 4);
+    await Promise.all(
+      batch.map(async (item, offset) => {
+        const idx = start + offset;
+        if (item.page.mime_type === 'application/pdf') return;
+        try {
+          loadedResults[idx] = await fetchAndOrientImage(item.page.signed_url, item.page.rotation);
+        } catch (err) {
+          const msg = `Failed to load image for ${item.entry.task.subject_short_name} · "${item.entry.task.title}" (Page ${item.page.slot_number}): ${err instanceof Error ? err.message : 'fetch error'}`;
+          warnings.push(msg);
+        }
+      })
+    );
+    const pct = Math.min(82, 12 + Math.round(((start + batch.length) / Math.max(1, totalImages)) * 70));
+    onProgress?.(`Prepared ${Math.min(start + batch.length, totalImages)} of ${totalImages} pages...`, pct);
+  }
 
   interface PageMetaRecord {
     pageIndex: number;
@@ -286,7 +338,8 @@ export async function generateClassworkPdf(
   }
   const pageMetas: PageMetaRecord[] = [];
 
-  for (const entry of payload.entries) {
+  for (let idx = 0; idx < flatItems.length; idx++) {
+    const { entry, page, isFirstInTask } = flatItems[idx];
     const t = entry.task;
     const taskMetaParts = [
       t.chapter ? `Ch: ${t.chapter}` : null,
@@ -295,104 +348,106 @@ export async function generateClassworkPdf(
       t.question_numbers ? `Qs: ${t.question_numbers}` : null,
     ].filter(Boolean);
 
-    for (let pIdx = 0; pIdx < entry.pages.length; pIdx++) {
-      const page = entry.pages[pIdx];
-      processedImages += 1;
-      const pct = Math.min(92, 10 + Math.round((processedImages / Math.max(1, totalImages)) * 80));
-      onProgress?.(
-        `Embedding ${t.subject_short_name} — Page ${page.slot_number} (${processedImages}/${totalImages})...`,
-        pct
+    const loaded = loadedResults[idx];
+    const pct = Math.min(94, 82 + Math.round(((idx + 1) / Math.max(1, totalImages)) * 12));
+    onProgress?.(`Building PDF page ${idx + 1} of ${totalImages}...`, pct);
+
+    const placement = computeA4ImagePlacement({
+      naturalWidth: loaded?.width ?? page.width,
+      naturalHeight: loaded?.height ?? page.height,
+      rotationDegrees: 0, // Already oriented on canvas above
+      marginMm: 10,
+      headerReserveMm: isFirstInTask ? 28 : 20,
+      footerReserveMm: 15,
+    });
+
+    doc.addPage('a4', placement.orientation);
+    const currentPageIndex = doc.getNumberOfPages();
+
+    // Task banner on the first page of each task
+    if (isFirstInTask) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(96, 49, 50);
+      doc.text(`${t.subject_name} — ${t.title}`.slice(0, 95), 14, 21.5);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.2);
+      doc.setTextColor(71, 85, 105);
+      const detailLine = [
+        `Date: ${formatAcademicDate(t.academic_date)}`,
+        ...taskMetaParts,
+        `Page ${idx + 1}`,
+      ].join('  ·  ');
+      doc.text(detailLine.slice(0, 120), 14, 26.8);
+    } else {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.2);
+      doc.setTextColor(71, 85, 105);
+      doc.text(
+        `${t.subject_short_name} · ${t.title} · Page ${idx + 1}`.slice(0, 110),
+        14,
+        19.5
       );
-
-      let loaded: LoadedCanvasImage | null = null;
-      try {
-        loaded = await fetchAndOrientImage(page.signed_url, page.rotation);
-      } catch (err) {
-        const msg = `Failed to load image for ${t.subject_short_name} · "${t.title}" (Page ${page.slot_number}): ${err instanceof Error ? err.message : 'fetch error'}`;
-        warnings.push(msg);
-      }
-
-      const placement = computeA4ImagePlacement({
-        naturalWidth: loaded?.width ?? page.width,
-        naturalHeight: loaded?.height ?? page.height,
-        rotationDegrees: 0, // Already oriented on canvas above
-        marginMm: 14,
-        headerReserveMm: pIdx === 0 ? 31 : 22,
-        footerReserveMm: 16,
-      });
-
-      doc.addPage('a4', placement.orientation);
-      const currentPageIndex = doc.getNumberOfPages();
-
-      // Task banner on the first page of each task
-      if (pIdx === 0) {
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(11);
-        doc.setTextColor(96, 49, 50);
-        doc.text(`${t.subject_name} — ${t.title}`.slice(0, 95), 14, 21.5);
-
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8.2);
-        doc.setTextColor(71, 85, 105);
-        const detailLine = [
-          `Date: ${formatAcademicDate(t.academic_date)}`,
-          ...taskMetaParts,
-          `Notebook Page ${page.slot_number}`,
-        ].join('  ·  ');
-        doc.text(detailLine.slice(0, 120), 14, 26.8);
-      } else {
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8.2);
-        doc.setTextColor(71, 85, 105);
-        doc.text(
-          `${t.subject_short_name} · ${t.title} · Notebook Page ${page.slot_number}`.slice(0, 110),
-          14,
-          19.5
-        );
-      }
-
-      if (loaded) {
-        doc.addImage(
-          loaded.dataUrl,
-          'JPEG',
-          placement.drawX,
-          placement.drawY,
-          placement.drawWidth,
-          placement.drawHeight,
-          undefined,
-          'FAST'
-        );
-        doc.setDrawColor(226, 232, 240);
-        doc.setLineWidth(0.25);
-        doc.rect(placement.drawX, placement.drawY, placement.drawWidth, placement.drawHeight);
-      } else {
-        // Explicit failure notice instead of broken/blank box
-        doc.setFillColor(254, 242, 242);
-        doc.setDrawColor(252, 165, 165);
-        doc.roundedRect(24, 55, placement.pageWidthMm - 48, 36, 2, 2, 'FD');
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(10);
-        doc.setTextColor(185, 28, 28);
-        doc.text('Image unavailable during PDF generation', 30, 68);
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8.5);
-        doc.setTextColor(127, 29, 29);
-        doc.text(
-          `Slot Page ${page.slot_number} (${page.contributor_name}) could not be fetched. Re-open the Digital Notebook to verify.`,
-          30,
-          76
-        );
-      }
-
-      pageMetas.push({
-        pageIndex: currentPageIndex,
-        widthMm: placement.pageWidthMm,
-        heightMm: placement.pageHeightMm,
-        headerLeft: `${payload.className} · ${t.subject_short_name} · ${formatAcademicDate(t.academic_date)}`,
-        headerRight: `Page Slot ${page.slot_number} · v${payload.nextVersionNumber}`,
-        footerLeft: `Photo by ${page.contributor_name}${page.contributor_roll ? ` (Roll ${page.contributor_roll})` : ''} · Uploaded ${formatIstTimestamp(page.submitted_at)}`,
-      });
     }
+
+    if (loaded) {
+      doc.addImage(
+        loaded.dataUrl,
+        'JPEG',
+        placement.drawX,
+        placement.drawY,
+        placement.drawWidth,
+        placement.drawHeight,
+        undefined,
+        'FAST'
+      );
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.25);
+      doc.rect(placement.drawX, placement.drawY, placement.drawWidth, placement.drawHeight);
+    } else if (page.mime_type === 'application/pdf') {
+      doc.setFillColor(251, 246, 234);
+      doc.setDrawColor(215, 181, 109);
+      doc.roundedRect(24, 55, placement.pageWidthMm - 48, 36, 2, 2, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(96, 49, 50);
+      doc.text('Attached PDF Document Page', 30, 68);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(107, 94, 88);
+      doc.text(
+        `Uploaded by ${page.contributor_name} for "${t.title}". View/download the original PDF in the web portal.`,
+        30,
+        76
+      );
+    } else {
+      // Explicit failure notice instead of broken/blank box
+      doc.setFillColor(254, 242, 242);
+      doc.setDrawColor(252, 165, 165);
+      doc.roundedRect(24, 55, placement.pageWidthMm - 48, 36, 2, 2, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(185, 28, 28);
+      doc.text('Image unavailable during PDF generation', 30, 68);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(127, 29, 29);
+      doc.text(
+        `Page ${idx + 1} (${page.contributor_name}) could not be fetched. Re-open the Digital Notebook to verify.`,
+        30,
+        76
+      );
+    }
+
+    pageMetas.push({
+      pageIndex: currentPageIndex,
+      widthMm: placement.pageWidthMm,
+      heightMm: placement.pageHeightMm,
+      headerLeft: `${payload.className} · ${t.subject_short_name} · ${formatAcademicDate(t.academic_date)}`,
+      headerRight: `Page ${idx + 1} · v${payload.nextVersionNumber}`,
+      footerLeft: `Photo by ${page.contributor_name}${page.contributor_roll ? ` (Roll ${page.contributor_roll})` : ''} · Uploaded ${formatIstTimestamp(page.submitted_at)}`,
+    });
   }
 
   // --------------------------------------------------------------------------

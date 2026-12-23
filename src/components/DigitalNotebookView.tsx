@@ -1458,13 +1458,19 @@ export function DigitalNotebookView({
                                     }}
                                     className="w-full flex items-center justify-center cursor-zoom-in"
                                   >
-                                    <img
-                                      src={pg.signed_url}
-                                      alt={`${item.task.title} — Page ${gPage}`}
-                                      referrerPolicy="no-referrer"
-                                      style={{ transform: `rotate(${pg.rotation}deg)` }}
-                                      className="max-h-[75vh] max-w-full object-contain rounded"
-                                    />
+                                    <div className="w-full max-w-[680px] h-[62vh] sm:h-[72vh] mx-auto rounded-lg border border-zinc-200 bg-white overflow-hidden flex items-center justify-center p-2">
+                                      <img
+                                        src={pg.signed_url}
+                                        alt={`${item.task.title} — Page ${gPage}`}
+                                        referrerPolicy="no-referrer"
+                                        style={{ transform: `rotate(${pg.rotation}deg)` }}
+                                        className={`${
+                                          normalizeRotation(pg.rotation) % 180 !== 0
+                                            ? 'max-w-[72%] max-h-[72%]'
+                                            : 'w-full h-full'
+                                        } object-contain rounded`}
+                                      />
+                                    </div>
                                   </button>
                                 ) : (
                                   <div className="py-10 text-center text-xs text-zinc-400">Image unavailable</div>
@@ -1924,13 +1930,19 @@ export function DigitalNotebookView({
 
                     <div className="p-4 bg-zinc-50/40 flex flex-col items-center justify-center min-h-[54vh]">
                       {selPage?.signed_url ? (
-                        <img
-                          src={selPage.signed_url}
-                          alt={`Live preview Page ${activeSubjectPageIndex + 1}`}
-                          referrerPolicy="no-referrer"
-                          style={{ transform: `rotate(${effectiveRot}deg)` }}
-                          className="max-h-[62vh] w-auto object-contain rounded-lg border border-zinc-200 bg-white shadow-sm"
-                        />
+                        <div className="w-full max-w-[640px] h-[56vh] sm:h-[64vh] rounded-xl border border-zinc-200 bg-white shadow-sm overflow-hidden flex items-center justify-center p-2">
+                          <img
+                            src={selPage.signed_url}
+                            alt={`Live preview Page ${activeSubjectPageIndex + 1}`}
+                            referrerPolicy="no-referrer"
+                            style={{ transform: `rotate(${effectiveRot}deg)` }}
+                            className={`${
+                              normalizeRotation(effectiveRot) % 180 !== 0
+                                ? 'max-w-[72%] max-h-[72%]'
+                                : 'w-full h-full'
+                            } object-contain`}
+                          />
+                        </div>
                       ) : (
                         <div className="py-16 text-center space-y-2">
                           <p className="text-xs text-zinc-500">No page image selected for this slot.</p>
