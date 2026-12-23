@@ -2394,74 +2394,70 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   }
 
   async approveSubmissionByOwner(actorId: string, submissionId: string): Promise<{ taskId: string; finalised: boolean }> {
-    // Pre-ensure slots with legacy column compatibility so RPC ON CONFLICT DO NOTHING
-    // never trips over a legacy NOT NULL constraint on notebook_page_selections.page_number.
-    const { data: subRow } = await this.admin
-      .from('submissions')
-      .select('task_id')
-      .eq('id', submissionId)
-      .maybeSingle();
-    if (subRow?.task_id) {
-      const [{ data: taskRow }, { data: pageRows }] = await Promise.all([
-        this.admin.from('tasks').select('expected_page_count').eq('id', subRow.task_id).maybeSingle(),
-        this.admin.from('submission_pages').select('page_number').eq('submission_id', submissionId),
-      ]);
-      const expected = Number(taskRow?.expected_page_count ?? 1) || 1;
-      const maxPage = Math.max(expected, 1, ...(pageRows ?? []).map((p) => Number(p.page_number) || 1));
-      await this.ensureTaskSlots(subRow.task_id, maxPage);
+    const submission = (await this.listSubmissions({ includeHidden: true }, true)).find((item) => item.id === submissionId);
+    if (!submission) throw new Error('Submission not found');
+    if (submission.is_hidden) throw new Error('Unhide this submission before approving it.');
+    if (!submission.pages.length) {
+      throw new Error('This submission has no saved page records. Restore its uploaded photos before approving it.');
     }
 
-    const { data, error } = await this.admin.rpc('admin_approve_submission', {
-      p_actor_id: actorId,
-      p_submission_id: submissionId,
-    });
-    if (error) {
-      const legacyRpcIssue =
-        error.code === 'PGRST202' ||
-        /admin_approve_submission.*not found|null value in column "page_number" of relation "notebook_page_selections"/i.test(error.message);
-      if (!legacyRpcIssue) throw new Error(error.message);
+    const existingDetail = await this.getTaskDetail(submission.task_id, true);
+    const existingSlots = existingDetail?.selections ?? [];
+    const ownPageIds = new Set(submission.pages.map((p) => p.id));
+    let maxSlot = existingSlots.reduce((m, s) => Math.max(m, s.slot_number), 0);
 
-      // Fallback when remote RPC hits legacy NOT NULL or is unavailable
-      const { data: sub, error: subErr } = await this.admin
-        .from('submissions')
-        .select('id, task_id, is_hidden')
-        .eq('id', submissionId)
-        .single();
-      if (subErr || !sub) throw new Error('Submission not found');
-      if (sub.is_hidden) throw new Error('Unhide this submission before approving it.');
-      const { data: pages, error: pagesErr } = await this.admin
-        .from('submission_pages')
-        .select('id, page_number, rotation')
-        .eq('submission_id', submissionId)
-        .order('page_number', { ascending: true });
-      if (pagesErr || !pages || pages.length === 0) {
-        throw new Error('This submission has no saved page records. Restore its uploaded photos before approving it.');
+    // Find max subject-wide notebook_page_number so newly approved pages never reset to 1
+    let maxSubjectPg = 0;
+    if (existingDetail) {
+      const subjectTasks = await this.listTasks({ subjectId: existingDetail.subject_id }, true);
+      const subjectDetails = await Promise.all(
+        subjectTasks.map((st) =>
+          st.id === existingDetail.id ? Promise.resolve(existingDetail) : this.getTaskDetail(st.id, true).catch(() => null)
+        )
+      );
+      for (const d of subjectDetails) {
+        for (const s of d?.selections ?? []) {
+          if (s.selected_page && s.notebook_page_number != null) {
+            maxSubjectPg = Math.max(maxSubjectPg, s.notebook_page_number);
+          }
+        }
       }
-      const maxPage = Math.max(1, ...pages.map((p) => Number(p.page_number) || 1));
-      await this.ensureTaskSlots(sub.task_id, maxPage);
-      for (const page of pages) {
-        await this.selectNotebookPage(actorId, 'owner', sub.task_id, Number(page.page_number), {
-          submissionPageId: page.id,
-          rotationOverride: Number(page.rotation ?? 0),
-          slotStatus: 'selected',
-          includeInCompilation: true,
-          actionType: 'select',
-          reason: `Owner approved submission ${submissionId}`,
-        });
-      }
-      const detail = await this.getTaskDetail(sub.task_id, true);
-      const eligibility = checkTaskFinalisationEligibility(detail?.selections ?? []);
-      if (eligibility.canFinalise) {
-        await this.finaliseTaskByOwner(actorId, sub.task_id, true);
-        return { taskId: sub.task_id, finalised: true };
-      }
-      return { taskId: sub.task_id, finalised: false };
     }
-    const result = data as Record<string, unknown> | null;
-    if (!result || typeof result.task_id !== 'string') {
-      throw new Error('Approval did not return task details. Apply migration 0008 first.');
+
+    const orderedPages = [...submission.pages].sort(
+      (a, b) => (a.display_position ?? a.page_number) - (b.display_position ?? b.page_number)
+    );
+    const maxTargetSlot = Math.max(maxSlot, orderedPages.length);
+    await this.ensureTaskSlots(submission.task_id, maxTargetSlot);
+
+    for (const page of orderedPages) {
+      const alreadyInSlot = existingSlots.find((s) => s.selected_submission_page_id === page.id);
+      let targetSlotNum = alreadyInSlot?.slot_number ?? page.page_number;
+      const occupant = existingSlots.find((s) => s.slot_number === targetSlotNum);
+      if (occupant && occupant.selected_submission_page_id && !ownPageIds.has(occupant.selected_submission_page_id)) {
+        maxSlot += 1;
+        targetSlotNum = maxSlot;
+      }
+      const sel = await this.selectNotebookPage(actorId, 'owner', submission.task_id, targetSlotNum, {
+        submissionPageId: page.id,
+        rotationOverride: Number(page.rotation ?? 0),
+        slotStatus: 'selected',
+        includeInCompilation: true,
+        actionType: 'select',
+        reason: `Owner approved submission ${submissionId}`,
+      });
+      const targetPgNum = page.notebook_page_number ?? ++maxSubjectPg;
+      await this.updateNotebookSlotNumber(actorId, submission.task_id, sel.id, targetPgNum);
+      maxSubjectPg = Math.max(maxSubjectPg, targetPgNum);
     }
-    return { taskId: result.task_id, finalised: result.finalised === true };
+
+    const detail = await this.getTaskDetail(submission.task_id, true);
+    const eligibility = checkTaskFinalisationEligibility(detail?.selections ?? []);
+    if (eligibility.canFinalise) {
+      await this.finaliseTaskByOwner(actorId, submission.task_id, true);
+      return { taskId: submission.task_id, finalised: true };
+    }
+    return { taskId: submission.task_id, finalised: false };
   }
 
   async moderateSubmissionByOwner(

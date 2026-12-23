@@ -91,6 +91,7 @@ test('InMemoryClassworkRepository initializes, authenticates owner, registers st
   if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
   else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
 });
+
 
 test('owner can permanently delete a task and keeps an audit record', async () => {
   const previousOwnerPassword = process.env.OWNER_INITIAL_PASSWORD;
@@ -117,6 +118,7 @@ test('owner can permanently delete a task and keeps an audit record', async () =
   if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
   else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
 });
+
 
 test('owner can permanently bulk-delete selected tasks and audit each deletion', async () => {
   const previousOwnerPassword = process.env.OWNER_INITIAL_PASSWORD;
@@ -148,6 +150,7 @@ test('owner can permanently bulk-delete selected tasks and audit each deletion',
   if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
   else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
 });
+
 
 test('owner approval selects submitted pages into the live notebook and finalises complete work', async () => {
   const previousOwnerPassword = process.env.OWNER_INITIAL_PASSWORD;
@@ -197,6 +200,7 @@ test('owner approval selects submitted pages into the live notebook and finalise
   if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
   else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
 });
+
 
 test('submission lifecycle, append, replace, reorder, and independent notebook numbering work end-to-end', async () => {
   const previousOwnerPassword = process.env.OWNER_INITIAL_PASSWORD;
@@ -312,3 +316,4 @@ test('submission lifecycle, append, replace, reorder, and independent notebook n
   if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
   else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
 });
+

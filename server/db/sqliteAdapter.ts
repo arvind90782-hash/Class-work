@@ -2338,8 +2338,36 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     if (!submission) throw new Error('Submission not found');
     if (submission.is_hidden) throw new Error('Unhide this submission before approving it.');
     if (!submission.pages.length) throw new Error('This submission has no saved page records to approve.');
-    for (const page of submission.pages) {
-      await this.selectNotebookPage(actorId, 'owner', submission.task_id, page.page_number, {
+
+    const existingDetail = await this.getTaskDetail(submission.task_id, true);
+    const existingSlots = existingDetail?.selections ?? [];
+    const ownPageIds = new Set(submission.pages.map((p) => p.id));
+    let maxSlot = existingSlots.reduce((m, s) => Math.max(m, s.slot_number), 0);
+    let maxSubjectPg = 0;
+    if (existingDetail) {
+      const subjectTasks = await this.listTasks({ subjectId: existingDetail.subject_id }, true);
+      for (const st of subjectTasks) {
+        const d = st.id === existingDetail.id ? existingDetail : await this.getTaskDetail(st.id, true).catch(() => null);
+        for (const s of d?.selections ?? []) {
+          if (s.selected_page && s.notebook_page_number != null) {
+            maxSubjectPg = Math.max(maxSubjectPg, s.notebook_page_number);
+          }
+        }
+      }
+    }
+
+    const orderedPages = [...submission.pages].sort(
+      (a, b) => (a.display_position ?? a.page_number) - (b.display_position ?? b.page_number)
+    );
+    for (const page of orderedPages) {
+      const alreadyInSlot = existingSlots.find((s) => s.selected_submission_page_id === page.id);
+      let targetSlotNum = alreadyInSlot?.slot_number ?? page.page_number;
+      const occupant = existingSlots.find((s) => s.slot_number === targetSlotNum);
+      if (occupant && occupant.selected_submission_page_id && !ownPageIds.has(occupant.selected_submission_page_id)) {
+        maxSlot += 1;
+        targetSlotNum = maxSlot;
+      }
+      const sel = await this.selectNotebookPage(actorId, 'owner', submission.task_id, targetSlotNum, {
         submissionPageId: page.id,
         rotationOverride: page.rotation,
         slotStatus: 'selected',
@@ -2347,7 +2375,11 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         actionType: 'select',
         reason: `Owner approved submission ${submissionId}`,
       });
+      const targetPgNum = page.notebook_page_number ?? ++maxSubjectPg;
+      await this.updateNotebookSlotNumber(actorId, submission.task_id, sel.id, targetPgNum);
+      maxSubjectPg = Math.max(maxSubjectPg, targetPgNum);
     }
+
     const task = await this.getTaskDetail(submission.task_id, true);
     if (!task) throw new Error('Task not found after approval.');
     const finalisation = checkTaskFinalisationEligibility(task.selections ?? []);

@@ -442,6 +442,17 @@ export function UploadWorkView({
     );
   }
 
+  function autoFillPageNumbersFromFirst() {
+    if (images.length === 0) return;
+    const nextAvailable = reservedPages.reduce((m, r) => Math.max(m, r.notebook_page_number), 0) + 1;
+    const startAt =
+      images[0]?.notebookPageNumber && images[0].notebookPageNumber >= 1
+        ? images[0].notebookPageNumber
+        : nextAvailable;
+    setImages((prev) => prev.map((img, idx) => ({ ...img, notebookPageNumber: startAt + idx })));
+    onToast('success', `Auto-filled Page Nos. ${startAt} to ${startAt + images.length - 1}.`);
+  }
+
   async function submitWithMode(targetStatus: 'draft' | 'submitted') {
     if (submitLockRef.current || submitting || savingDraft) return;
     setFormError(null);
@@ -1137,7 +1148,26 @@ export function UploadWorkView({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="space-y-3">
+              {images.length > 1 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E8E0D5] bg-[#FBF6EA] px-3.5 py-2.5">
+                  <p className="text-xs text-[#603132]">
+                    Set <strong>Page No.</strong> on Display #1 (e.g. 15) and click to auto-number the rest sequentially:
+                  </p>
+                  <button
+                    type="button"
+                    onClick={autoFillPageNumbersFromFirst}
+                    className="h-8 px-3 rounded-lg bg-[#603132] text-white text-xs font-semibold hover:bg-[#4A2526] whitespace-nowrap"
+                  >
+                    {(() => {
+                      const nextAvail = reservedPages.reduce((m, r) => Math.max(m, r.notebook_page_number), 0) + 1;
+                      const start = images[0]?.notebookPageNumber && images[0].notebookPageNumber >= 1 ? images[0].notebookPageNumber : nextAvail;
+                      return `Auto-Fill Page Nos. (${start}–${start + images.length - 1})`;
+                    })()}
+                  </button>
+                </div>
+              ) : null}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {images.map((img, idx) => (
                 <div
                   key={img.id}
@@ -1256,6 +1286,7 @@ export function UploadWorkView({
                   </div>
                 </div>
               ))}
+              </div>
             </div>
           )}
         </section>

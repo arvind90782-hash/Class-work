@@ -186,3 +186,37 @@ export function computeNonDestructiveShift(
     )
     .map((w) => ({ id: w.id, notebook_page_number: w.current }));
 }
+
+/**
+ * Self-healing order reconciliation: preserves existing saved order for known
+ * selection IDs, removes stale/deleted IDs, and appends newly approved/added
+ * selections sorted by their notebook_page_number so existing pages (e.g. 1-14)
+ * are never displaced or reset when new pages (e.g. 15-24) are approved.
+ */
+export function reconcileSubjectPageOrder(
+  existingOrder: string[],
+  currentSelections: Array<{ id: string; notebook_page_number: number | null; slot_number: number }>
+): string[] {
+  const byId = new Map(currentSelections.map((s) => [s.id, s]));
+  const kept: string[] = [];
+  const seen = new Set<string>();
+
+  for (const id of existingOrder) {
+    if (byId.has(id) && !seen.has(id)) {
+      kept.push(id);
+      seen.add(id);
+    }
+  }
+
+  const newlyAdded = currentSelections
+    .filter((s) => !seen.has(s.id))
+    .sort((a, b) => {
+      const na = a.notebook_page_number ?? Number.MAX_SAFE_INTEGER;
+      const nb = b.notebook_page_number ?? Number.MAX_SAFE_INTEGER;
+      if (na !== nb) return na - nb;
+      return a.slot_number - b.slot_number;
+    })
+    .map((s) => s.id);
+
+  return [...kept, ...newlyAdded];
+}

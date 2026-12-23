@@ -974,8 +974,34 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     if (!submission) throw new Error('Submission not found');
     if (submission.is_hidden) throw new Error('Unhide this submission before approving it.');
     if (!submission.pages.length) throw new Error('This submission has no saved page records to approve.');
-    for (const page of submission.pages) {
-      await this.selectNotebookPage(actorId, 'owner', submission.task_id, page.page_number, {
+
+    const task = this.tasks.get(submission.task_id);
+    const existingTaskSlots = Array.from(this.notebookSelections.values()).filter(
+      (slot) => slot.task_id === submission.task_id
+    );
+    const ownPageIds = new Set(submission.pages.map((p) => p.id));
+    let maxSlot = existingTaskSlots.reduce((m, s) => Math.max(m, s.slot_number), 0);
+
+    // Find max subject-wide notebook_page_number so unnumbered pages continue forward
+    const subjectTaskIds = task
+      ? new Set(Array.from(this.tasks.values()).filter((t) => t.subject_id === task.subject_id).map((t) => t.id))
+      : new Set([submission.task_id]);
+    let maxSubjectPg = Array.from(this.notebookSelections.values())
+      .filter((s) => subjectTaskIds.has(s.task_id) && s.notebook_page_number != null)
+      .reduce((m, s) => Math.max(m, s.notebook_page_number ?? 0), 0);
+
+    const orderedPages = [...submission.pages].sort(
+      (a, b) => (a.display_position ?? a.page_number) - (b.display_position ?? b.page_number)
+    );
+    for (const page of orderedPages) {
+      const alreadyInSlot = existingTaskSlots.find((s) => s.selected_submission_page_id === page.id);
+      let targetSlotNum = alreadyInSlot?.slot_number ?? page.page_number;
+      const occupant = existingTaskSlots.find((s) => s.slot_number === targetSlotNum);
+      if (occupant && occupant.selected_submission_page_id && !ownPageIds.has(occupant.selected_submission_page_id)) {
+        maxSlot += 1;
+        targetSlotNum = maxSlot;
+      }
+      const sel = await this.selectNotebookPage(actorId, 'owner', submission.task_id, targetSlotNum, {
         submissionPageId: page.id,
         rotationOverride: page.rotation,
         slotStatus: 'selected',
@@ -983,8 +1009,13 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
         actionType: 'select',
         reason: `Owner approved submission ${submissionId}`,
       });
+      const targetPgNum = page.notebook_page_number ?? (sel.notebook_page_number ?? ++maxSubjectPg);
+      if (page.notebook_page_number != null || sel.notebook_page_number == null) {
+        await this.updateNotebookSlotNumber(actorId, submission.task_id, sel.id, targetPgNum);
+        maxSubjectPg = Math.max(maxSubjectPg, targetPgNum);
+      }
     }
-    const task = this.tasks.get(submission.task_id);
+
     const selections = Array.from(this.notebookSelections.values()).filter((slot) => slot.task_id === submission.task_id);
     const hasMissingIncluded = selections.some((slot) => slot.include_in_compilation && !slot.selected_submission_page_id);
     const finalised = !hasMissingIncluded && selections.length > 0;

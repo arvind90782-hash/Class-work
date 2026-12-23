@@ -4,6 +4,7 @@ import {
   computeNonDestructiveShift,
   computeSequentialRenumbering,
   detectPageNumberAnomalies,
+  reconcileSubjectPageOrder,
   reorderDisplayPositions,
   validateLifecycleTransition,
 } from './pageNumberingEngine.ts';
@@ -85,4 +86,17 @@ test('computeNonDestructiveShift shifts colliding and subsequent pages forward w
     computeNonDestructiveShift([{ id: 's1', notebook_page_number: 1 }], [5]),
     []
   );
+});
+
+test('reconcileSubjectPageOrder preserves existing 1-14 order and appends newly approved 15-17 at end', () => {
+  const reconciled = reconcileSubjectPageOrder(
+    ['s1', 's2', 'deleted-id'],
+    [
+      { id: 's1', notebook_page_number: 1, slot_number: 1 },
+      { id: 's2', notebook_page_number: 2, slot_number: 2 },
+      { id: 's15', notebook_page_number: 15, slot_number: 1 },
+      { id: 's16', notebook_page_number: 16, slot_number: 2 },
+    ]
+  );
+  assert.deepEqual(reconciled, ['s1', 's2', 's15', 's16']);
 });

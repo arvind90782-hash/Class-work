@@ -51,6 +51,7 @@ import { checkTaskFinalisationEligibility, normalizeRotation } from '../utils/no
 import {
   computeSequentialRenumbering,
   detectPageNumberAnomalies,
+  reconcileSubjectPageOrder,
 } from '../utils/pageNumberingEngine';
 import { generateClassworkPdf } from '../utils/pdfGenerator';
 import { PdfStudioModal } from './PdfStudioModal';
@@ -315,15 +316,16 @@ export function DigitalNotebookView({
       }
       const order = preferredOrder ?? payloadRes?.subject_page_order;
       if (order && order.length > 0) {
-        const pos = new Map(order.map((id, idx) => [id, idx]));
-        flat.sort((a, b) => {
-          const pa = pos.get(a.slot.id);
-          const pb = pos.get(b.slot.id);
-          if (pa !== undefined && pb !== undefined) return pa - pb;
-          if (pa !== undefined) return -1;
-          if (pb !== undefined) return 1;
-          return 0;
-        });
+        const reconciledIds = reconcileSubjectPageOrder(
+          order,
+          flat.map((f) => ({
+            id: f.slot.id,
+            notebook_page_number: f.slot.notebook_page_number ?? null,
+            slot_number: f.slot.slot_number,
+          }))
+        );
+        const pos = new Map(reconciledIds.map((id, idx) => [id, idx]));
+        flat.sort((a, b) => (pos.get(a.slot.id) ?? 0) - (pos.get(b.slot.id) ?? 0));
       }
       setSubjectPages(flat);
       setSubjectPagesDirty(false);
