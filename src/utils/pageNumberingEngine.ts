@@ -150,3 +150,39 @@ export function validateLifecycleTransition(
   }
   return { ok: true };
 }
+
+/**
+ * Computes non-destructive forward shifts for existing notebook pages when new
+ * pages are inserted at already-reserved notebook page numbers.
+ * Never deletes any existing page; only returns items whose number changed.
+ */
+export function computeNonDestructiveShift(
+  existingPages: Array<{ id: string; notebook_page_number: number | null }>,
+  incomingNumbers: number[]
+): Array<{ id: string; notebook_page_number: number }> {
+  const working = existingPages.map((p) => ({
+    id: p.id,
+    original: p.notebook_page_number,
+    current: p.notebook_page_number,
+  }));
+
+  const sortedIncoming = [...incomingNumbers]
+    .filter((n) => Number.isInteger(n) && n >= 1)
+    .sort((a, b) => a - b);
+
+  for (const target of sortedIncoming) {
+    const hasCollision = working.some((w) => w.current === target);
+    if (!hasCollision) continue;
+    for (const w of working) {
+      if (w.current !== null && w.current >= target) {
+        w.current += 1;
+      }
+    }
+  }
+
+  return working
+    .filter((w): w is { id: string; original: number | null; current: number } =>
+      w.current !== null && w.current !== w.original
+    )
+    .map((w) => ({ id: w.id, notebook_page_number: w.current }));
+}

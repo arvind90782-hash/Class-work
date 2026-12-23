@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { StudentProfile, SubmissionLifecycleStatus } from '../src/types/classwork.ts';
 import { getTodayIstDate, isValidAcademicDate } from '../src/utils/academicDate.ts';
 import { normalizeRotation } from '../src/utils/notebookRules.ts';
+import { computeNonDestructiveShift } from '../src/utils/pageNumberingEngine.ts';
 import { findSimilarTasks } from '../src/utils/taskIntelligence.ts';
 import { ensureBackendServices, getBackendServices } from './db/index.ts';
 import { validateUploadPageMetadata } from './db/submissionPageValidation.ts';
@@ -1009,6 +1010,51 @@ export function createApiApp(): express.Express {
         }
 
         const requestedStatus = req.body.status === 'draft' ? 'draft' : 'submitted';
+        const incomingNumbers = uploadedPages
+          .map((p) => p.notebookPageNumber)
+          .filter((n): n is number => typeof n === 'number' && n >= 1);
+
+        if (requestedStatus === 'submitted' && incomingNumbers.length > 0) {
+          try {
+            const targetTask = await repo.getTaskDetail(taskId, true);
+            if (targetTask) {
+              const subjectTasks = await repo.listTasks({ subjectId: targetTask.subject_id }, true);
+              const details = await Promise.all(
+                subjectTasks.map((t) => repo.getTaskDetail(t.id, true).catch(() => null))
+              );
+              const existingNumbered: Array<{ id: string; taskId: string; notebook_page_number: number | null }> = [];
+              for (const d of details) {
+                if (!d) continue;
+                for (const sel of d.selections ?? []) {
+                  if (sel.selected_page && sel.notebook_page_number != null) {
+                    existingNumbered.push({
+                      id: sel.id,
+                      taskId: d.id,
+                      notebook_page_number: sel.notebook_page_number,
+                    });
+                  }
+                }
+              }
+              const shifts = computeNonDestructiveShift(existingNumbered, incomingNumbers);
+              if (shifts.length > 0) {
+                const taskBySel = new Map(existingNumbered.map((e) => [e.id, e.taskId]));
+                await Promise.all(
+                  shifts.map((sh) =>
+                    repo.updateNotebookSlotNumber(
+                      req.authUser!.id,
+                      taskBySel.get(sh.id) || taskId,
+                      sh.id,
+                      sh.notebook_page_number
+                    )
+                  )
+                );
+              }
+            }
+          } catch (shiftErr) {
+            console.warn('[non-destructive shift] Skipped auto-shift:', shiftErr);
+          }
+        }
+
         const submission = await repo.createSubmission({
           taskId,
           contributorId: req.authUser!.id,
@@ -1495,6 +1541,50 @@ export function createApiApp(): express.Express {
         res.json({ selection });
       } catch (err) {
         res.status(400).json({ error: safeApiError(err, 'Failed to update notebook page number') });
+      }
+    }
+  );
+
+  app.get(
+    '/api/notebook/subjects/:subjectId/reserved-pages',
+    requireApproved,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const subjectId = String(req.params.subjectId);
+        const { repo } = getBackendServices();
+        const subjectTasks = await repo.listTasks({ subjectId }, false);
+        const details = await Promise.all(
+          subjectTasks.map((t) => repo.getTaskDetail(t.id, false).catch(() => null))
+        );
+        const reservedPages: Array<{
+          notebook_page_number: number;
+          task_id: string;
+          task_title: string;
+          academic_date: string;
+          selection_id: string;
+          contributor_name: string;
+        }> = [];
+        for (const d of details) {
+          if (!d) continue;
+          for (const sel of d.selections ?? []) {
+            if (!sel.include_in_compilation || !sel.selected_page) continue;
+            const num = sel.notebook_page_number ?? sel.selected_page.notebook_page_number ?? sel.slot_number;
+            if (num >= 1) {
+              reservedPages.push({
+                notebook_page_number: num,
+                task_id: d.id,
+                task_title: d.title,
+                academic_date: d.academic_date,
+                selection_id: sel.id,
+                contributor_name: sel.selected_page.contributor_name || 'Student',
+              });
+            }
+          }
+        }
+        reservedPages.sort((a, b) => a.notebook_page_number - b.notebook_page_number);
+        res.json({ reservedPages });
+      } catch (err) {
+        res.status(500).json({ error: safeApiError(err, 'Failed to check reserved pages') });
       }
     }
   );

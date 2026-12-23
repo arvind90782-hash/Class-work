@@ -158,6 +158,16 @@ export function UploadWorkView({
 
   // Smart duplicate-task suggestions (gentle helper — never auto-merges)
   const [similarSuggestions, setSimilarSuggestions] = useState<SimilarTaskSuggestion[]>([]);
+  const [reservedPages, setReservedPages] = useState<
+    Array<{
+      notebook_page_number: number;
+      task_id: string;
+      task_title: string;
+      academic_date: string;
+      selection_id: string;
+      contributor_name: string;
+    }>
+  >([]);
 
   const [images, setImages] = useState<UploadQueueItem[]>([]);
   const [queueHydrated, setQueueHydrated] = useState(false);
@@ -244,6 +254,24 @@ export function UploadWorkView({
       active = false;
     };
   }, []);
+
+  // Load reserved notebook page numbers for the selected subject
+  useEffect(() => {
+    if (!subjectId) {
+      setReservedPages([]);
+      return;
+    }
+    let active = true;
+    api
+      .getSubjectReservedPages(subjectId)
+      .then((res) => {
+        if (active) setReservedPages(res.reservedPages);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [subjectId]);
 
   useEffect(() => {
     if (initialSubjectId) setSubjectId(initialSubjectId);
@@ -1125,6 +1153,21 @@ export function UploadWorkView({
                     aria-label={`Optional details for Display ${idx + 1}`}
                     className="w-full rounded-lg border border-[#E8E0D5] bg-white px-2.5 py-1.5 text-xs text-[#2C1B1B] placeholder:text-[#8C7B73]"
                   />
+
+                  {(() => {
+                    const reserved = img.notebookPageNumber
+                      ? reservedPages.find((r) => r.notebook_page_number === img.notebookPageNumber)
+                      : undefined;
+                    if (!reserved) return null;
+                    return (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900 leading-snug">
+                        <strong>Page #{reserved.notebook_page_number}</strong> is reserved by{' '}
+                        <strong>&ldquo;{reserved.task_title}&rdquo;</strong> ({formatAcademicDate(reserved.academic_date)} ·{' '}
+                        {reserved.contributor_name}). Uploading here will place this page at #{reserved.notebook_page_number}{' '}
+                        and automatically shift existing pages forward without deleting any page.
+                      </div>
+                    );
+                  })()}
 
                   <div className="flex items-center justify-between gap-1">
                     <div className="flex items-center gap-1">

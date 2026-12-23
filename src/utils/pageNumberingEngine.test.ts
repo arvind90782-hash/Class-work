@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  computeNonDestructiveShift,
   computeSequentialRenumbering,
   detectPageNumberAnomalies,
   reorderDisplayPositions,
@@ -61,4 +62,27 @@ test('validateLifecycleTransition enforces state machine and role boundaries', (
   assert.equal(validateLifecycleTransition('finalized', 'under_review', 'student').ok, false);
   assert.equal(validateLifecycleTransition('finalized', 'under_review', 'owner').ok, true);
   assert.equal(validateLifecycleTransition('draft', 'finalized', 'student').ok, false);
+});
+
+test('computeNonDestructiveShift shifts colliding and subsequent pages forward without deleting any', () => {
+  const shifts = computeNonDestructiveShift(
+    [
+      { id: 's1', notebook_page_number: 1 },
+      { id: 's2', notebook_page_number: 2 },
+      { id: 's3', notebook_page_number: 3 },
+      { id: 's4', notebook_page_number: null },
+    ],
+    [1]
+  );
+  assert.deepEqual(shifts, [
+    { id: 's1', notebook_page_number: 2 },
+    { id: 's2', notebook_page_number: 3 },
+    { id: 's3', notebook_page_number: 4 },
+  ]);
+
+  // No collision -> no shifts
+  assert.deepEqual(
+    computeNonDestructiveShift([{ id: 's1', notebook_page_number: 1 }], [5]),
+    []
+  );
 });

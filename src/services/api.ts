@@ -551,6 +551,19 @@ export const api = {
     });
   },
 
+  getSubjectReservedPages(subjectId: string): Promise<{
+    reservedPages: Array<{
+      notebook_page_number: number;
+      task_id: string;
+      task_title: string;
+      academic_date: string;
+      selection_id: string;
+      contributor_name: string;
+    }>;
+  }> {
+    return requestJson(`/api/notebook/subjects/${encodeURIComponent(subjectId)}/reserved-pages`);
+  },
+
   restorePageVersion(
     historyId: string,
     reason?: string
