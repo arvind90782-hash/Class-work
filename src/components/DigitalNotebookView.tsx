@@ -1156,7 +1156,10 @@ export function DigitalNotebookView({
               <div className="inline-flex rounded-lg bg-zinc-100 p-0.5 border border-zinc-200/80">
                 <button
                   type="button"
-                  onClick={() => setViewMode('reader')}
+                  onClick={() => {
+                    setViewMode('reader');
+                    void loadReaderNotebook(selectedSubjectId);
+                  }}
                   className={`h-8 px-3 text-xs font-semibold rounded-md transition-all ${
                     viewMode === 'reader'
                       ? 'bg-white text-zinc-900 shadow-sm'
@@ -1393,16 +1396,22 @@ export function DigitalNotebookView({
                       <button
                         type="button"
                         onClick={() => setFullScreen(true)}
-                        className="flex items-center justify-center cursor-zoom-in transition-transform"
+                        className="w-full flex items-center justify-center cursor-zoom-in transition-transform"
                         style={{ transform: `scale(${zoomScale})` }}
                       >
-                        <img
-                          src={activeReaderItem.page.signed_url}
-                          alt={`${activeReaderItem.task.title} — Page ${activeReaderItem.globalPage}`}
-                          referrerPolicy="no-referrer"
-                          style={{ transform: `rotate(${activeReaderItem.page.rotation}deg)` }}
-                          className="max-h-[70vh] max-w-full object-contain rounded-md shadow-lg bg-white"
-                        />
+                        <div className="w-full max-w-[680px] h-[62vh] sm:h-[72vh] mx-auto rounded-lg border border-zinc-200 bg-white shadow-lg overflow-hidden flex items-center justify-center p-2">
+                          <img
+                            src={activeReaderItem.page.signed_url}
+                            alt={`${activeReaderItem.task.title} — Page ${activeReaderItem.globalPage}`}
+                            referrerPolicy="no-referrer"
+                            style={{ transform: `rotate(${activeReaderItem.page.rotation}deg)` }}
+                            className={`${
+                              normalizeRotation(activeReaderItem.page.rotation) % 180 !== 0
+                                ? 'max-w-[72%] max-h-[72%]'
+                                : 'w-full h-full'
+                            } object-contain`}
+                          />
+                        </div>
                       </button>
                     ) : (
                       <p className="text-xs text-zinc-400">Image unavailable</p>
@@ -1419,69 +1428,53 @@ export function DigitalNotebookView({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {chapterIndex.map((item, idx) => {
-                    const entry = readerPayload!.entries.find((e) => e.task.id === item.task.id)!;
-                    return (
-                      <section key={item.task.id} className="rounded-2xl border border-zinc-200/80 bg-white overflow-hidden">
-                        <div className="px-5 py-3 border-b border-zinc-100 flex items-center justify-between gap-2">
-                          <div>
-                            <p className="text-[11px] text-zinc-400 tabular-nums">
-                              {String(idx + 1).padStart(2, '0')} · {formatAcademicDate(item.task.academic_date)}
-                            </p>
-                            <h3 className="text-sm font-bold text-zinc-900">{item.task.title}</h3>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={downloadingPdf !== null}
-                            onClick={() => handleDownloadTaskPdf(entry)}
-                            className="h-8 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium text-zinc-700 border border-zinc-200 hover:bg-zinc-50 rounded-lg"
-                          >
-                            <FileDown className="w-3.5 h-3.5" />
-                            <span>PDF</span>
-                          </button>
-                        </div>
-                        <div className="p-4 sm:p-6 bg-zinc-100/70 space-y-4">
-                          {entry.pages.map((pg, pIdx) => {
-                            const gPage = item.startPage + pIdx;
-                            return (
-                              <div key={`${item.task.id}-${pg.slot_number}`} className="rounded-xl bg-white p-3 shadow-sm">
-                                <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-2">
-                                  <span className="font-semibold text-zinc-700">Page {gPage}</span>
-                                  <span>{pg.contributor_name}</span>
-                                </div>
-                                {pg.signed_url ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setCurrentPageIndex(gPage - 1);
-                                      setFullScreen(true);
-                                    }}
-                                    className="w-full flex items-center justify-center cursor-zoom-in"
-                                  >
-                                    <div className="w-full max-w-[680px] h-[62vh] sm:h-[72vh] mx-auto rounded-lg border border-zinc-200 bg-white overflow-hidden flex items-center justify-center p-2">
-                                      <img
-                                        src={pg.signed_url}
-                                        alt={`${item.task.title} — Page ${gPage}`}
-                                        referrerPolicy="no-referrer"
-                                        style={{ transform: `rotate(${pg.rotation}deg)` }}
-                                        className={`${
-                                          normalizeRotation(pg.rotation) % 180 !== 0
-                                            ? 'max-w-[72%] max-h-[72%]'
-                                            : 'w-full h-full'
-                                        } object-contain rounded`}
-                                      />
-                                    </div>
-                                  </button>
-                                ) : (
-                                  <div className="py-10 text-center text-xs text-zinc-400">Image unavailable</div>
-                                )}
+                  <section className="rounded-2xl border border-zinc-200/80 bg-white overflow-hidden">
+                    <div className="p-4 sm:p-6 bg-zinc-100/70 space-y-5">
+                      {readerPages.map((rp) => {
+                        const pg = rp.page;
+                        const gPage = rp.globalPage;
+                        return (
+                          <div key={`${rp.task.id}-${pg.selection_id || pg.slot_number}-${gPage}`} className="rounded-xl bg-white p-3.5 shadow-sm space-y-2.5">
+                            <div className="flex items-center justify-between text-[11px] text-zinc-500">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="font-bold text-zinc-800 tabular-nums">Page {gPage}</span>
+                                <span className="truncate text-zinc-400">
+                                  · {rp.task.title} ({formatAcademicDate(rp.task.academic_date)})
+                                </span>
                               </div>
-                            );
-                          })}
-                        </div>
-                      </section>
-                    );
-                  })}
+                              <span className="shrink-0">{pg.contributor_name}</span>
+                            </div>
+                            {pg.signed_url ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCurrentPageIndex(gPage - 1);
+                                  setFullScreen(true);
+                                }}
+                                className="w-full flex items-center justify-center cursor-zoom-in"
+                              >
+                                <div className="w-full max-w-[680px] h-[62vh] sm:h-[72vh] mx-auto rounded-lg border border-zinc-200 bg-white overflow-hidden flex items-center justify-center p-2">
+                                  <img
+                                    src={pg.signed_url}
+                                    alt={`${rp.task.title} — Page ${gPage}`}
+                                    referrerPolicy="no-referrer"
+                                    style={{ transform: `rotate(${pg.rotation}deg)` }}
+                                    className={`${
+                                      normalizeRotation(pg.rotation) % 180 !== 0
+                                        ? 'max-w-[72%] max-h-[72%]'
+                                        : 'w-full h-full'
+                                    } object-contain rounded`}
+                                  />
+                                </div>
+                              </button>
+                            ) : (
+                              <div className="py-10 text-center text-xs text-zinc-400">Image unavailable</div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
                 </div>
               )}
             </div>
@@ -1958,9 +1951,36 @@ export function DigitalNotebookView({
                     </div>
 
                     <div className="px-4 py-2.5 border-t border-zinc-100 bg-white flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
-                      <span>
-                        {task.title} · {formatAcademicDate(task.academic_date)}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span>
+                          {task.title} · {formatAcademicDate(task.academic_date)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextTitle = window.prompt('Rename topic / folder title:', task.title);
+                            if (!nextTitle || nextTitle.trim().length < 2 || nextTitle.trim() === task.title) return;
+                            try {
+                              await api.updateTask(task.id, { title: nextTitle.trim() });
+                              setSubjectPages((prev) =>
+                                prev.map((p) =>
+                                  p.task.id === task.id
+                                    ? { ...p, task: { ...p.task, title: nextTitle.trim() } }
+                                    : p
+                                )
+                              );
+                              onToast('success', 'Renamed successfully.');
+                              void loadReaderNotebook(selectedSubjectId);
+                            } catch (err) {
+                              onToast('error', err instanceof Error ? err.message : 'Rename failed');
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-zinc-700 font-medium"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Rename</span>
+                        </button>
+                      </div>
                       {selPage ? (
                         <span>
                           {selPage.contributor_name || 'Student'}
