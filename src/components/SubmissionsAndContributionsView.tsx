@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { BookOpen, FileText, Flag, Search, Upload } from 'lucide-react';
-import type { StudentProfile, SubjectRecord, SubmissionRecord } from '../types/classwork';
+import type {
+  StudentProfile,
+  SubjectRecord,
+  SubmissionLifecycleStatus,
+  SubmissionRecord,
+} from '../types/classwork';
 import { api } from '../services/api';
 import { formatAcademicDate, formatIstTimestamp } from '../utils/academicDate';
 import { ReportSubmissionModal } from './ReportSubmissionModal';
@@ -42,6 +47,28 @@ export function SubmissionsAndContributionsView({
     submissionId: string;
     contributorName: string;
   } | null>(null);
+  const [lifecycleBusyId, setLifecycleBusyId] = useState<string | null>(null);
+
+  async function handleLifecycleChange(
+    sub: SubmissionRecord,
+    nextStatus: SubmissionLifecycleStatus,
+    reviewNote?: string | null
+  ) {
+    setLifecycleBusyId(sub.id);
+    try {
+      const res = await api.updateSubmissionLifecycle(sub.id, {
+        status: nextStatus,
+        review_note: reviewNote,
+        expectedVersion: sub.version,
+      });
+      setSubmissions((prev) => prev.map((s) => (s.id === res.submission.id ? res.submission : s)));
+      onToast('success', `Submission marked as ${nextStatus.replace('_', ' ')}.`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to update submission status');
+    } finally {
+      setLifecycleBusyId(null);
+    }
+  }
 
   async function loadData() {
     setLoading(true);
@@ -241,6 +268,13 @@ export function SubmissionsAndContributionsView({
                     <span className="tabular-nums">
                       {sub.pages.length} {sub.pages.length === 1 ? 'page' : 'pages'}
                     </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="rounded-full bg-[#FBF6EA] border border-[#D7B56D]/70 px-2 py-0.5 text-[11px] font-semibold text-[#603132] uppercase tracking-wide">
+                      {(sub.status || 'submitted').replace('_', ' ')}
+                    </span>
+                    {sub.version ? (
+                      <span className="text-[11px] font-mono text-slate-400">v{sub.version}</span>
+                    ) : null}
                     {sub.is_hidden ? (
                       <>
                         <span aria-hidden="true">·</span>
@@ -261,9 +295,62 @@ export function SubmissionsAndContributionsView({
                     · {formatIstTimestamp(sub.submitted_at)}
                   </p>
                   {sub.notes ? <p className="mt-1 text-xs text-slate-600">Note: {sub.notes}</p> : null}
+                  {sub.review_note ? (
+                    <p className="mt-1 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 inline-block">
+                      Review Note: {sub.review_note}
+                    </p>
+                  ) : null}
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {user.role === 'owner' && sub.status !== 'finalized' ? (
+                    <>
+                      {sub.status === 'submitted' ? (
+                        <button
+                          type="button"
+                          disabled={lifecycleBusyId === sub.id}
+                          onClick={() => void handleLifecycleChange(sub, 'under_review')}
+                          className="min-h-[34px] px-2.5 py-1 text-xs font-medium border border-[#E8E0D5] bg-white text-[#603132] hover:bg-[#FAF8F5] rounded-lg whitespace-nowrap disabled:opacity-50"
+                        >
+                          Review
+                        </button>
+                      ) : null}
+                      {sub.status === 'submitted' || sub.status === 'under_review' ? (
+                        <button
+                          type="button"
+                          disabled={lifecycleBusyId === sub.id}
+                          onClick={() => {
+                            const note = window.prompt('Enter review note for changes requested:', sub.review_note || '');
+                            if (note !== null) {
+                              void handleLifecycleChange(sub, 'changes_requested', note);
+                            }
+                          }}
+                          className="min-h-[34px] px-2.5 py-1 text-xs font-medium border border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100 rounded-lg whitespace-nowrap disabled:opacity-50"
+                        >
+                          Request Changes
+                        </button>
+                      ) : null}
+                      {sub.status !== 'approved' ? (
+                        <button
+                          type="button"
+                          disabled={lifecycleBusyId === sub.id}
+                          onClick={() => void handleLifecycleChange(sub, 'approved')}
+                          className="min-h-[34px] px-2.5 py-1 text-xs font-semibold bg-[#128807] text-white hover:bg-[#0E6E05] rounded-lg whitespace-nowrap disabled:opacity-50"
+                        >
+                          Approve
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={lifecycleBusyId === sub.id}
+                          onClick={() => void handleLifecycleChange(sub, 'finalized')}
+                          className="min-h-[34px] px-2.5 py-1 text-xs font-semibold bg-[#603132] text-white hover:bg-[#4A2526] rounded-lg whitespace-nowrap disabled:opacity-50"
+                        >
+                          Finalize
+                        </button>
+                      )}
+                    </>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => onOpenInNotebook(sub.task_id)}
@@ -309,7 +396,12 @@ export function SubmissionsAndContributionsView({
                     className="shrink-0 group text-left"
                   >
                     <div className="h-28 w-22 rounded-lg border border-[#E8E0D5] bg-slate-50 overflow-hidden flex items-center justify-center group-hover:border-[#603132]">
-                      {pg.signed_url ? (
+                      {pg.mime_type === 'application/pdf' ? (
+                        <div className="flex flex-col items-center justify-center gap-1 p-2 text-center text-[#603132]">
+                          <FileText className="w-6 h-6" />
+                          <span className="text-[10px] font-bold">PDF</span>
+                        </div>
+                      ) : pg.signed_url ? (
                         <img
                           src={pg.signed_url}
                           alt={`Page ${pg.page_number} of ${sub.task_title}`}

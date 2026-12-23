@@ -6,11 +6,13 @@ const submissionPageSchema = z.object({
   storageBucket: z.literal('notebook-pages'),
   storagePath: z.string().trim().min(1).max(1024),
   originalFilename: z.string().trim().min(1).max(140),
-  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']),
   fileSizeBytes: z.number().int().positive().max(15 * 1024 * 1024),
   width: z.number().int().positive().max(20_000),
   height: z.number().int().positive().max(20_000),
   rotation: z.number().finite(),
+  displayPosition: z.number().int().positive().max(200).optional(),
+  notebookPageNumber: z.number().int().positive().max(9999).nullable().optional(),
 });
 
 export type ValidSubmissionPage = z.infer<typeof submissionPageSchema> & {
@@ -50,12 +52,31 @@ export function validateUploadPageMetadata(value: unknown, expectedCount: number
   width: number;
   height: number;
   rotation: 0 | 90 | 180 | 270;
+  displayPosition?: number;
+  notebookPageNumber?: number | null;
 }> {
   const schema = z.array(z.object({
     width: z.number().int().positive().max(20_000),
     height: z.number().int().positive().max(20_000),
     rotation: z.number().finite(),
+    displayPosition: z.number().int().positive().max(200).optional(),
+    notebookPageNumber: z.number().int().positive().max(9999).nullable().optional(),
   })).length(expectedCount).max(20);
   const metadata = schema.parse(value);
-  return metadata.map((page) => ({ ...page, rotation: normalizeRotation(page.rotation) }));
+  return metadata.map((page) => {
+    const out: {
+      width: number;
+      height: number;
+      rotation: 0 | 90 | 180 | 270;
+      displayPosition?: number;
+      notebookPageNumber?: number | null;
+    } = {
+      width: page.width,
+      height: page.height,
+      rotation: normalizeRotation(page.rotation),
+    };
+    if (page.displayPosition !== undefined) out.displayPosition = page.displayPosition;
+    if (page.notebookPageNumber !== undefined) out.notebookPageNumber = page.notebookPageNumber;
+    return out;
+  });
 }

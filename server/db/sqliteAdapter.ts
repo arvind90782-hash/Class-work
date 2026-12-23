@@ -24,6 +24,7 @@ import type {
   ReportStatus,
   StudentProfile,
   SubjectRecord,
+  SubmissionLifecycleStatus,
   SubmissionPageRecord,
   SubmissionRecord,
   TaskRecord,
@@ -35,12 +36,14 @@ import {
   deriveEffectiveSlotStatus,
   normalizeRotation,
 } from '../../src/utils/notebookRules.ts';
+import { validateLifecycleTransition } from '../../src/utils/pageNumberingEngine.ts';
 import { getConfiguredFirebaseProjectId } from '../firebaseAuth.ts';
 import { hashPassword, verifyPassword } from '../security.ts';
 import type { PrivateStorageService } from '../storage.ts';
 import type {
   ClassworkRepository,
   CreateSubmissionInput,
+  CreateSubmissionPageInput,
   CreateTaskInput,
   SubmissionFilterOptions,
   TaskFilterOptions,
@@ -213,7 +216,13 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         confirmation_checked INTEGER NOT NULL DEFAULT 1 CHECK (confirmation_checked = 1),
         is_hidden INTEGER NOT NULL DEFAULT 0,
         hidden_reason TEXT,
-        submitted_at TEXT NOT NULL
+        status TEXT NOT NULL DEFAULT 'submitted',
+        version INTEGER NOT NULL DEFAULT 1,
+        review_note TEXT,
+        reviewed_by TEXT REFERENCES students(id) ON DELETE SET NULL,
+        reviewed_at TEXT,
+        submitted_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT ''
       );
 
       CREATE INDEX IF NOT EXISTS idx_submissions_task ON submissions (task_id, submitted_at DESC);
@@ -223,6 +232,9 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         id TEXT PRIMARY KEY,
         submission_id TEXT NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
         page_number INTEGER NOT NULL,
+        display_position INTEGER NOT NULL DEFAULT 1,
+        notebook_page_number INTEGER,
+        is_excluded INTEGER NOT NULL DEFAULT 0,
         storage_bucket TEXT NOT NULL DEFAULT 'notebook-pages',
         storage_path TEXT NOT NULL UNIQUE,
         original_filename TEXT NOT NULL,
@@ -232,15 +244,17 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         height INTEGER NOT NULL DEFAULT 0,
         rotation INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT '',
         UNIQUE (submission_id, page_number)
       );
 
-      CREATE INDEX IF NOT EXISTS idx_submission_pages_sub ON submission_pages (submission_id, page_number);
+      CREATE INDEX IF NOT EXISTS idx_submission_pages_sub ON submission_pages (submission_id, display_position, page_number);
 
       CREATE TABLE IF NOT EXISTS notebook_page_selections (
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
         slot_number INTEGER NOT NULL,
+        notebook_page_number INTEGER,
         selected_submission_page_id TEXT REFERENCES submission_pages(id) ON DELETE SET NULL,
         rotation_override INTEGER NOT NULL DEFAULT 0,
         slot_status TEXT NOT NULL DEFAULT 'awaiting_review'
@@ -248,6 +262,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         include_in_compilation INTEGER NOT NULL DEFAULT 1,
         selected_by TEXT REFERENCES students(id) ON DELETE SET NULL,
         note TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
         updated_at TEXT NOT NULL,
         UNIQUE (task_id, slot_number)
       );
@@ -334,6 +349,49 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     }
     if (!cols.some((c) => c.name === 'profile_photo_path')) {
       this.db.exec('ALTER TABLE students ADD COLUMN profile_photo_path TEXT;');
+    }
+
+    const subCols = this.db.prepare('PRAGMA table_info(submissions)').all() as Array<{ name: string }>;
+    if (!subCols.some((c) => c.name === 'status')) {
+      this.db.exec("ALTER TABLE submissions ADD COLUMN status TEXT NOT NULL DEFAULT 'submitted';");
+    }
+    if (!subCols.some((c) => c.name === 'version')) {
+      this.db.exec('ALTER TABLE submissions ADD COLUMN version INTEGER NOT NULL DEFAULT 1;');
+    }
+    if (!subCols.some((c) => c.name === 'review_note')) {
+      this.db.exec('ALTER TABLE submissions ADD COLUMN review_note TEXT;');
+    }
+    if (!subCols.some((c) => c.name === 'reviewed_by')) {
+      this.db.exec('ALTER TABLE submissions ADD COLUMN reviewed_by TEXT;');
+    }
+    if (!subCols.some((c) => c.name === 'reviewed_at')) {
+      this.db.exec('ALTER TABLE submissions ADD COLUMN reviewed_at TEXT;');
+    }
+    if (!subCols.some((c) => c.name === 'updated_at')) {
+      this.db.exec("ALTER TABLE submissions ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';");
+    }
+
+    const pageCols = this.db.prepare('PRAGMA table_info(submission_pages)').all() as Array<{ name: string }>;
+    if (!pageCols.some((c) => c.name === 'display_position')) {
+      this.db.exec('ALTER TABLE submission_pages ADD COLUMN display_position INTEGER NOT NULL DEFAULT 1;');
+      this.db.exec('UPDATE submission_pages SET display_position = page_number WHERE display_position = 1 AND page_number > 1;');
+    }
+    if (!pageCols.some((c) => c.name === 'notebook_page_number')) {
+      this.db.exec('ALTER TABLE submission_pages ADD COLUMN notebook_page_number INTEGER;');
+    }
+    if (!pageCols.some((c) => c.name === 'is_excluded')) {
+      this.db.exec('ALTER TABLE submission_pages ADD COLUMN is_excluded INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!pageCols.some((c) => c.name === 'updated_at')) {
+      this.db.exec("ALTER TABLE submission_pages ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';");
+    }
+
+    const selCols = this.db.prepare('PRAGMA table_info(notebook_page_selections)').all() as Array<{ name: string }>;
+    if (!selCols.some((c) => c.name === 'notebook_page_number')) {
+      this.db.exec('ALTER TABLE notebook_page_selections ADD COLUMN notebook_page_number INTEGER;');
+    }
+    if (!selCols.some((c) => c.name === 'version')) {
+      this.db.exec('ALTER TABLE notebook_page_selections ADD COLUMN version INTEGER NOT NULL DEFAULT 1;');
     }
   }
 
@@ -1436,6 +1494,9 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         id: String(s.id),
         task_id: taskId,
         slot_number: slotNum,
+        notebook_page_number: s.notebook_page_number !== null && s.notebook_page_number !== undefined
+          ? Number(s.notebook_page_number)
+          : (selectedPage?.notebook_page_number ?? slotNum),
         selected_submission_page_id: selectedId,
         rotation_override: Number(s.rotation_override),
         slot_status: effectiveStatus,
@@ -1443,6 +1504,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         selected_by: s.selected_by ? String(s.selected_by) : null,
         selected_by_name: s.selected_by_name ? String(s.selected_by_name) : null,
         note: s.note ? String(s.note) : null,
+        version: s.version !== undefined && s.version !== null ? Number(s.version) : 1,
         updated_at: String(s.updated_at),
         selected_page: selectedPage,
         alternatives,
@@ -1478,13 +1540,20 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     const results: SubmissionRecord[] = [];
     for (const s of subRows) {
       const pageRows = this.db
-        .prepare('SELECT * FROM submission_pages WHERE submission_id = ? ORDER BY page_number ASC')
+        .prepare('SELECT * FROM submission_pages WHERE submission_id = ? ORDER BY display_position ASC, page_number ASC')
         .all(String(s.id)) as Array<Record<string, unknown>>;
 
       const rawPages: SubmissionPageRecord[] = pageRows.map((p) => ({
         id: String(p.id),
         submission_id: String(p.submission_id),
         page_number: Number(p.page_number),
+        display_position: p.display_position !== undefined && p.display_position !== null
+          ? Number(p.display_position)
+          : Number(p.page_number),
+        notebook_page_number: p.notebook_page_number !== undefined && p.notebook_page_number !== null
+          ? Number(p.notebook_page_number)
+          : null,
+        is_excluded: Boolean(p.is_excluded),
         storage_bucket: String(p.storage_bucket),
         storage_path: String(p.storage_path),
         original_filename: String(p.original_filename),
@@ -1494,6 +1563,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         height: Number(p.height),
         rotation: Number(p.rotation),
         created_at: String(p.created_at),
+        updated_at: p.updated_at ? String(p.updated_at) : String(p.created_at),
         contributor_id: String(s.contributor_id),
         contributor_name: String(s.contributor_name),
         contributor_roll: String(s.contributor_roll),
@@ -1513,7 +1583,13 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         confirmation_checked: Boolean(s.confirmation_checked),
         is_hidden: Boolean(s.is_hidden),
         hidden_reason: s.hidden_reason ? String(s.hidden_reason) : null,
+        status: (s.status ? String(s.status) : 'submitted') as SubmissionLifecycleStatus,
+        version: s.version !== undefined && s.version !== null ? Number(s.version) : 1,
+        review_note: s.review_note ? String(s.review_note) : null,
+        reviewed_by: s.reviewed_by ? String(s.reviewed_by) : null,
+        reviewed_at: s.reviewed_at ? String(s.reviewed_at) : null,
         submitted_at: String(s.submitted_at),
+        updated_at: s.updated_at ? String(s.updated_at) : String(s.submitted_at),
         pages,
         task_title: s.task_title ? String(s.task_title) : undefined,
         subject_id: s.subject_id ? String(s.subject_id) : undefined,
@@ -1823,53 +1899,68 @@ export class SqliteClassworkRepository implements ClassworkRepository {
 
     const submissionId = crypto.randomUUID();
     const now = new Date().toISOString();
+    const status: SubmissionLifecycleStatus = input.status ?? 'submitted';
 
-    this.db
-      .prepare(
-        `INSERT INTO submissions (id, task_id, contributor_id, academic_date, notes, confirmation_checked, is_hidden, submitted_at)
-         VALUES (?, ?, ?, ?, ?, 1, 0, ?)`
-      )
-      .run(
-        submissionId,
-        input.taskId,
-        input.contributorId,
-        input.academicDate,
-        input.notes?.trim() || null,
-        now
-      );
-
-    const insertPage = this.db.prepare(
-      `INSERT INTO submission_pages
-       (id, submission_id, page_number, storage_bucket, storage_path, original_filename, mime_type, file_size_bytes, width, height, rotation, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-
-    for (const p of input.pages) {
-      insertPage.run(
-        crypto.randomUUID(),
-        submissionId,
-        p.pageNumber,
-        p.storageBucket,
-        p.storagePath,
-        p.originalFilename,
-        p.mimeType,
-        p.fileSizeBytes,
-        p.width,
-        p.height,
-        normalizeRotation(p.rotation),
-        now
-      );
-    }
-
-    const nextExpected = Math.max(taskExists.expected_page_count, input.pages.length);
-    if (nextExpected > taskExists.expected_page_count) {
+    this.db.exec('BEGIN');
+    try {
       this.db
-        .prepare('UPDATE tasks SET expected_page_count = ?, updated_at = ? WHERE id = ?')
-        .run(nextExpected, now, input.taskId);
-    }
-    this.ensureTaskSlots(input.taskId, nextExpected);
+        .prepare(
+          `INSERT INTO submissions (id, task_id, contributor_id, academic_date, notes, confirmation_checked, is_hidden, status, version, submitted_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 1, 0, ?, 1, ?, ?)`
+        )
+        .run(
+          submissionId,
+          input.taskId,
+          input.contributorId,
+          input.academicDate,
+          input.notes?.trim() || null,
+          status,
+          now,
+          now
+        );
 
-    const hydrated = await this.listSubmissions({ includeHidden: true }, true);
+      const insertPage = this.db.prepare(
+        `INSERT INTO submission_pages
+         (id, submission_id, page_number, display_position, notebook_page_number, is_excluded, storage_bucket, storage_path, original_filename, mime_type, file_size_bytes, width, height, rotation, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+
+      input.pages.forEach((p, idx) => {
+        insertPage.run(
+          crypto.randomUUID(),
+          submissionId,
+          p.pageNumber,
+          p.displayPosition ?? idx + 1,
+          p.notebookPageNumber ?? null,
+          p.storageBucket,
+          p.storagePath,
+          p.originalFilename,
+          p.mimeType,
+          p.fileSizeBytes,
+          p.width,
+          p.height,
+          normalizeRotation(p.rotation),
+          now,
+          now
+        );
+      });
+
+      if (status !== 'draft') {
+        const nextExpected = Math.max(taskExists.expected_page_count, input.pages.length);
+        if (nextExpected > taskExists.expected_page_count) {
+          this.db
+            .prepare('UPDATE tasks SET expected_page_count = ?, updated_at = ? WHERE id = ?')
+            .run(nextExpected, now, input.taskId);
+        }
+        this.ensureTaskSlots(input.taskId, nextExpected);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    const hydrated = await this.listSubmissions({ includeHidden: true, status }, true);
     const created = hydrated.find((s) => s.id === submissionId);
     if (!created) throw new Error('Failed to retrieve created submission');
     return created;
@@ -1881,6 +1972,12 @@ export class SqliteClassworkRepository implements ClassworkRepository {
 
     if (!isOwner || !filters.includeHidden) {
       where.push('s.is_hidden = 0');
+    }
+    if (filters.status) {
+      where.push("COALESCE(s.status, 'submitted') = ?");
+      params.push(filters.status);
+    } else if (!isOwner && !filters.contributorId) {
+      where.push("COALESCE(s.status, 'submitted') NOT IN ('draft', 'uploading')");
     }
     if (filters.subjectId) {
       where.push('t.subject_id = ?');
@@ -1924,6 +2021,312 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       .all(...params) as Array<Record<string, unknown>>;
 
     return this.hydrateSubmissionRows(subRows);
+  }
+
+  async appendSubmissionPages(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    pages: CreateSubmissionPageInput[]
+  ): Promise<SubmissionRecord> {
+    if (!pages.length) throw new Error('At least one page is required to append.');
+    const existing = this.db.prepare('SELECT * FROM submissions WHERE id = ?').get(submissionId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) throw new Error('Submission not found');
+    if (actorRole !== 'owner' && String(existing.contributor_id) !== actorId) {
+      throw new Error('You do not have permission to edit this submission.');
+    }
+    const status = String(existing.status || 'submitted') as SubmissionLifecycleStatus;
+    if (actorRole !== 'owner' && status === 'finalized') {
+      throw new Error('Finalized submissions cannot be modified.');
+    }
+
+    const now = new Date().toISOString();
+    const maxRow = this.db
+      .prepare('SELECT COALESCE(MAX(page_number), 0) AS max_page, COALESCE(MAX(display_position), 0) AS max_pos FROM submission_pages WHERE submission_id = ?')
+      .get(submissionId) as { max_page: number; max_pos: number };
+    let nextPageNum = Number(maxRow.max_page) + 1;
+    let nextPos = Number(maxRow.max_pos) + 1;
+
+    this.db.exec('BEGIN');
+    try {
+      const insertPage = this.db.prepare(
+        `INSERT INTO submission_pages
+         (id, submission_id, page_number, display_position, notebook_page_number, is_excluded, storage_bucket, storage_path, original_filename, mime_type, file_size_bytes, width, height, rotation, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const p of pages) {
+        insertPage.run(
+          crypto.randomUUID(),
+          submissionId,
+          nextPageNum++,
+          p.displayPosition ?? nextPos++,
+          p.notebookPageNumber ?? null,
+          p.storageBucket,
+          p.storagePath,
+          p.originalFilename,
+          p.mimeType,
+          p.fileSizeBytes,
+          p.width,
+          p.height,
+          normalizeRotation(p.rotation),
+          now,
+          now
+        );
+      }
+      this.db
+        .prepare('UPDATE submissions SET version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ?')
+        .run(now, submissionId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    const updated = (await this.listSubmissions({ includeHidden: true }, true)).find((s) => s.id === submissionId);
+    if (!updated) throw new Error('Submission not found after append.');
+    return updated;
+  }
+
+  async replaceSubmissionPage(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    pageId: string,
+    newPage: CreateSubmissionPageInput
+  ): Promise<SubmissionRecord> {
+    const existing = this.db.prepare('SELECT * FROM submissions WHERE id = ?').get(submissionId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) throw new Error('Submission not found');
+    if (actorRole !== 'owner' && String(existing.contributor_id) !== actorId) {
+      throw new Error('You do not have permission to edit this submission.');
+    }
+    const pageRow = this.db
+      .prepare('SELECT * FROM submission_pages WHERE id = ? AND submission_id = ?')
+      .get(pageId, submissionId) as Record<string, unknown> | undefined;
+    if (!pageRow) throw new Error('Page not found in this submission.');
+
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          `UPDATE submission_pages
+           SET storage_bucket = ?, storage_path = ?, original_filename = ?, mime_type = ?, file_size_bytes = ?, width = ?, height = ?, rotation = ?, updated_at = ?
+           WHERE id = ? AND submission_id = ?`
+        )
+        .run(
+          newPage.storageBucket,
+          newPage.storagePath,
+          newPage.originalFilename,
+          newPage.mimeType,
+          newPage.fileSizeBytes,
+          newPage.width,
+          newPage.height,
+          normalizeRotation(newPage.rotation),
+          now,
+          pageId,
+          submissionId
+        );
+      this.db
+        .prepare('UPDATE submissions SET version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ?')
+        .run(now, submissionId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    const oldPath = String(pageRow.storage_path || '');
+    if (oldPath && oldPath !== newPage.storagePath) {
+      await this.storage.deleteObjects('notebook-pages', [oldPath]).catch(() => undefined);
+    }
+
+    const updated = (await this.listSubmissions({ includeHidden: true }, true)).find((s) => s.id === submissionId);
+    if (!updated) throw new Error('Submission not found after replace.');
+    return updated;
+  }
+
+  async reorderSubmissionPages(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    orderedPageIds: string[],
+    expectedVersion?: number
+  ): Promise<SubmissionRecord> {
+    const existing = this.db.prepare('SELECT * FROM submissions WHERE id = ?').get(submissionId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) throw new Error('Submission not found');
+    if (actorRole !== 'owner' && String(existing.contributor_id) !== actorId) {
+      throw new Error('You do not have permission to reorder this submission.');
+    }
+    const currentVersion = Number(existing.version ?? 1);
+    if (expectedVersion !== undefined && expectedVersion !== currentVersion) {
+      throw new Error(`Version conflict: expected v${expectedVersion}, current is v${currentVersion}. Please refresh.`);
+    }
+
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN');
+    try {
+      const updatePos = this.db.prepare(
+        'UPDATE submission_pages SET display_position = ?, updated_at = ? WHERE id = ? AND submission_id = ?'
+      );
+      orderedPageIds.forEach((pageId, idx) => {
+        updatePos.run(idx + 1, now, pageId, submissionId);
+      });
+      this.db
+        .prepare('UPDATE submissions SET version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ?')
+        .run(now, submissionId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    const updated = (await this.listSubmissions({ includeHidden: true }, true)).find((s) => s.id === submissionId);
+    if (!updated) throw new Error('Submission not found after reorder.');
+    return updated;
+  }
+
+  async updateSubmissionPageMetadata(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    updates: Array<{
+      pageId: string;
+      notebook_page_number?: number | null;
+      is_excluded?: boolean;
+      rotation?: number;
+    }>
+  ): Promise<SubmissionRecord> {
+    const existing = this.db.prepare('SELECT * FROM submissions WHERE id = ?').get(submissionId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) throw new Error('Submission not found');
+    if (actorRole !== 'owner' && String(existing.contributor_id) !== actorId) {
+      throw new Error('You do not have permission to update this submission.');
+    }
+
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN');
+    try {
+      for (const u of updates) {
+        const sets: string[] = ['updated_at = ?'];
+        const vals: Array<string | number | null> = [now];
+        if (u.notebook_page_number !== undefined) {
+          sets.push('notebook_page_number = ?');
+          vals.push(u.notebook_page_number);
+        }
+        if (u.is_excluded !== undefined) {
+          sets.push('is_excluded = ?');
+          vals.push(u.is_excluded ? 1 : 0);
+        }
+        if (u.rotation !== undefined) {
+          sets.push('rotation = ?');
+          vals.push(normalizeRotation(u.rotation));
+        }
+        vals.push(u.pageId, submissionId);
+        this.db
+          .prepare(`UPDATE submission_pages SET ${sets.join(', ')} WHERE id = ? AND submission_id = ?`)
+          .run(...vals);
+      }
+      this.db
+        .prepare('UPDATE submissions SET version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ?')
+        .run(now, submissionId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    const updated = (await this.listSubmissions({ includeHidden: true }, true)).find((s) => s.id === submissionId);
+    if (!updated) throw new Error('Submission not found after metadata update.');
+    return updated;
+  }
+
+  async updateSubmissionLifecycle(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    updates: {
+      status: SubmissionLifecycleStatus;
+      review_note?: string | null;
+      expectedVersion?: number;
+    }
+  ): Promise<SubmissionRecord> {
+    const existing = this.db.prepare('SELECT * FROM submissions WHERE id = ?').get(submissionId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) throw new Error('Submission not found');
+    if (actorRole !== 'owner' && String(existing.contributor_id) !== actorId) {
+      throw new Error('You do not have permission to update this submission.');
+    }
+
+    const currentStatus = (existing.status ? String(existing.status) : 'submitted') as SubmissionLifecycleStatus;
+    const currentVersion = Number(existing.version ?? 1);
+    if (updates.expectedVersion !== undefined && updates.expectedVersion !== currentVersion) {
+      throw new Error(`Version conflict: expected v${updates.expectedVersion}, current is v${currentVersion}. Please refresh.`);
+    }
+
+    const check = validateLifecycleTransition(currentStatus, updates.status, actorRole);
+    if (!check.ok) {
+      throw new Error(check.reason || 'Invalid lifecycle transition');
+    }
+
+    const now = new Date().toISOString();
+    const isOwnerReview = actorRole === 'owner' && ['under_review', 'changes_requested', 'approved', 'finalized'].includes(updates.status);
+
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          `UPDATE submissions
+           SET status = ?,
+               review_note = COALESCE(?, review_note),
+               reviewed_by = CASE WHEN ? THEN ? ELSE reviewed_by END,
+               reviewed_at = CASE WHEN ? THEN ? ELSE reviewed_at END,
+               submitted_at = CASE WHEN ? = 'submitted' AND ? = 'draft' THEN ? ELSE submitted_at END,
+               version = COALESCE(version, 1) + 1,
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          updates.status,
+          updates.review_note !== undefined ? (updates.review_note?.trim() || null) : null,
+          isOwnerReview ? 1 : 0,
+          actorId,
+          isOwnerReview ? 1 : 0,
+          now,
+          updates.status,
+          currentStatus,
+          now,
+          now,
+          submissionId
+        );
+
+      if (updates.status === 'submitted' && currentStatus === 'draft') {
+        const pageCountRow = this.db
+          .prepare('SELECT COUNT(*) AS cnt FROM submission_pages WHERE submission_id = ?')
+          .get(submissionId) as { cnt: number };
+        this.ensureTaskSlots(String(existing.task_id), Math.max(1, Number(pageCountRow.cnt)));
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    this.logAudit(actorId, 'submission_lifecycle_updated', 'submissions', submissionId, { status: currentStatus }, {
+      status: updates.status,
+      review_note: updates.review_note ?? null,
+    });
+
+    const updated = (await this.listSubmissions({ includeHidden: true }, true)).find((s) => s.id === submissionId);
+    if (!updated) throw new Error('Submission not found after lifecycle update.');
+    return updated;
   }
 
   async approveSubmissionByOwner(actorId: string, submissionId: string): Promise<{ taskId: string; finalised: boolean }> {
@@ -2217,17 +2620,24 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     orderedSelectionIds: string[]
   ): Promise<NotebookPageSelectionRecord[]> {
     const now = new Date().toISOString();
-    // Two-pass shift to satisfy UNIQUE(task_id, slot_number)
-    orderedSelectionIds.forEach((selId, idx) => {
-      this.db
-        .prepare('UPDATE notebook_page_selections SET slot_number = ? WHERE id = ? AND task_id = ?')
-        .run(1000 + idx + 1, selId, taskId);
-    });
-    orderedSelectionIds.forEach((selId, idx) => {
-      this.db
-        .prepare('UPDATE notebook_page_selections SET slot_number = ?, updated_at = ? WHERE id = ? AND task_id = ?')
-        .run(idx + 1, now, selId, taskId);
-    });
+    this.db.exec('BEGIN');
+    try {
+      // Two-pass shift inside a single transaction to satisfy UNIQUE(task_id, slot_number)
+      orderedSelectionIds.forEach((selId, idx) => {
+        this.db
+          .prepare('UPDATE notebook_page_selections SET slot_number = ? WHERE id = ? AND task_id = ?')
+          .run(1000 + idx + 1, selId, taskId);
+      });
+      orderedSelectionIds.forEach((selId, idx) => {
+        this.db
+          .prepare('UPDATE notebook_page_selections SET slot_number = ?, version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ? AND task_id = ?')
+          .run(idx + 1, now, selId, taskId);
+      });
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
 
     this.logAudit(actorId, 'notebook_slots_reordered', 'tasks', taskId, null, {
       ordered_selection_ids: orderedSelectionIds,
@@ -2235,6 +2645,26 @@ export class SqliteClassworkRepository implements ClassworkRepository {
 
     const detail = await this.getTaskDetail(taskId, true);
     return detail?.selections ?? [];
+  }
+
+  async updateNotebookSlotNumber(
+    actorId: string,
+    taskId: string,
+    selectionId: string,
+    notebookPageNumber: number | null
+  ): Promise<NotebookPageSelectionRecord> {
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE notebook_page_selections SET notebook_page_number = ?, version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ? AND task_id = ?')
+      .run(notebookPageNumber, now, selectionId, taskId);
+    this.logAudit(actorId, 'notebook_slot_number_updated', 'notebook_page_selections', selectionId, null, {
+      task_id: taskId,
+      notebook_page_number: notebookPageNumber,
+    });
+    const detail = await this.getTaskDetail(taskId, true);
+    const found = detail?.selections?.find((s) => s.id === selectionId);
+    if (!found) throw new Error('Selection slot not found');
+    return found;
   }
 
   async restorePageVersion(

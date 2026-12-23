@@ -19,6 +19,7 @@ import type {
   SimilarTaskSuggestion,
   StudentProfile,
   SubjectRecord,
+  SubmissionLifecycleStatus,
   SubmissionRecord,
   TaskRecord,
 } from '../types/classwork';
@@ -354,6 +355,109 @@ export const api = {
     });
   },
 
+  appendSubmissionPages(
+    submissionId: string,
+    formData: FormData,
+    onProgress?: (percent: number) => void
+  ): Promise<{ submission: SubmissionRecord }> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/api/submissions/${encodeURIComponent(submissionId)}/pages`);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('X-Requested-With', 'Classwork-App');
+      if (memoryBearerToken) {
+        xhr.setRequestHeader('Authorization', `Bearer ${memoryBearerToken}`);
+      }
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && onProgress) {
+          onProgress(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+        }
+      };
+      xhr.onload = () => {
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 200 && xhr.status < 300) {
+            onProgress?.(100);
+            resolve(parsed);
+          } else {
+            reject(new Error(parsed.error || `Append failed (${xhr.status})`));
+          }
+        } catch {
+          reject(new Error(`Append failed (${xhr.status})`));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Network error while appending pages.'));
+      xhr.send(formData);
+    });
+  },
+
+  replaceSubmissionPage(
+    submissionId: string,
+    pageId: string,
+    formData: FormData
+  ): Promise<{ submission: SubmissionRecord }> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', `/api/submissions/${encodeURIComponent(submissionId)}/pages/${encodeURIComponent(pageId)}/replace`);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('X-Requested-With', 'Classwork-App');
+      if (memoryBearerToken) {
+        xhr.setRequestHeader('Authorization', `Bearer ${memoryBearerToken}`);
+      }
+      xhr.onload = () => {
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 200 && xhr.status < 300) resolve(parsed);
+          else reject(new Error(parsed.error || `Replace failed (${xhr.status})`));
+        } catch {
+          reject(new Error(`Replace failed (${xhr.status})`));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Network error while replacing page.'));
+      xhr.send(formData);
+    });
+  },
+
+  reorderSubmissionPages(
+    submissionId: string,
+    orderedPageIds: string[],
+    expectedVersion?: number
+  ): Promise<{ submission: SubmissionRecord }> {
+    return requestJson(`/api/submissions/${encodeURIComponent(submissionId)}/pages/reorder`, {
+      method: 'PUT',
+      body: JSON.stringify({ orderedPageIds, expectedVersion }),
+    });
+  },
+
+  updateSubmissionPageMetadata(
+    submissionId: string,
+    updates: Array<{
+      pageId: string;
+      notebook_page_number?: number | null;
+      is_excluded?: boolean;
+      rotation?: number;
+    }>
+  ): Promise<{ submission: SubmissionRecord }> {
+    return requestJson(`/api/submissions/${encodeURIComponent(submissionId)}/pages/metadata`, {
+      method: 'PATCH',
+      body: JSON.stringify({ updates }),
+    });
+  },
+
+  updateSubmissionLifecycle(
+    submissionId: string,
+    updates: {
+      status: SubmissionLifecycleStatus;
+      review_note?: string | null;
+      expectedVersion?: number;
+    }
+  ): Promise<{ submission: SubmissionRecord }> {
+    return requestJson(`/api/submissions/${encodeURIComponent(submissionId)}/lifecycle`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  },
+
   moderateSubmission(
     submissionId: string,
     updates: { is_hidden: boolean; hidden_reason?: string | null }
@@ -423,6 +527,17 @@ export const api = {
     return requestJson(`/api/notebook/tasks/${encodeURIComponent(taskId)}/slots/reorder`, {
       method: 'PUT',
       body: JSON.stringify({ orderedSelectionIds }),
+    });
+  },
+
+  updateNotebookSlotNumber(
+    taskId: string,
+    selectionId: string,
+    notebookPageNumber: number | null
+  ): Promise<{ selection: NotebookPageSelectionRecord }> {
+    return requestJson(`/api/notebook/tasks/${encodeURIComponent(taskId)}/slots/${encodeURIComponent(selectionId)}/number`, {
+      method: 'PATCH',
+      body: JSON.stringify({ notebookPageNumber }),
     });
   },
 

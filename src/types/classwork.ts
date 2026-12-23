@@ -7,6 +7,15 @@ export type TaskStatus =
   | 'needs_attention'
   | 'finalised';
 
+export type SubmissionLifecycleStatus =
+  | 'draft'
+  | 'uploading'
+  | 'submitted'
+  | 'under_review'
+  | 'changes_requested'
+  | 'approved'
+  | 'finalized';
+
 export type PageSlotStatus =
   | 'awaiting_review'
   | 'available_alternatives'
@@ -72,6 +81,9 @@ export interface SubmissionPageRecord {
   id: string;
   submission_id: string;
   page_number: number;
+  display_position: number;
+  notebook_page_number: number | null;
+  is_excluded: boolean;
   storage_bucket: string;
   storage_path: string;
   original_filename: string;
@@ -81,6 +93,7 @@ export interface SubmissionPageRecord {
   height: number;
   rotation: number;
   created_at: string;
+  updated_at?: string;
   signed_url?: string;
   contributor_id?: string;
   contributor_name?: string;
@@ -99,7 +112,13 @@ export interface SubmissionRecord {
   confirmation_checked: boolean;
   is_hidden: boolean;
   hidden_reason: string | null;
+  status: SubmissionLifecycleStatus;
+  version: number;
+  review_note?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
   submitted_at: string;
+  updated_at?: string;
   pages: SubmissionPageRecord[];
   task_title?: string;
   subject_id?: string;
@@ -135,6 +154,8 @@ export interface NotebookPageSelectionRecord {
   id: string;
   task_id: string;
   slot_number: number;
+  notebook_page_number: number | null;
+  version: number;
   selected_submission_page_id: string | null;
   rotation_override: number;
   slot_status: PageSlotStatus;

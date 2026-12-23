@@ -23,6 +23,7 @@ import type {
   ReportStatus,
   StudentProfile,
   SubjectRecord,
+  SubmissionLifecycleStatus,
   SubmissionPageRecord,
   SubmissionRecord,
   TaskRecord,
@@ -34,11 +35,13 @@ import {
   deriveEffectiveSlotStatus,
   normalizeRotation,
 } from '../../src/utils/notebookRules.ts';
+import { validateLifecycleTransition } from '../../src/utils/pageNumberingEngine.ts';
 import { getConfiguredFirebaseProjectId } from '../firebaseAuth.ts';
 import type { PrivateStorageService } from '../storage.ts';
 import type {
   ClassworkRepository,
   CreateSubmissionInput,
+  CreateSubmissionPageInput,
   CreateTaskInput,
   SubmissionFilterOptions,
   TaskFilterOptions,
@@ -62,6 +65,9 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     taskMergedInto: boolean;
     auditOldValue: boolean;
     historyChangedAt: boolean;
+    submissionLifecycleCols: boolean;
+    pagePositionCols: boolean;
+    selectionNumberCols: boolean;
   }> | null = null;
 
   constructor(
@@ -94,6 +100,9 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           taskMergedInto,
           auditOldValue,
           historyChangedAt,
+          submissionLifecycleCols,
+          pagePositionCols,
+          selectionNumberCols,
         ] = await Promise.all([
           hasCol('notebook_page_selections', 'page_number'),
           hasCol('daily_pdf_archives', 'version'),
@@ -102,6 +111,9 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           hasCol('tasks', 'merged_into'),
           hasCol('audit_logs', 'old_value'),
           hasCol('page_version_history', 'changed_at'),
+          hasCol('submissions', 'status'),
+          hasCol('submission_pages', 'display_position'),
+          hasCol('notebook_page_selections', 'notebook_page_number'),
         ]);
         return {
           selectionLegacyCols,
@@ -111,6 +123,9 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           taskMergedInto,
           auditOldValue,
           historyChangedAt,
+          submissionLifecycleCols,
+          pagePositionCols,
+          selectionNumberCols,
         };
       })();
     }
@@ -1353,6 +1368,13 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           id: String(p.id),
           submission_id: String(p.submission_id),
           page_number: Number(p.page_number),
+          display_position: p.display_position !== undefined && p.display_position !== null
+            ? Number(p.display_position)
+            : Number(p.page_number),
+          notebook_page_number: p.notebook_page_number !== undefined && p.notebook_page_number !== null
+            ? Number(p.notebook_page_number)
+            : null,
+          is_excluded: Boolean(p.is_excluded),
           storage_bucket: String(p.storage_bucket),
           storage_path: path,
           original_filename: String(p.original_filename),
@@ -1362,6 +1384,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           height: Number(p.height ?? 0),
           rotation: Number(p.rotation ?? 0),
           created_at: String(p.created_at),
+          updated_at: p.updated_at ? String(p.updated_at) : String(p.created_at),
           signed_url: extUrls[path] ?? '',
           contributor_id: sub.contributor_id ? String(sub.contributor_id) : '',
           contributor_name: String(contributor.display_name ?? 'Student'),
@@ -1409,10 +1432,14 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           }
         }
         const alternatives = [...slotMatching, ...otherPages];
+        const selectedPage = selId ? pageById.get(selId) ?? null : null;
         return {
           id: String(s.id),
           task_id: taskId,
           slot_number: slotNum,
+          notebook_page_number: s.notebook_page_number !== undefined && s.notebook_page_number !== null
+            ? Number(s.notebook_page_number)
+            : (selectedPage?.notebook_page_number ?? slotNum),
           selected_submission_page_id: selId,
           rotation_override: Number(s.rotation_override ?? 0),
           slot_status: deriveEffectiveSlotStatus({
@@ -1428,8 +1455,9 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
             ? String((s.selector as Record<string, unknown>).display_name ?? '')
             : null,
           note: s.note ? String(s.note) : null,
+          version: s.version !== undefined && s.version !== null ? Number(s.version) : 1,
           updated_at: String(s.updated_at),
-          selected_page: selId ? pageById.get(selId) ?? null : null,
+          selected_page: selectedPage,
           alternatives,
           version_history: histMap.get(String(s.id)) ?? [],
         };
@@ -1790,44 +1818,78 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   async createSubmission(input: CreateSubmissionInput): Promise<SubmissionRecord> {
     if (!input.confirmationChecked) throw new Error('Confirmation checkbox is required.');
     const pagesToInsert = validateSubmissionPages(input.pages);
+    const legacy = await this.getLegacyCols();
+    const status: SubmissionLifecycleStatus = input.status ?? 'submitted';
+    const submittedAt = new Date().toISOString();
+
+    const subPayload: Record<string, unknown> = {
+      task_id: input.taskId,
+      contributor_id: input.contributorId,
+      academic_date: input.academicDate,
+      notes: input.notes?.trim() || null,
+      confirmation_checked: true,
+    };
+    if (legacy.submissionLifecycleCols) {
+      subPayload.status = status;
+      subPayload.version = 1;
+      subPayload.updated_at = submittedAt;
+    }
+
     const { data: sub, error } = await this.admin
       .from('submissions')
-      .insert({
-        task_id: input.taskId,
-        contributor_id: input.contributorId,
-        academic_date: input.academicDate,
-        notes: input.notes?.trim() || null,
-        confirmation_checked: true,
-      })
+      .insert(subPayload)
       .select('id')
       .single();
     if (error || !sub) throw new Error(error?.message || 'Failed to create submission');
 
+    const pageRowsToInsert = pagesToInsert.map((page, idx) => {
+      const base = toSubmissionPageInsertRow(sub.id, page);
+      if (legacy.pagePositionCols) {
+        return {
+          ...base,
+          display_position: page.displayPosition ?? idx + 1,
+          notebook_page_number: page.notebookPageNumber ?? null,
+          is_excluded: false,
+          updated_at: submittedAt,
+        };
+      }
+      const { display_position: _dp, notebook_page_number: _npn, ...legacyBase } = base as Record<string, unknown>;
+      return legacyBase;
+    });
+
     const { data: insertedPages, error: pageErr } = await this.admin
       .from('submission_pages')
-      .insert(pagesToInsert.map((page) => toSubmissionPageInsertRow(sub.id, page)))
+      .insert(pageRowsToInsert)
       .select('*');
     if (pageErr) {
       await this.rollbackSubmissionWrite(sub.id, pagesToInsert.map((page) => page.storagePath));
       throw new Error(pageErr.message);
     }
 
-    try {
-      await this.ensureTaskSlots(input.taskId, pagesToInsert.length);
-    } catch (error) {
-      await this.rollbackSubmissionWrite(sub.id, pagesToInsert.map((page) => page.storagePath));
-      throw error;
+    if (status !== 'draft') {
+      try {
+        await this.ensureTaskSlots(input.taskId, pagesToInsert.length);
+      } catch (error) {
+        await this.rollbackSubmissionWrite(sub.id, pagesToInsert.map((page) => page.storagePath));
+        throw error;
+      }
     }
     const { data: contributor } = await this.admin
       .from('students')
       .select('display_name, roll_number')
       .eq('id', input.contributorId)
       .maybeSingle();
-    const submittedAt = new Date().toISOString();
     const pages: SubmissionPageRecord[] = await Promise.all((insertedPages ?? []).map(async (page) => ({
       id: String(page.id),
       submission_id: String(page.submission_id),
       page_number: Number(page.page_number),
+      display_position: page.display_position !== undefined && page.display_position !== null
+        ? Number(page.display_position)
+        : Number(page.page_number),
+      notebook_page_number: page.notebook_page_number !== undefined && page.notebook_page_number !== null
+        ? Number(page.notebook_page_number)
+        : null,
+      is_excluded: Boolean(page.is_excluded),
       storage_bucket: String(page.storage_bucket),
       storage_path: String(page.storage_path),
       original_filename: String(page.original_filename),
@@ -1837,6 +1899,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       height: Number(page.height ?? 0),
       rotation: Number(page.rotation ?? 0),
       created_at: String(page.created_at ?? submittedAt),
+      updated_at: page.updated_at ? String(page.updated_at) : String(page.created_at ?? submittedAt),
       signed_url: await this.getSignedUrlIfPresent('notebook-pages', String(page.storage_path)),
     })));
     return {
@@ -1850,7 +1913,13 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       confirmation_checked: true,
       is_hidden: false,
       hidden_reason: null,
+      status,
+      version: 1,
+      review_note: null,
+      reviewed_by: null,
+      reviewed_at: null,
       submitted_at: submittedAt,
+      updated_at: submittedAt,
       pages,
     };
   }
@@ -1876,6 +1945,11 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const matchingRows = ((data ?? []) as Array<Record<string, unknown>>).filter((row) => {
       const task = (row.task as Record<string, unknown>) || {};
       if (task.merged_into_task_id) return false;
+      const rowStatus = (row.status ? String(row.status) : 'submitted') as SubmissionLifecycleStatus;
+      if (filters.status && rowStatus !== filters.status) return false;
+      if (!filters.status && !isOwner && !filters.contributorId && (rowStatus === 'draft' || rowStatus === 'uploading')) {
+        return false;
+      }
       if (filters.subjectId && task.subject_id !== filters.subjectId) return false;
       if (filters.academicDate && task.academic_date !== filters.academicDate) return false;
       if (filters.dateFrom && String(task.academic_date) < filters.dateFrom) return false;
@@ -1905,7 +1979,9 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       const contributor = (row.contributor as Record<string, unknown>) || {};
       const subject = (task.subject as Record<string, unknown>) || {};
       const rawPages = ((row.pages as Array<Record<string, unknown>>) || []).sort(
-        (a, b) => Number(a.page_number) - Number(b.page_number)
+        (a, b) =>
+          Number(a.display_position ?? a.page_number) - Number(b.display_position ?? b.page_number) ||
+          Number(a.page_number) - Number(b.page_number)
       );
       const pages: SubmissionPageRecord[] = rawPages.map((p) => {
         const path = String(p.storage_path);
@@ -1913,6 +1989,13 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           id: String(p.id),
           submission_id: String(p.submission_id),
           page_number: Number(p.page_number),
+          display_position: p.display_position !== undefined && p.display_position !== null
+            ? Number(p.display_position)
+            : Number(p.page_number),
+          notebook_page_number: p.notebook_page_number !== undefined && p.notebook_page_number !== null
+            ? Number(p.notebook_page_number)
+            : null,
+          is_excluded: Boolean(p.is_excluded),
           storage_bucket: String(p.storage_bucket),
           storage_path: path,
           original_filename: String(p.original_filename),
@@ -1922,6 +2005,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
           height: Number(p.height ?? 0),
           rotation: Number(p.rotation ?? 0),
           created_at: String(p.created_at),
+          updated_at: p.updated_at ? String(p.updated_at) : String(p.created_at),
           signed_url: signedUrlMap[path] ?? '',
           contributor_id: String(row.contributor_id),
           contributor_name: String(contributor.display_name ?? ''),
@@ -1941,7 +2025,13 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         confirmation_checked: Boolean(row.confirmation_checked),
         is_hidden: Boolean(row.is_hidden),
         hidden_reason: row.hidden_reason ? String(row.hidden_reason) : null,
+        status: (row.status ? String(row.status) : 'submitted') as SubmissionLifecycleStatus,
+        version: row.version !== undefined && row.version !== null ? Number(row.version) : 1,
+        review_note: row.review_note ? String(row.review_note) : null,
+        reviewed_by: row.reviewed_by ? String(row.reviewed_by) : null,
+        reviewed_at: row.reviewed_at ? String(row.reviewed_at) : null,
         submitted_at: String(row.submitted_at),
+        updated_at: row.updated_at ? String(row.updated_at) : String(row.submitted_at),
         pages,
         task_title: task.title ? String(task.title) : undefined,
         subject_id: task.subject_id ? String(task.subject_id) : undefined,
@@ -1950,6 +2040,334 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       };
     });
     return hydrated;
+  }
+
+  async appendSubmissionPages(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    pages: CreateSubmissionPageInput[]
+  ): Promise<SubmissionRecord> {
+    if (!pages.length) throw new Error('At least one page is required to append.');
+    const legacy = await this.getLegacyCols();
+    const { data: existing, error: fetchErr } = await this.admin
+      .from('submissions')
+      .select('*')
+      .eq('id', submissionId)
+      .maybeSingle();
+    if (fetchErr || !existing) throw new Error('Submission not found');
+    const existingRow = existing as Record<string, unknown>;
+    if (actorRole !== 'owner' && String(existingRow.contributor_id) !== actorId) {
+      throw new Error('You do not have permission to edit this submission.');
+    }
+    const status = String(existingRow.status ?? 'submitted') as SubmissionLifecycleStatus;
+    if (actorRole !== 'owner' && status === 'finalized') {
+      throw new Error('Finalized submissions cannot be modified.');
+    }
+
+    const { data: existingPages } = await this.admin
+      .from('submission_pages')
+      .select('*')
+      .eq('submission_id', submissionId);
+    let maxPageNum = 0;
+    let maxPos = 0;
+    for (const p of (existingPages ?? []) as Array<Record<string, unknown>>) {
+      maxPageNum = Math.max(maxPageNum, Number(p.page_number ?? 0));
+      maxPos = Math.max(maxPos, Number(p.display_position ?? p.page_number ?? 0));
+    }
+
+    const now = new Date().toISOString();
+    const rows = validateSubmissionPages(pages).map((p, idx) => {
+      const base = toSubmissionPageInsertRow(submissionId, {
+        ...p,
+        pageNumber: maxPageNum + idx + 1,
+      });
+      if (legacy.pagePositionCols) {
+        return {
+          ...base,
+          display_position: p.displayPosition ?? maxPos + idx + 1,
+          notebook_page_number: p.notebookPageNumber ?? null,
+          is_excluded: false,
+          updated_at: now,
+        };
+      }
+      const { display_position: _dp, notebook_page_number: _npn, ...legacyBase } = base as Record<string, unknown>;
+      return legacyBase;
+    });
+
+    const { error: insErr } = await this.admin.from('submission_pages').insert(rows);
+    if (insErr) throw new Error(insErr.message);
+
+    if (legacy.submissionLifecycleCols) {
+      await this.admin
+        .from('submissions')
+        .update({ version: Number((existing as Record<string, unknown>).version ?? 1) + 1, updated_at: now })
+        .eq('id', submissionId);
+    }
+
+    const updated = (await this.listSubmissions({ includeHidden: true }, true)).find((s) => s.id === submissionId);
+    if (!updated) throw new Error('Submission not found after append.');
+    return updated;
+  }
+
+  async replaceSubmissionPage(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    pageId: string,
+    newPage: CreateSubmissionPageInput
+  ): Promise<SubmissionRecord> {
+    const legacy = await this.getLegacyCols();
+    const { data: existing, error: fetchErr } = await this.admin
+      .from('submissions')
+      .select('*')
+      .eq('id', submissionId)
+      .maybeSingle();
+    if (fetchErr || !existing) throw new Error('Submission not found');
+    const existingRow = existing as Record<string, unknown>;
+    if (actorRole !== 'owner' && String(existingRow.contributor_id) !== actorId) {
+      throw new Error('You do not have permission to edit this submission.');
+    }
+    const { data: pageRow } = await this.admin
+      .from('submission_pages')
+      .select('id, storage_path')
+      .eq('id', pageId)
+      .eq('submission_id', submissionId)
+      .maybeSingle();
+    if (!pageRow) throw new Error('Page not found in this submission.');
+
+    const now = new Date().toISOString();
+    const updatePayload: Record<string, unknown> = {
+      storage_bucket: newPage.storageBucket,
+      storage_path: newPage.storagePath,
+      original_filename: newPage.originalFilename,
+      mime_type: newPage.mimeType,
+      file_size_bytes: newPage.fileSizeBytes,
+      width: newPage.width,
+      height: newPage.height,
+      rotation: normalizeRotation(newPage.rotation),
+    };
+    if (legacy.pagePositionCols) updatePayload.updated_at = now;
+
+    await this.checkedWrite(
+      () => this.admin.from('submission_pages').update(updatePayload).eq('id', pageId).eq('submission_id', submissionId),
+      'Unable to replace submission page'
+    );
+
+    if (legacy.submissionLifecycleCols) {
+      await this.admin
+        .from('submissions')
+        .update({ version: Number((existing as Record<string, unknown>).version ?? 1) + 1, updated_at: now })
+        .eq('id', submissionId);
+    }
+
+    const oldPath = String(pageRow.storage_path || '');
+    if (oldPath && oldPath !== newPage.storagePath) {
+      await this.storage.deleteObjects('notebook-pages', [oldPath]).catch(() => undefined);
+    }
+
+    const updated = (await this.listSubmissions({ includeHidden: true }, true)).find((s) => s.id === submissionId);
+    if (!updated) throw new Error('Submission not found after replace.');
+    return updated;
+  }
+
+  async reorderSubmissionPages(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    orderedPageIds: string[],
+    expectedVersion?: number
+  ): Promise<SubmissionRecord> {
+    const legacy = await this.getLegacyCols();
+    const { data: existing, error: fetchErr } = await this.admin
+      .from('submissions')
+      .select('*')
+      .eq('id', submissionId)
+      .maybeSingle();
+    if (fetchErr || !existing) throw new Error('Submission not found');
+    const existingRow = existing as Record<string, unknown>;
+    if (actorRole !== 'owner' && String(existingRow.contributor_id) !== actorId) {
+      throw new Error('You do not have permission to reorder this submission.');
+    }
+    const currentVersion = Number(existingRow.version ?? 1);
+    if (expectedVersion !== undefined && legacy.submissionLifecycleCols && expectedVersion !== currentVersion) {
+      throw new Error(`Version conflict: expected v${expectedVersion}, current is v${currentVersion}. Please refresh.`);
+    }
+
+    const { error: rpcErr } = await this.admin.rpc('reorder_submission_pages', {
+      p_submission_id: submissionId,
+      p_ordered_page_ids: orderedPageIds,
+      p_expected_version: expectedVersion ?? null,
+    });
+    if (rpcErr) {
+      const missingRpc = /reorder_submission_pages|PGRST202|does not exist/i.test(rpcErr.message);
+      if (!missingRpc) throw new Error(rpcErr.message);
+      const now = new Date().toISOString();
+      if (legacy.pagePositionCols) {
+        await Promise.all(
+          orderedPageIds.map((pid, idx) =>
+            this.checkedWrite(
+              () =>
+                this.admin
+                  .from('submission_pages')
+                  .update({ display_position: idx + 1, updated_at: now })
+                  .eq('id', pid)
+                  .eq('submission_id', submissionId),
+              'Unable to reorder submission pages'
+            )
+          )
+        );
+      } else {
+        await Promise.all(
+          orderedPageIds.map((pid, idx) =>
+            this.checkedWrite(
+              () => this.admin.from('submission_pages').update({ page_number: 1000 + idx + 1 }).eq('id', pid).eq('submission_id', submissionId),
+              'Unable to stage page reorder'
+            )
+          )
+        );
+        await Promise.all(
+          orderedPageIds.map((pid, idx) =>
+            this.checkedWrite(
+              () => this.admin.from('submission_pages').update({ page_number: idx + 1 }).eq('id', pid).eq('submission_id', submissionId),
+              'Unable to save page reorder'
+            )
+          )
+        );
+      }
+      if (legacy.submissionLifecycleCols) {
+        await this.admin
+          .from('submissions')
+          .update({ version: currentVersion + 1, updated_at: now })
+          .eq('id', submissionId);
+      }
+    }
+
+    const updated = (await this.listSubmissions({ includeHidden: true }, true)).find((s) => s.id === submissionId);
+    if (!updated) throw new Error('Submission not found after reorder.');
+    return updated;
+  }
+
+  async updateSubmissionPageMetadata(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    updates: Array<{
+      pageId: string;
+      notebook_page_number?: number | null;
+      is_excluded?: boolean;
+      rotation?: number;
+    }>
+  ): Promise<SubmissionRecord> {
+    const legacy = await this.getLegacyCols();
+    const { data: existing, error: fetchErr } = await this.admin
+      .from('submissions')
+      .select('*')
+      .eq('id', submissionId)
+      .maybeSingle();
+    if (fetchErr || !existing) throw new Error('Submission not found');
+    if (actorRole !== 'owner' && String((existing as Record<string, unknown>).contributor_id) !== actorId) {
+      throw new Error('You do not have permission to update this submission.');
+    }
+
+    const now = new Date().toISOString();
+    await Promise.all(
+      updates.map((u) => {
+        const patch: Record<string, unknown> = {};
+        if (legacy.pagePositionCols) {
+          patch.updated_at = now;
+          if (u.notebook_page_number !== undefined) patch.notebook_page_number = u.notebook_page_number;
+          if (u.is_excluded !== undefined) patch.is_excluded = u.is_excluded;
+        }
+        if (u.rotation !== undefined) patch.rotation = normalizeRotation(u.rotation);
+        if (Object.keys(patch).length === 0) return Promise.resolve();
+        return this.checkedWrite(
+          () => this.admin.from('submission_pages').update(patch).eq('id', u.pageId).eq('submission_id', submissionId),
+          'Unable to update submission page metadata'
+        );
+      })
+    );
+
+    if (legacy.submissionLifecycleCols) {
+      await this.admin
+        .from('submissions')
+        .update({ version: Number((existing as Record<string, unknown>).version ?? 1) + 1, updated_at: now })
+        .eq('id', submissionId);
+    }
+
+    const updated = (await this.listSubmissions({ includeHidden: true }, true)).find((s) => s.id === submissionId);
+    if (!updated) throw new Error('Submission not found after metadata update.');
+    return updated;
+  }
+
+  async updateSubmissionLifecycle(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    updates: {
+      status: SubmissionLifecycleStatus;
+      review_note?: string | null;
+      expectedVersion?: number;
+    }
+  ): Promise<SubmissionRecord> {
+    const legacy = await this.getLegacyCols();
+    const { data: existing, error: fetchErr } = await this.admin
+      .from('submissions')
+      .select('*')
+      .eq('id', submissionId)
+      .maybeSingle();
+    if (fetchErr || !existing) throw new Error('Submission not found');
+    const existingRow = existing as Record<string, unknown>;
+    if (actorRole !== 'owner' && String(existingRow.contributor_id) !== actorId) {
+      throw new Error('You do not have permission to update this submission.');
+    }
+
+    const currentStatus = String(existingRow.status ?? 'submitted') as SubmissionLifecycleStatus;
+    const currentVersion = Number(existingRow.version ?? 1);
+    if (updates.expectedVersion !== undefined && legacy.submissionLifecycleCols && updates.expectedVersion !== currentVersion) {
+      throw new Error(`Version conflict: expected v${updates.expectedVersion}, current is v${currentVersion}. Please refresh.`);
+    }
+
+    const check = validateLifecycleTransition(currentStatus, updates.status, actorRole);
+    if (!check.ok) throw new Error(check.reason || 'Invalid lifecycle transition');
+
+    const now = new Date().toISOString();
+    if (legacy.submissionLifecycleCols) {
+      const patch: Record<string, unknown> = {
+        status: updates.status,
+        version: currentVersion + 1,
+        updated_at: now,
+      };
+      if (updates.review_note !== undefined) patch.review_note = updates.review_note?.trim() || null;
+      if (actorRole === 'owner' && ['under_review', 'changes_requested', 'approved', 'finalized'].includes(updates.status)) {
+        patch.reviewed_by = actorId;
+        patch.reviewed_at = now;
+      }
+      if (updates.status === 'submitted' && currentStatus === 'draft') {
+        patch.submitted_at = now;
+      }
+      await this.checkedWrite(
+        () => this.admin.from('submissions').update(patch).eq('id', submissionId),
+        'Unable to update submission lifecycle'
+      );
+    }
+
+    if (updates.status === 'submitted' && currentStatus === 'draft') {
+      const { count } = await this.admin
+        .from('submission_pages')
+        .select('id', { count: 'exact', head: true })
+        .eq('submission_id', submissionId);
+      await this.ensureTaskSlots(String(existingRow.task_id), Math.max(1, count ?? 1));
+    }
+
+    await this.logAudit(actorId, 'submission_lifecycle_updated', 'submissions', submissionId, { status: currentStatus }, {
+      status: updates.status,
+      review_note: updates.review_note ?? null,
+    });
+
+    const updated = (await this.listSubmissions({ includeHidden: true }, true)).find((s) => s.id === submissionId);
+    if (!updated) throw new Error('Submission not found after lifecycle update.');
+    return updated;
   }
 
   async approveSubmissionByOwner(actorId: string, submissionId: string): Promise<{ taskId: string; finalised: boolean }> {
@@ -2296,59 +2714,100 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     orderedSelectionIds: string[]
   ): Promise<NotebookPageSelectionRecord[]> {
     const legacy = await this.getLegacyCols();
-    await Promise.all(
-      orderedSelectionIds.map((id, i) => {
-        const stageUpdate: Record<string, unknown> = { slot_number: 1000 + i + 1 };
-        if (legacy.selectionLegacyCols) stageUpdate.page_number = 1000 + i + 1;
-        return this.checkedWrite(
-          () =>
-            this.admin
-              .from('notebook_page_selections')
-              .update(stageUpdate)
-              .eq('id', id)
-              .eq('task_id', taskId),
-          'Unable to stage notebook slot reorder'
-        );
-      })
-    );
-    const now = new Date().toISOString();
-    await Promise.all(
-      orderedSelectionIds.map((id, i) => {
-        const finalUpdate: Record<string, unknown> = { slot_number: i + 1, updated_at: now };
-        if (legacy.selectionLegacyCols) finalUpdate.page_number = i + 1;
-        return this.checkedWrite(
-          () =>
-            this.admin
-              .from('notebook_page_selections')
-              .update(finalUpdate)
-              .eq('id', id)
-              .eq('task_id', taskId),
-          'Unable to save notebook slot order'
-        );
-      })
-    );
+    const { error: rpcErr } = await this.admin.rpc('reorder_notebook_slots_v2', {
+      p_task_id: taskId,
+      p_ordered_selection_ids: orderedSelectionIds,
+    });
+    if (rpcErr) {
+      const missingRpc = /reorder_notebook_slots_v2|PGRST202|does not exist/i.test(rpcErr.message);
+      if (!missingRpc) throw new Error(rpcErr.message);
+      await Promise.all(
+        orderedSelectionIds.map((id, i) => {
+          const stageUpdate: Record<string, unknown> = { slot_number: 1000 + i + 1 };
+          if (legacy.selectionLegacyCols) stageUpdate.page_number = 1000 + i + 1;
+          return this.checkedWrite(
+            () =>
+              this.admin
+                .from('notebook_page_selections')
+                .update(stageUpdate)
+                .eq('id', id)
+                .eq('task_id', taskId),
+            'Unable to stage notebook slot reorder'
+          );
+        })
+      );
+      const now = new Date().toISOString();
+      await Promise.all(
+        orderedSelectionIds.map((id, i) => {
+          const finalUpdate: Record<string, unknown> = { slot_number: i + 1, updated_at: now };
+          if (legacy.selectionLegacyCols) finalUpdate.page_number = i + 1;
+          return this.checkedWrite(
+            () =>
+              this.admin
+                .from('notebook_page_selections')
+                .update(finalUpdate)
+                .eq('id', id)
+                .eq('task_id', taskId),
+            'Unable to save notebook slot order'
+          );
+        })
+      );
+    }
     await this.logAudit(actorId, 'notebook_slots_reordered', 'tasks', taskId, null, {
       ordered_selection_ids: orderedSelectionIds,
     });
     const { data: rows } = await this.admin
       .from('notebook_page_selections')
-      .select('id, task_id, slot_number, selected_submission_page_id, rotation_override, slot_status, include_in_compilation, selected_by, note, updated_at')
+      .select('*')
       .eq('task_id', taskId)
       .order('slot_number', { ascending: true });
     return ((rows ?? []) as Array<Record<string, unknown>>).map((s) => ({
       id: String(s.id),
       task_id: String(s.task_id),
       slot_number: Number(s.slot_number),
+      notebook_page_number: s.notebook_page_number !== undefined && s.notebook_page_number !== null
+        ? Number(s.notebook_page_number)
+        : Number(s.slot_number),
       selected_submission_page_id: s.selected_submission_page_id ? String(s.selected_submission_page_id) : null,
       rotation_override: Number(s.rotation_override ?? 0),
       slot_status: s.slot_status as PageSlotStatus,
       include_in_compilation: Boolean(s.include_in_compilation),
       selected_by: s.selected_by ? String(s.selected_by) : null,
       note: s.note ? String(s.note) : null,
+      version: s.version !== undefined && s.version !== null ? Number(s.version) : 1,
       updated_at: String(s.updated_at),
       alternatives: [],
       version_history: [],
     }));
+  }
+
+  async updateNotebookSlotNumber(
+    actorId: string,
+    taskId: string,
+    selectionId: string,
+    notebookPageNumber: number | null
+  ): Promise<NotebookPageSelectionRecord> {
+    const legacy = await this.getLegacyCols();
+    const now = new Date().toISOString();
+    if (legacy.selectionNumberCols) {
+      await this.checkedWrite(
+        () =>
+          this.admin
+            .from('notebook_page_selections')
+            .update({ notebook_page_number: notebookPageNumber, updated_at: now })
+            .eq('id', selectionId)
+            .eq('task_id', taskId),
+        'Unable to update notebook page number'
+      );
+    }
+    await this.logAudit(actorId, 'notebook_slot_number_updated', 'notebook_page_selections', selectionId, null, {
+      task_id: taskId,
+      notebook_page_number: notebookPageNumber,
+    });
+    const detail = await this.getTaskDetail(taskId, true);
+    const found = detail?.selections?.find((s) => s.id === selectionId);
+    if (!found) throw new Error('Selection slot not found');
+    return found;
   }
 
   async restorePageVersion(

@@ -6,13 +6,15 @@ import {
   Camera,
   CheckCircle2,
   Eye,
+  FileText,
   GitMerge,
   ImagePlus,
   RotateCw,
+  Save,
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { SimilarTaskSuggestion, SubjectRecord, TaskRecord } from '../types/classwork';
+import type { SimilarTaskSuggestion, SubjectRecord, SubmissionRecord, TaskRecord } from '../types/classwork';
 import userDashboardUpload from '../assets/images/user_dashboard_upload.webp';
 import { api } from '../services/api';
 import { formatAcademicDate, getTodayIstDate } from '../utils/academicDate';
@@ -26,6 +28,13 @@ import {
   MANDATORY_UPLOAD_WARNING,
 } from '../utils/notebookRules';
 import { ImageLightbox } from './ui/CommonUI';
+
+const DRAFT_STORAGE_KEY = 'classwork_upload_form_draft_v1';
+
+type UploadQueueItem = PreparedNotebookImage & {
+  notebookPageNumber?: number | null;
+  isPdf?: boolean;
+};
 
 export function UploadWorkView({
   subjects,
@@ -42,39 +51,97 @@ export function UploadWorkView({
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
   onUploadComplete: (taskId: string, academicDate: string) => void;
 }) {
+  const savedDraft = (() => {
+    try {
+      const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as Record<string, string>) : null;
+    } catch {
+      return null;
+    }
+  })();
+
   // Do not silently default to the first subject (English). Requiring an
   // explicit choice prevents work from being filed under the wrong subject.
-  const [subjectId, setSubjectId] = useState(initialSubjectId || '');
+  const [subjectId, setSubjectId] = useState(initialSubjectId || savedDraft?.subjectId || '');
   const [taskMode, setTaskMode] = useState<'new' | 'existing'>(
-    initialTaskId ? 'existing' : 'new'
+    initialTaskId ? 'existing' : (savedDraft?.taskMode === 'existing' ? 'existing' : 'new')
   );
   const [existingTasks, setExistingTasks] = useState<TaskRecord[]>([]);
-  const [selectedTaskId, setSelectedTaskId] = useState(initialTaskId || '');
+  const [selectedTaskId, setSelectedTaskId] = useState(initialTaskId || savedDraft?.selectedTaskId || '');
 
-  const [academicDate, setAcademicDate] = useState(initialDate || getTodayIstDate());
-  const [title, setTitle] = useState('');
-  const [chapter, setChapter] = useState('');
-  const [exercise, setExercise] = useState('');
-  const [pageNumbers, setPageNumbers] = useState('');
-  const [questionNumbers, setQuestionNumbers] = useState('');
-  const [instructions, setInstructions] = useState('');
-  const [notes, setNotes] = useState('');
+  const [academicDate, setAcademicDate] = useState(initialDate || savedDraft?.academicDate || getTodayIstDate());
+  const [title, setTitle] = useState(savedDraft?.title || '');
+  const [chapter, setChapter] = useState(savedDraft?.chapter || '');
+  const [exercise, setExercise] = useState(savedDraft?.exercise || '');
+  const [pageNumbers, setPageNumbers] = useState(savedDraft?.pageNumbers || '');
+  const [questionNumbers, setQuestionNumbers] = useState(savedDraft?.questionNumbers || '');
+  const [instructions, setInstructions] = useState(savedDraft?.instructions || '');
+  const [notes, setNotes] = useState(savedDraft?.notes || '');
 
   // Smart duplicate-task suggestions (gentle helper — never auto-merges)
   const [similarSuggestions, setSimilarSuggestions] = useState<SimilarTaskSuggestion[]>([]);
 
-  const [images, setImages] = useState<PreparedNotebookImage[]>([]);
+  const [images, setImages] = useState<UploadQueueItem[]>([]);
   const [processingImages, setProcessingImages] = useState(false);
   const [confirmationChecked, setConfirmationChecked] = useState(false);
+
+  // Server-persisted drafts / changes_requested submissions for this student
+  const [myEditableSubmissions, setMyEditableSubmissions] = useState<SubmissionRecord[]>([]);
+  const [activeSubmissionId, setActiveSubmissionId] = useState<string | null>(null);
+  const [savingDraft, setSavingDraft] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
-  const [previewImg, setPreviewImg] = useState<PreparedNotebookImage | null>(null);
+  const [previewImg, setPreviewImg] = useState<UploadQueueItem | null>(null);
 
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const [replaceTargetPageId, setReplaceTargetPageId] = useState<string | null>(null);
   const submitLockRef = useRef(false);
+
+  // Persist form fields across page refreshes
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        DRAFT_STORAGE_KEY,
+        JSON.stringify({
+          subjectId,
+          taskMode,
+          selectedTaskId,
+          academicDate,
+          title,
+          chapter,
+          exercise,
+          pageNumbers,
+          questionNumbers,
+          instructions,
+          notes,
+        })
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [subjectId, taskMode, selectedTaskId, academicDate, title, chapter, exercise, pageNumbers, questionNumbers, instructions, notes]);
+
+  // Load user's existing draft or changes_requested submissions
+  useEffect(() => {
+    let active = true;
+    api
+      .listSubmissions({ mine: '1' })
+      .then((res) => {
+        if (!active) return;
+        const editable = res.submissions.filter(
+          (s) => s.status === 'draft' || s.status === 'changes_requested'
+        );
+        setMyEditableSubmissions(editable);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (initialSubjectId) setSubjectId(initialSubjectId);
@@ -144,7 +211,7 @@ export function UploadWorkView({
     if (!fileList || fileList.length === 0) return;
     setFormError(null);
     setProcessingImages(true);
-    const added: PreparedNotebookImage[] = [];
+    const added: UploadQueueItem[] = [];
     const errors: string[] = [];
 
     try {
@@ -156,8 +223,31 @@ export function UploadWorkView({
 
       for (const file of filesToProcess) {
         try {
-          const prepared = await prepareNotebookImage(file);
-          added.push(prepared);
+          if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+            if (file.size <= 0 || file.size > 15 * 1024 * 1024) {
+              throw new Error(`PDF "${file.name}" must be between 1 B and 15 MB.`);
+            }
+            const pdfFile =
+              file.type === 'application/pdf'
+                ? file
+                : new File([file], file.name, { type: 'application/pdf' });
+            added.push({
+              id: crypto.randomUUID(),
+              file: pdfFile,
+              previewUrl: URL.createObjectURL(pdfFile),
+              originalName: pdfFile.name,
+              originalSize: pdfFile.size,
+              compressedSize: pdfFile.size,
+              width: 1240,
+              height: 1754,
+              rotation: 0,
+              isPdf: true,
+              notebookPageNumber: null,
+            });
+          } else {
+            const prepared = await prepareNotebookImage(file);
+            added.push({ ...prepared, notebookPageNumber: null });
+          }
         } catch (err) {
           errors.push(err instanceof Error ? err.message : `Failed to process ${file.name}`);
         }
@@ -205,9 +295,19 @@ export function UploadWorkView({
     });
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (submitLockRef.current || submitting) return;
+  function updateNotebookPageNumber(id: string, value: string) {
+    const parsed = value.trim() === '' ? null : Math.max(1, Math.min(9999, Math.trunc(Number(value))));
+    setImages((prev) =>
+      prev.map((img) =>
+        img.id === id
+          ? { ...img, notebookPageNumber: parsed && Number.isFinite(parsed) ? parsed : null }
+          : img
+      )
+    );
+  }
+
+  async function submitWithMode(targetStatus: 'draft' | 'submitted') {
+    if (submitLockRef.current || submitting || savingDraft) return;
     setFormError(null);
 
     if (!subjectId) {
@@ -222,29 +322,67 @@ export function UploadWorkView({
       setFormError('Please enter a clear task title.');
       return;
     }
-    if (images.length === 0) {
-      setFormError('Attach at least one clear notebook photograph.');
+    if (images.length === 0 && !activeSubmissionId) {
+      setFormError('Attach at least one clear notebook photograph or PDF.');
       return;
     }
-    if (!confirmationChecked) {
+    if (targetStatus === 'submitted' && !confirmationChecked) {
       setFormError('You must check the confirmation box before submitting.');
       return;
     }
 
     submitLockRef.current = true;
-    setSubmitting(true);
+    if (targetStatus === 'draft') setSavingDraft(true);
+    else setSubmitting(true);
     setUploadProgress(5);
 
     try {
-      const fd = new FormData();
       const effectiveDate =
         taskMode === 'existing' && activeExistingTask
           ? activeExistingTask.academic_date
           : academicDate;
 
+      // If resuming an existing server draft / changes_requested submission:
+      if (activeSubmissionId) {
+        if (images.length > 0) {
+          const appendFd = new FormData();
+          const appendMeta = images.map((img, idx) => ({
+            width: img.width,
+            height: img.height,
+            rotation: img.rotation,
+            displayPosition: (activeEditableSubmission?.pages.length ?? 0) + idx + 1,
+            notebookPageNumber: img.notebookPageNumber ?? null,
+          }));
+          appendFd.append('pageMeta', JSON.stringify(appendMeta));
+          for (const img of images) appendFd.append('files', img.file, img.file.name);
+          await api.appendSubmissionPages(activeSubmissionId, appendFd, (pct) => setUploadProgress(pct));
+        }
+
+        if (targetStatus === 'submitted') {
+          const res = await api.updateSubmissionLifecycle(activeSubmissionId, { status: 'submitted' });
+          images.forEach((img) => URL.revokeObjectURL(img.previewUrl));
+          setImages([]);
+          setConfirmationChecked(false);
+          setActiveSubmissionId(null);
+          setMyEditableSubmissions((prev) => prev.filter((s) => s.id !== res.submission.id));
+          try { localStorage.removeItem(DRAFT_STORAGE_KEY); } catch {}
+          onToast('success', 'Submission finalized and sent for review.');
+          onUploadComplete(res.submission.task_id, res.submission.academic_date);
+        } else {
+          const refreshed = await api.listSubmissions({ mine: '1' });
+          setMyEditableSubmissions(refreshed.submissions.filter((s) => s.status === 'draft' || s.status === 'changes_requested'));
+          images.forEach((img) => URL.revokeObjectURL(img.previewUrl));
+          setImages([]);
+          onToast('success', 'Draft saved to server.');
+        }
+        return;
+      }
+
+      const fd = new FormData();
       fd.append('subjectId', subjectId);
       fd.append('academicDate', effectiveDate);
       fd.append('confirmationChecked', 'true');
+      fd.append('status', targetStatus);
       if (notes.trim()) fd.append('notes', notes.trim());
 
       if (taskMode === 'existing') {
@@ -258,10 +396,12 @@ export function UploadWorkView({
         if (instructions.trim()) fd.append('instructions', instructions.trim());
       }
 
-      const pageMeta = images.map((img) => ({
+      const pageMeta = images.map((img, idx) => ({
         width: img.width,
         height: img.height,
         rotation: img.rotation,
+        displayPosition: idx + 1,
+        notebookPageNumber: img.notebookPageNumber ?? null,
       }));
       fd.append('pageMeta', JSON.stringify(pageMeta));
 
@@ -276,13 +416,21 @@ export function UploadWorkView({
       const uploadedCount = images.length;
       images.forEach((img) => URL.revokeObjectURL(img.previewUrl));
       setImages([]);
-      setConfirmationChecked(false);
-      setNotes('');
-      onToast(
-        'success',
-        `Uploaded ${uploadedCount} notebook ${uploadedCount === 1 ? 'page' : 'pages'} successfully.`
-      );
-      onUploadComplete(result.taskId, effectiveDate);
+
+      if (targetStatus === 'draft') {
+        setActiveSubmissionId(result.submission.id);
+        setMyEditableSubmissions((prev) => [result.submission, ...prev.filter((s) => s.id !== result.submission.id)]);
+        onToast('success', `Saved draft with ${uploadedCount} ${uploadedCount === 1 ? 'page' : 'pages'}. You can resume anytime.`);
+      } else {
+        setConfirmationChecked(false);
+        setNotes('');
+        try { localStorage.removeItem(DRAFT_STORAGE_KEY); } catch {}
+        onToast(
+          'success',
+          `Uploaded ${uploadedCount} notebook ${uploadedCount === 1 ? 'page' : 'pages'} successfully.`
+        );
+        onUploadComplete(result.taskId, effectiveDate);
+      }
     } catch (err) {
       // Preserve ALL form data and attached images after recoverable errors!
       const msg = err instanceof Error ? err.message : 'Upload failed. Your form inputs were kept.';
@@ -291,7 +439,41 @@ export function UploadWorkView({
     } finally {
       submitLockRef.current = false;
       setSubmitting(false);
+      setSavingDraft(false);
       setUploadProgress(0);
+    }
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    await submitWithMode('submitted');
+  }
+
+  const activeEditableSubmission = myEditableSubmissions.find((s) => s.id === activeSubmissionId) || null;
+
+  async function handleReplaceExistingPage(fileList: FileList | null) {
+    if (!fileList || !fileList[0] || !activeSubmissionId || !replaceTargetPageId) return;
+    try {
+      const file = fileList[0];
+      const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+      const fd = new FormData();
+      if (isPdf) {
+        fd.append('pageMeta', JSON.stringify([{ width: 1240, height: 1754, rotation: 0 }]));
+        fd.append('file', file, file.name);
+      } else {
+        const prepared = await prepareNotebookImage(file);
+        fd.append('pageMeta', JSON.stringify([{ width: prepared.width, height: prepared.height, rotation: prepared.rotation }]));
+        fd.append('file', prepared.file, prepared.file.name);
+        URL.revokeObjectURL(prepared.previewUrl);
+      }
+      const res = await api.replaceSubmissionPage(activeSubmissionId, replaceTargetPageId, fd);
+      setMyEditableSubmissions((prev) => prev.map((s) => (s.id === res.submission.id ? res.submission : s)));
+      onToast('success', 'Page replaced successfully.');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to replace page');
+    } finally {
+      setReplaceTargetPageId(null);
+      if (replaceInputRef.current) replaceInputRef.current.value = '';
     }
   }
 
@@ -320,6 +502,93 @@ export function UploadWorkView({
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-6">
+        {myEditableSubmissions.length > 0 ? (
+          <section className="rounded-xl border border-[#D7B56D] bg-[#FBF6EA] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-bold text-[#603132]">
+                  Saved Drafts &amp; Revision Requests ({myEditableSubmissions.length})
+                </p>
+                <p className="text-xs text-[#6B5E58]">
+                  Resume an in-progress draft or update a submission where changes were requested.
+                </p>
+              </div>
+              {activeSubmissionId ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveSubmissionId(null)}
+                  className="rounded-lg border border-[#D7B56D] bg-white px-3 py-1.5 text-xs font-semibold text-[#603132] hover:bg-[#FAF8F5]"
+                >
+                  Start New Submission Instead
+                </button>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {myEditableSubmissions.map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveSubmissionId(sub.id);
+                    if (sub.subject_id) setSubjectId(sub.subject_id);
+                    setTaskMode('existing');
+                    setSelectedTaskId(sub.task_id);
+                    setAcademicDate(sub.academic_date);
+                  }}
+                  className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                    activeSubmissionId === sub.id
+                      ? 'border-[#603132] bg-[#603132] text-white'
+                      : 'border-[#E8E0D5] bg-white text-[#603132] hover:bg-[#FAF8F5]'
+                  }`}
+                >
+                  <div className="font-bold">
+                    {sub.task_title || 'Submission'} · {sub.pages.length} {sub.pages.length === 1 ? 'page' : 'pages'}
+                  </div>
+                  <div className="opacity-85">
+                    {sub.status === 'changes_requested' ? 'Changes Requested' : 'Draft'}
+                    {sub.review_note ? ` — ${sub.review_note}` : ''}
+                  </div>
+                </button>
+              ))}
+            </div>
+            {activeEditableSubmission ? (
+              <div className="rounded-lg border border-[#E8E0D5] bg-white p-3 space-y-2">
+                <input
+                  ref={replaceInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,application/pdf,.pdf"
+                  className="sr-only"
+                  onChange={(e) => {
+                    void handleReplaceExistingPage(e.currentTarget.files);
+                  }}
+                />
+                <div className="text-xs font-semibold text-[#603132]">
+                  Existing Saved Pages ({activeEditableSubmission.pages.length}) — attach more pages below or replace any page:
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {activeEditableSubmission.pages.map((pg, idx) => (
+                    <div key={pg.id} className="flex items-center gap-2 rounded-lg border border-[#E8E0D5] bg-[#FAF8F5] px-2.5 py-1.5 text-xs">
+                      <span className="font-bold text-[#603132]">
+                        #{idx + 1}{pg.notebook_page_number ? ` (P.${pg.notebook_page_number})` : ''}
+                      </span>
+                      <span className="text-[#6B5E58] truncate max-w-[120px]">{pg.original_filename}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReplaceTargetPageId(pg.id);
+                          replaceInputRef.current?.click();
+                        }}
+                        className="rounded border border-[#D7B56D] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#603132] hover:bg-[#F5EFE6]"
+                      >
+                        Replace
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </section>
+        ) : null}
         {formError ? (
           <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
             {formError}
@@ -619,7 +888,7 @@ export function UploadWorkView({
                 ref={galleryInputRef}
                 id="notebook-gallery-input"
                 type="file"
-                accept="image/jpeg,image/png,image/webp"
+                accept="image/jpeg,image/png,image/webp,application/pdf,.pdf"
                 multiple
                 onChange={(e) => {
                   void handleFileSelect(e.currentTarget.files);
@@ -672,20 +941,43 @@ export function UploadWorkView({
                 >
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-bold text-[#603132] tabular-nums">
-                      Page {idx + 1}
+                      Display #{idx + 1}
                     </span>
+                    <div className="flex items-center gap-1.5">
+                      <label className="text-[11px] text-[#6B5E58]" htmlFor={`nb-pg-${img.id}`}>
+                        Page No.
+                      </label>
+                      <input
+                        id={`nb-pg-${img.id}`}
+                        type="number"
+                        min={1}
+                        max={9999}
+                        placeholder="—"
+                        value={img.notebookPageNumber ?? ''}
+                        onChange={(e) => updateNotebookPageNumber(img.id, e.target.value)}
+                        className="w-14 rounded border border-[#E8E0D5] bg-white px-1.5 py-0.5 text-xs font-mono text-[#603132] tabular-nums"
+                      />
+                    </div>
                     <span className="text-[#6B5E58] font-mono tabular-nums">
                       {formatBytes(img.compressedSize)}
                     </span>
                   </div>
 
                   <div className="relative aspect-[3/4] rounded-lg bg-white border border-[#E8E0D5] overflow-hidden flex items-center justify-center">
-                    <img
-                      src={img.previewUrl}
-                      alt={`Notebook page ${idx + 1}`}
-                      style={{ transform: `rotate(${img.rotation}deg)` }}
-                      className="max-h-full max-w-full object-contain transition-transform duration-150"
-                    />
+                    {img.isPdf ? (
+                      <div className="flex flex-col items-center justify-center gap-2 p-4 text-center text-[#603132]">
+                        <FileText className="w-10 h-10" />
+                        <span className="text-xs font-bold break-all line-clamp-2">{img.originalName}</span>
+                        <span className="rounded-full bg-[#FBF6EA] border border-[#D7B56D] px-2 py-0.5 text-[10px] font-semibold">PDF Document</span>
+                      </div>
+                    ) : (
+                      <img
+                        src={img.previewUrl}
+                        alt={`Notebook page ${idx + 1}`}
+                        style={{ transform: `rotate(${img.rotation}deg)` }}
+                        className="max-h-full max-w-full object-contain transition-transform duration-150"
+                      />
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between gap-1">
@@ -785,21 +1077,38 @@ export function UploadWorkView({
 
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
           <p className="text-xs text-[#6B5E58] tabular-nums">
-            {images.length} {images.length === 1 ? 'page' : 'pages'} ready · Academic date{' '}
+            {images.length} {images.length === 1 ? 'page' : 'pages'} queued · Academic date{' '}
             {formatAcademicDate(
               taskMode === 'existing' && activeExistingTask
                 ? activeExistingTask.academic_date
                 : academicDate
             )}
           </p>
-          <button
-            type="submit"
-            disabled={!confirmationChecked || images.length === 0 || submitting || processingImages}
-            className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-lg bg-[#128807] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#0E6E05] transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>{submitting ? 'Submitting Work...' : 'Submit Notebook Work'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void submitWithMode('draft')}
+              disabled={(images.length === 0 && !activeSubmissionId) || submitting || savingDraft || processingImages}
+              className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-lg border border-[#D7B56D] bg-[#FBF6EA] px-4 py-2.5 text-sm font-semibold text-[#603132] hover:bg-[#F5EFE6] transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              <Save className="w-4 h-4" />
+              <span>{savingDraft ? 'Saving Draft...' : 'Save Draft'}</span>
+            </button>
+            <button
+              type="submit"
+              disabled={!confirmationChecked || (images.length === 0 && !activeSubmissionId) || submitting || savingDraft || processingImages}
+              className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-lg bg-[#128807] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#0E6E05] transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>
+                {submitting
+                  ? 'Submitting Work...'
+                  : activeSubmissionId
+                    ? 'Submit Updated Work'
+                    : 'Submit Notebook Work'}
+              </span>
+            </button>
+          </div>
         </div>
       </form>
 

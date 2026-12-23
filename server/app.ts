@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
-import type { StudentProfile } from '../src/types/classwork.ts';
+import type { StudentProfile, SubmissionLifecycleStatus } from '../src/types/classwork.ts';
 import { getTodayIstDate, isValidAcademicDate } from '../src/utils/academicDate.ts';
 import { normalizeRotation } from '../src/utils/notebookRules.ts';
 import { findSimilarTasks } from '../src/utils/taskIntelligence.ts';
@@ -30,13 +30,13 @@ interface AuthenticatedRequest extends Request {
 const imageUpload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 12 * 1024 * 1024, // 12 MB per image
+    fileSize: 15 * 1024 * 1024, // 15 MB per file (images or PDF)
     files: 20,
   },
   fileFilter: (_req, file, cb) => {
-    const allowed = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    const allowed = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']);
     if (!allowed.has(file.mimetype)) {
-      cb(new Error('Only JPEG, PNG, and WebP images are supported.'));
+      cb(new Error('Only JPEG, PNG, WebP images and PDF documents are supported.'));
       return;
     }
     cb(null, true);
@@ -180,7 +180,26 @@ function requireOwner(req: AuthenticatedRequest, res: Response, next: NextFuncti
 function extFromMime(mimeType: string): string {
   if (mimeType === 'image/png') return 'png';
   if (mimeType === 'image/webp') return 'webp';
+  if (mimeType === 'application/pdf') return 'pdf';
   return 'jpg';
+}
+
+function validateSubmissionFileBuffer(file: Express.Multer.File): string | null {
+  const maxBytes = file.mimetype === 'application/pdf' ? 15 * 1024 * 1024 : 12 * 1024 * 1024;
+  const actualFileSize = file.buffer?.byteLength;
+  if (actualFileSize === undefined || !Number.isSafeInteger(actualFileSize) || actualFileSize <= 0 || actualFileSize > maxBytes) {
+    return `File "${file.originalname}" has invalid file size.`;
+  }
+  if (file.mimetype === 'application/pdf') {
+    if (!validatePdfMagicBytes(file.buffer)) {
+      return `File "${file.originalname}" failed PDF integrity validation. Upload a genuine PDF document.`;
+    }
+    return null;
+  }
+  if (!validateImageMagicBytes(file.buffer, file.mimetype)) {
+    return `File "${file.originalname}" failed image integrity validation. Upload genuine JPEG, PNG, or WebP photos.`;
+  }
+  return null;
 }
 
 export function createApiApp(): express.Express {
@@ -850,6 +869,7 @@ export function createApiApp(): express.Express {
       const { repo } = getBackendServices();
       const isOwner = req.authUser!.role === 'owner';
       const mineOnly = req.query.mine === '1';
+      const statusParam = typeof req.query.status === 'string' ? req.query.status : undefined;
       const submissions = await repo.listSubmissions(
         {
           subjectId: typeof req.query.subjectId === 'string' ? req.query.subjectId : undefined,
@@ -857,6 +877,7 @@ export function createApiApp(): express.Express {
           dateFrom: typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined,
           dateTo: typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined,
           search: typeof req.query.search === 'string' ? req.query.search : undefined,
+          status: statusParam as SubmissionLifecycleStatus | undefined,
           contributorId: mineOnly
             ? req.authUser!.id
             : typeof req.query.contributorId === 'string'
@@ -915,17 +936,11 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        // Validate real image magic bytes before saving anything
+        // Validate real file magic bytes before saving anything
         for (const f of files) {
-          const actualFileSize = f.buffer?.byteLength;
-          if (actualFileSize === undefined || !Number.isSafeInteger(actualFileSize) || actualFileSize <= 0 || actualFileSize > 12 * 1024 * 1024) {
-            res.status(400).json({ error: `Photo "${f.originalname}" has invalid file size metadata.` });
-            return;
-          }
-          if (!validateImageMagicBytes(f.buffer, f.mimetype)) {
-            res.status(400).json({
-              error: `File "${f.originalname}" failed image integrity validation. Upload genuine JPEG, PNG, or WebP photos.`,
-            });
+          const validationError = validateSubmissionFileBuffer(f);
+          if (validationError) {
+            res.status(400).json({ error: validationError });
             return;
           }
         }
@@ -967,6 +982,8 @@ export function createApiApp(): express.Express {
           const meta = pageMeta[idx];
           return {
             pageNumber: idx + 1,
+            displayPosition: meta.displayPosition ?? idx + 1,
+            notebookPageNumber: meta.notebookPageNumber ?? null,
             storageBucket: 'notebook-pages' as const,
             storagePath,
             originalFilename: f.originalname.slice(0, 140),
@@ -991,12 +1008,14 @@ export function createApiApp(): express.Express {
           if (failedUpload) throw failedUpload.reason;
         }
 
+        const requestedStatus = req.body.status === 'draft' ? 'draft' : 'submitted';
         const submission = await repo.createSubmission({
           taskId,
           contributorId: req.authUser!.id,
           academicDate,
           notes: req.body.notes ? String(req.body.notes).slice(0, 500) : null,
           confirmationChecked: true,
+          status: requestedStatus,
           pages: uploadedPages,
         });
 
@@ -1009,6 +1028,258 @@ export function createApiApp(): express.Express {
           });
         }
         res.status(400).json({ error: safeApiError(err, 'Submission upload failed') });
+      }
+    }
+  );
+
+  app.post(
+    '/api/submissions/:id/pages',
+    requireApproved,
+    imageUpload.array('files', 20),
+    async (req: AuthenticatedRequest, res: Response) => {
+      let storageForCleanup: PrivateStorageService | null = null;
+      const uploadedStoragePaths: string[] = [];
+      try {
+        const files = (req.files as Express.Multer.File[]) || [];
+        if (files.length === 0) {
+          res.status(400).json({ error: 'Attach at least one file to append.' });
+          return;
+        }
+        let rawPageMeta: unknown;
+        try {
+          rawPageMeta = JSON.parse(String(req.body.pageMeta || 'null'));
+        } catch {
+          res.status(400).json({ error: 'Page metadata is invalid JSON.' });
+          return;
+        }
+        const pageMeta = validateUploadPageMetadata(rawPageMeta, files.length);
+        for (const f of files) {
+          const validationError = validateSubmissionFileBuffer(f);
+          if (validationError) {
+            res.status(400).json({ error: validationError });
+            return;
+          }
+        }
+        const { repo, storage } = getBackendServices();
+        storageForCleanup = storage;
+        const submissionId = String(req.params.id);
+        const existing = (await repo.listSubmissions({ includeHidden: true }, true)).find((s) => s.id === submissionId);
+        if (!existing) {
+          res.status(404).json({ error: 'Submission not found' });
+          return;
+        }
+        if (req.authUser!.role !== 'owner' && existing.contributor_id !== req.authUser!.id) {
+          res.status(403).json({ error: 'You do not have permission to append pages to this submission.' });
+          return;
+        }
+
+        const batchId = crypto.randomUUID();
+        const pages = files.map((f, idx) => {
+          const ext = extFromMime(f.mimetype);
+          const storagePath = `class5/${existing.academic_date}/${existing.task_id}/${batchId}_a${idx + 1}.${ext}`;
+          const meta = pageMeta[idx];
+          return {
+            pageNumber: (existing.pages.length || 0) + idx + 1,
+            displayPosition: meta.displayPosition ?? (existing.pages.length || 0) + idx + 1,
+            notebookPageNumber: meta.notebookPageNumber ?? null,
+            storageBucket: 'notebook-pages' as const,
+            storagePath,
+            originalFilename: f.originalname.slice(0, 140),
+            mimeType: f.mimetype,
+            fileSizeBytes: f.buffer.byteLength,
+            width: meta.width,
+            height: meta.height,
+            rotation: normalizeRotation(meta.rotation),
+          };
+        });
+        for (let start = 0; start < files.length; start += 4) {
+          const batch = files.slice(start, start + 4);
+          const results = await Promise.allSettled(batch.map(async (file, offset) => {
+            const page = pages[start + offset];
+            await storage.uploadObject(page.storageBucket, page.storagePath, file.buffer, file.mimetype);
+            return page.storagePath;
+          }));
+          for (const result of results) {
+            if (result.status === 'fulfilled') uploadedStoragePaths.push(result.value);
+          }
+          const failedUpload = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+          if (failedUpload) throw failedUpload.reason;
+        }
+        const submission = await repo.appendSubmissionPages(
+          req.authUser!.id,
+          req.authUser!.role === 'owner' ? 'owner' : 'student',
+          submissionId,
+          pages
+        );
+        uploadedStoragePaths.length = 0;
+        res.json({ submission });
+      } catch (err) {
+        if (storageForCleanup && uploadedStoragePaths.length > 0) {
+          await storageForCleanup.deleteObjects('notebook-pages', uploadedStoragePaths).catch(() => undefined);
+        }
+        res.status(400).json({ error: safeApiError(err, 'Failed to append pages') });
+      }
+    }
+  );
+
+  app.put(
+    '/api/submissions/:id/pages/:pageId/replace',
+    requireApproved,
+    imageUpload.single('file'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      let storageForCleanup: PrivateStorageService | null = null;
+      let uploadedPath: string | null = null;
+      try {
+        const file = req.file;
+        if (!file) {
+          res.status(400).json({ error: 'Attach a replacement file.' });
+          return;
+        }
+        const validationError = validateSubmissionFileBuffer(file);
+        if (validationError) {
+          res.status(400).json({ error: validationError });
+          return;
+        }
+        let rawMeta: unknown;
+        try {
+          rawMeta = JSON.parse(String(req.body.pageMeta || 'null'));
+        } catch {
+          rawMeta = [{ width: 0, height: 0, rotation: 0 }];
+        }
+        const meta = validateUploadPageMetadata(Array.isArray(rawMeta) ? rawMeta : [rawMeta], 1)[0];
+        const { repo, storage } = getBackendServices();
+        storageForCleanup = storage;
+        const submissionId = String(req.params.id);
+        const pageId = String(req.params.pageId);
+        const existing = (await repo.listSubmissions({ includeHidden: true }, true)).find((s) => s.id === submissionId);
+        if (!existing) {
+          res.status(404).json({ error: 'Submission not found' });
+          return;
+        }
+        if (req.authUser!.role !== 'owner' && existing.contributor_id !== req.authUser!.id) {
+          res.status(403).json({ error: 'You do not have permission to replace this page.' });
+          return;
+        }
+        const ext = extFromMime(file.mimetype);
+        const storagePath = `class5/${existing.academic_date}/${existing.task_id}/${crypto.randomUUID()}_r.${ext}`;
+        await storage.uploadObject('notebook-pages', storagePath, file.buffer, file.mimetype);
+        uploadedPath = storagePath;
+        const submission = await repo.replaceSubmissionPage(
+          req.authUser!.id,
+          req.authUser!.role === 'owner' ? 'owner' : 'student',
+          submissionId,
+          pageId,
+          {
+            pageNumber: 1,
+            storageBucket: 'notebook-pages',
+            storagePath,
+            originalFilename: file.originalname.slice(0, 140),
+            mimeType: file.mimetype,
+            fileSizeBytes: file.buffer.byteLength,
+            width: meta.width,
+            height: meta.height,
+            rotation: normalizeRotation(meta.rotation),
+          }
+        );
+        uploadedPath = null;
+        res.json({ submission });
+      } catch (err) {
+        if (storageForCleanup && uploadedPath) {
+          await storageForCleanup.deleteObjects('notebook-pages', [uploadedPath]).catch(() => undefined);
+        }
+        res.status(400).json({ error: safeApiError(err, 'Failed to replace page') });
+      }
+    }
+  );
+
+  app.put(
+    '/api/submissions/:id/pages/reorder',
+    requireApproved,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const schema = z.object({
+          orderedPageIds: z.array(z.string().min(1)).min(1),
+          expectedVersion: z.number().int().positive().optional(),
+        });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Provide ordered page IDs.' });
+          return;
+        }
+        const { repo } = getBackendServices();
+        const submission = await repo.reorderSubmissionPages(
+          req.authUser!.id,
+          req.authUser!.role === 'owner' ? 'owner' : 'student',
+          String(req.params.id),
+          parsed.data.orderedPageIds,
+          parsed.data.expectedVersion
+        );
+        res.json({ submission });
+      } catch (err) {
+        res.status(400).json({ error: safeApiError(err, 'Failed to reorder submission pages') });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/submissions/:id/pages/metadata',
+    requireApproved,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const schema = z.object({
+          updates: z.array(
+            z.object({
+              pageId: z.string().min(1),
+              notebook_page_number: z.number().int().min(1).max(9999).nullable().optional(),
+              is_excluded: z.boolean().optional(),
+              rotation: z.number().int().optional(),
+            })
+          ).min(1),
+        });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid page metadata updates.' });
+          return;
+        }
+        const { repo } = getBackendServices();
+        const submission = await repo.updateSubmissionPageMetadata(
+          req.authUser!.id,
+          req.authUser!.role === 'owner' ? 'owner' : 'student',
+          String(req.params.id),
+          parsed.data.updates
+        );
+        res.json({ submission });
+      } catch (err) {
+        res.status(400).json({ error: safeApiError(err, 'Failed to update page metadata') });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/submissions/:id/lifecycle',
+    requireApproved,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const schema = z.object({
+          status: z.enum(['draft', 'uploading', 'submitted', 'under_review', 'changes_requested', 'approved', 'finalized']),
+          review_note: z.string().trim().max(500).nullable().optional(),
+          expectedVersion: z.number().int().positive().optional(),
+        });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid lifecycle update payload.' });
+          return;
+        }
+        const { repo } = getBackendServices();
+        const submission = await repo.updateSubmissionLifecycle(
+          req.authUser!.id,
+          req.authUser!.role === 'owner' ? 'owner' : 'student',
+          String(req.params.id),
+          parsed.data
+        );
+        res.json({ submission });
+      } catch (err) {
+        res.status(400).json({ error: safeApiError(err, 'Failed to update submission status') });
       }
     }
   );
@@ -1197,6 +1468,33 @@ export function createApiApp(): express.Express {
         res.json({ selections });
       } catch (err) {
         res.status(400).json({ error: safeApiError(err, 'Failed to reorder slots') });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/notebook/tasks/:taskId/slots/:selectionId/number',
+    requireOwner,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const schema = z.object({
+          notebookPageNumber: z.number().int().min(1).max(9999).nullable(),
+        });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Provide a valid notebook page number (1-9999) or null.' });
+          return;
+        }
+        const { repo } = getBackendServices();
+        const selection = await repo.updateNotebookSlotNumber(
+          req.authUser!.id,
+          String(req.params.taskId),
+          String(req.params.selectionId),
+          parsed.data.notebookPageNumber
+        );
+        res.json({ selection });
+      } catch (err) {
+        res.status(400).json({ error: safeApiError(err, 'Failed to update notebook page number') });
       }
     }
   );

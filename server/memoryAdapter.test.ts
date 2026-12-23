@@ -197,3 +197,118 @@ test('owner approval selects submitted pages into the live notebook and finalise
   if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
   else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
 });
+
+test('submission lifecycle, append, replace, reorder, and independent notebook numbering work end-to-end', async () => {
+  const previousOwnerPassword = process.env.OWNER_INITIAL_PASSWORD;
+  process.env.OWNER_INITIAL_PASSWORD = 'MemoryTestOwnerPass5!';
+  const storage = new LocalPrivateStorageService();
+  const repo = new InMemoryClassworkRepository(storage, []);
+  const cls = await repo.getClassRecord();
+  const owner = await repo.authenticateUser('owner@example.invalid', 'MemoryTestOwnerPass5!');
+  assert.ok(owner);
+  const math = (await repo.listSubjects()).find((subject) => subject.code === 'MTH') ?? (await repo.listSubjects())[0];
+  const task = await repo.createTask({
+    classId: cls.id,
+    subjectId: math.id,
+    academicDate: '2026-03-05',
+    title: 'Fractions Worksheet',
+    expectedPageCount: 2,
+    createdBy: owner.id,
+  });
+
+  // Create draft submission with 2 pages and explicit physical notebook page numbers
+  const draft = await repo.createSubmission({
+    taskId: task.id,
+    contributorId: owner.id,
+    academicDate: task.academic_date,
+    confirmationChecked: true,
+    status: 'draft',
+    pages: [
+      {
+        pageNumber: 1,
+        displayPosition: 1,
+        notebookPageNumber: 14,
+        storageBucket: 'notebook-pages',
+        storagePath: `${task.id}/p1.jpg`,
+        originalFilename: 'p1.jpg',
+        mimeType: 'image/jpeg',
+        fileSizeBytes: 100,
+        width: 1000,
+        height: 1400,
+        rotation: 0,
+      },
+      {
+        pageNumber: 2,
+        displayPosition: 2,
+        notebookPageNumber: 15,
+        storageBucket: 'notebook-pages',
+        storagePath: `${task.id}/p2.jpg`,
+        originalFilename: 'p2.jpg',
+        mimeType: 'image/jpeg',
+        fileSizeBytes: 100,
+        width: 1000,
+        height: 1400,
+        rotation: 0,
+      },
+    ],
+  });
+  assert.equal(draft.status, 'draft');
+  assert.equal(draft.pages.length, 2);
+
+  // Append a 3rd page (e.g. PDF)
+  const appended = await repo.appendSubmissionPages(owner.id, 'owner', draft.id, [{
+    pageNumber: 3,
+    displayPosition: 3,
+    notebookPageNumber: 16,
+    storageBucket: 'notebook-pages',
+    storagePath: `${task.id}/p3.pdf`,
+    originalFilename: 'extra.pdf',
+    mimeType: 'application/pdf',
+    fileSizeBytes: 250,
+    width: 1000,
+    height: 1400,
+    rotation: 0,
+  }]);
+  assert.equal(appended.pages.length, 3);
+  assert.equal(appended.version, 2);
+
+  // Reorder display positions: [p3, p1, p2] and verify notebook_page_number is preserved
+  const reorderedIds = [appended.pages[2].id, appended.pages[0].id, appended.pages[1].id];
+  const reordered = await repo.reorderSubmissionPages(owner.id, 'owner', draft.id, reorderedIds, appended.version);
+  assert.deepEqual(reordered.pages.map((p) => p.id), reorderedIds);
+  assert.deepEqual(reordered.pages.map((p) => p.notebook_page_number), [16, 14, 15]);
+  assert.equal(reordered.version, 3);
+
+  // Stale expectedVersion must be rejected
+  await assert.rejects(
+    () => repo.reorderSubmissionPages(owner.id, 'owner', draft.id, reorderedIds, 1),
+    /Version conflict/i
+  );
+
+  // Transition lifecycle: draft -> submitted -> under_review -> changes_requested -> submitted -> approved -> finalized
+  const submitted = await repo.updateSubmissionLifecycle(owner.id, 'owner', draft.id, { status: 'submitted' });
+  assert.equal(submitted.status, 'submitted');
+  const underReview = await repo.updateSubmissionLifecycle(owner.id, 'owner', draft.id, { status: 'under_review' });
+  assert.equal(underReview.status, 'under_review');
+  const changesReq = await repo.updateSubmissionLifecycle(owner.id, 'owner', draft.id, {
+    status: 'changes_requested',
+    review_note: 'Please retake page 14 in brighter light',
+  });
+  assert.equal(changesReq.status, 'changes_requested');
+  assert.equal(changesReq.review_note, 'Please retake page 14 in brighter light');
+  const resubmitted = await repo.updateSubmissionLifecycle(owner.id, 'owner', draft.id, { status: 'submitted' });
+  assert.equal(resubmitted.status, 'submitted');
+  const approved = await repo.updateSubmissionLifecycle(owner.id, 'owner', draft.id, { status: 'approved' });
+  assert.equal(approved.status, 'approved');
+  const finalized = await repo.updateSubmissionLifecycle(owner.id, 'owner', draft.id, { status: 'finalized' });
+  assert.equal(finalized.status, 'finalized');
+
+  // Student cannot edit finalized submission
+  await assert.rejects(
+    () => repo.updateSubmissionLifecycle(owner.id, 'student', draft.id, { status: 'draft' }),
+    /Cannot transition submission/i
+  );
+
+  if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
+  else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
+});

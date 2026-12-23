@@ -48,6 +48,10 @@ import { api } from '../services/api';
 import { formatAcademicDate, formatIstTimestamp, getTodayIstDate } from '../utils/academicDate';
 import { prepareNotebookImage, type PreparedNotebookImage } from '../utils/imageCompressor';
 import { checkTaskFinalisationEligibility, normalizeRotation } from '../utils/notebookRules';
+import {
+  computeSequentialRenumbering,
+  detectPageNumberAnomalies,
+} from '../utils/pageNumberingEngine';
 import { generateClassworkPdf } from '../utils/pdfGenerator';
 import { PdfStudioModal } from './PdfStudioModal';
 import { ReportSubmissionModal } from './ReportSubmissionModal';
@@ -478,7 +482,7 @@ export function DigitalNotebookView({
         draftSelections.map((s) => s.id)
       );
       setSlotsDirty(false);
-      onToast('success', 'Page order saved.');
+      onToast('success', 'Page order saved (notebook page numbers preserved).');
       await Promise.all([
         loadTaskDetail(taskDetail.id),
         loadReaderNotebook(selectedSubjectId, taskDetail.id),
@@ -489,6 +493,63 @@ export function DigitalNotebookView({
       setSavingSlotOrder(false);
     }
   }
+
+  async function handleUpdateNotebookPageNumber(
+    slot: NotebookPageSelectionRecord,
+    rawValue: string
+  ) {
+    if (!taskDetail) return;
+    const trimmed = rawValue.trim();
+    const nextNum = trimmed === '' ? null : Math.max(1, Math.min(9999, Math.trunc(Number(trimmed))));
+    if (trimmed !== '' && !Number.isFinite(nextNum)) return;
+
+    setDraftSelections((prev) =>
+      prev.map((s) => (s.id === slot.id ? { ...s, notebook_page_number: nextNum } : s))
+    );
+    try {
+      await api.updateNotebookSlotNumber(taskDetail.id, slot.id, nextNum);
+      onToast('success', nextNum ? `Notebook page number set to ${nextNum}.` : 'Notebook page number cleared.');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to update notebook page number');
+      await loadTaskDetail(taskDetail.id);
+    }
+  }
+
+  async function handleAutoRenumberSlots() {
+    if (!taskDetail || draftSelections.length === 0) return;
+    setSavingSlotOrder(true);
+    try {
+      const updates = computeSequentialRenumbering(
+        draftSelections.map((s) => ({
+          id: s.id,
+          display_position: s.slot_number,
+          notebook_page_number: s.notebook_page_number ?? null,
+          is_excluded: !s.include_in_compilation,
+        })),
+        1
+      );
+      await Promise.all(
+        updates.map((u) => api.updateNotebookSlotNumber(taskDetail.id, u.id, u.notebook_page_number))
+      );
+      onToast('success', 'Applied sequential notebook page numbers (1..N).');
+      await loadTaskDetail(taskDetail.id);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to auto-renumber pages');
+    } finally {
+      setSavingSlotOrder(false);
+    }
+  }
+
+  const slotAnomalies = useMemo(() => {
+    return detectPageNumberAnomalies(
+      draftSelections.map((s) => ({
+        id: s.id,
+        display_position: s.slot_number,
+        notebook_page_number: s.notebook_page_number ?? s.selected_page?.notebook_page_number ?? null,
+        is_excluded: !s.include_in_compilation,
+      }))
+    );
+  }, [draftSelections]);
 
   // Inline Quick Uploader
   async function handleQuickFilesSelected(fileList: FileList | null) {
@@ -1632,7 +1693,15 @@ export function DigitalNotebookView({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <GripVertical className="w-4 h-4 text-zinc-400" />
-                        <span className="text-xs font-bold text-zinc-800">Page Order</span>
+                        <span className="text-xs font-bold text-zinc-800">Page Order &amp; Numbering</span>
+                        <button
+                          type="button"
+                          disabled={savingSlotOrder}
+                          onClick={handleAutoRenumberSlots}
+                          className="h-6 px-2 text-[11px] font-medium border border-zinc-200 rounded bg-zinc-50 text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
+                        >
+                          Auto-Number 1..N
+                        </button>
                       </div>
 
                       {slotsDirty ? (
@@ -1665,6 +1734,24 @@ export function DigitalNotebookView({
                         </span>
                       )}
                     </div>
+
+                    {slotAnomalies.duplicates.length > 0 || slotAnomalies.missing.length > 0 ? (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 flex flex-wrap items-center gap-2">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+                        {slotAnomalies.duplicates.length > 0 ? (
+                          <span>
+                            Duplicate notebook page {slotAnomalies.duplicates.length === 1 ? 'number' : 'numbers'}:{' '}
+                            <strong>{slotAnomalies.duplicates.map((d) => d.pageNumber).join(', ')}</strong>
+                          </span>
+                        ) : null}
+                        {slotAnomalies.missing.length > 0 ? (
+                          <span>
+                            Missing notebook page {slotAnomalies.missing.length === 1 ? 'number' : 'numbers'}:{' '}
+                            <strong>{slotAnomalies.missing.join(', ')}</strong>
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     <div className="flex flex-wrap gap-2">
                       {draftSelections.map((slot, tileIdx) => {
@@ -1772,10 +1859,35 @@ export function DigitalNotebookView({
                         className="rounded-2xl border border-zinc-200/80 bg-white overflow-hidden"
                       >
                         <div className="px-4 py-3 bg-zinc-50/70 border-b border-zinc-100 flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2.5">
+                          <div className="flex flex-wrap items-center gap-2.5">
                             <span className="text-xs font-bold text-zinc-900 tabular-nums">
-                              Page {slotIdx + 1}
+                              Display #{slotIdx + 1}
                             </span>
+                            <label className="inline-flex items-center gap-1 text-[11px] text-zinc-600">
+                              <span>Notebook Pg #</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={9999}
+                                aria-label={`Notebook page number for Display ${slotIdx + 1}`}
+                                value={slot.notebook_page_number ?? ''}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setDraftSelections((prev) =>
+                                    prev.map((s) =>
+                                      s.id === slot.id
+                                        ? {
+                                            ...s,
+                                            notebook_page_number: v === '' ? null : Math.trunc(Number(v)),
+                                          }
+                                        : s
+                                    )
+                                  );
+                                }}
+                                onBlur={(e) => void handleUpdateNotebookPageNumber(slot, e.target.value)}
+                                className="w-14 h-6 px-1.5 text-xs font-mono border border-zinc-200 rounded bg-white text-zinc-900 tabular-nums"
+                              />
+                            </label>
                             <SlotStatusIndicator status={slot.slot_status} />
                             {!slot.include_in_compilation ? (
                               <span className="text-[11px] text-zinc-400">· Excluded</span>

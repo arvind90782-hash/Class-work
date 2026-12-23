@@ -20,6 +20,7 @@ import type {
   ReportStatus,
   StudentProfile,
   SubjectRecord,
+  SubmissionLifecycleStatus,
   SubmissionPageRecord,
   SubmissionRecord,
   TaskRecord,
@@ -30,9 +31,11 @@ import { formatIstTimestamp, getTodayIstDate } from '../../src/utils/academicDat
 import { getConfiguredFirebaseProjectId } from '../firebaseAuth.ts';
 import { hashPassword, verifyPassword } from '../security.ts';
 import type { PrivateStorageService } from '../storage.ts';
+import { reorderDisplayPositions, validateLifecycleTransition } from '../../src/utils/pageNumberingEngine.ts';
 import type {
   ClassworkRepository,
   CreateSubmissionInput,
+  CreateSubmissionPageInput,
   CreateTaskInput,
   SubmissionFilterOptions,
   TaskFilterOptions,
@@ -687,6 +690,8 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
         id: slotId,
         task_id: taskId,
         slot_number: slot,
+        notebook_page_number: slot,
+        version: 1,
         selected_submission_page_id: null,
         rotation_override: 0,
         slot_status: 'awaiting_review',
@@ -867,21 +872,31 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
       contributor_roll: contributor?.roll_number || '',
       academic_date: input.academicDate,
       notes: input.notes?.trim() || null,
-      confirmation_checked: true,
+      confirmation_checked: input.status === 'draft' ? Boolean(input.confirmationChecked) : true,
       is_hidden: false,
       hidden_reason: null,
+      status: input.status || 'submitted',
+      version: 1,
+      review_note: null,
+      reviewed_by: null,
+      reviewed_at: null,
       submitted_at: now,
+      updated_at: now,
       pages: [],
     };
 
     const pages: SubmissionPageRecord[] = [];
-    for (const p of pagesToInsert) {
+    for (let idx = 0; idx < pagesToInsert.length; idx++) {
+      const p = pagesToInsert[idx];
       const pageId = crypto.randomUUID();
       const signedUrl = await this.storage.getSignedUrl('notebook-pages', p.storagePath, 3600);
       const pageRecord: StoredSubmissionPage = {
         id: pageId,
         submission_id: subId,
         page_number: p.pageNumber,
+        display_position: p.displayPosition ?? idx + 1,
+        notebook_page_number: p.notebookPageNumber ?? null,
+        is_excluded: false,
         storage_bucket: 'notebook-pages',
         storage_path: p.storagePath,
         original_filename: p.originalFilename,
@@ -891,6 +906,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
         height: p.height,
         rotation: p.rotation,
         created_at: now,
+        updated_at: now,
         signed_url: signedUrl,
       };
       this.submissionPages.set(pageId, pageRecord);
@@ -932,6 +948,12 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     }
     if (filters.academicDate) {
       list = list.filter((s) => s.academic_date === filters.academicDate);
+    }
+    if (filters.status) {
+      list = list.filter((s) => s.status === filters.status);
+    }
+    if (filters.taskId) {
+      list = list.filter((s) => s.task_id === filters.taskId);
     }
     return list.sort((a, b) => b.submitted_at.localeCompare(a.submitted_at));
   }
@@ -995,6 +1017,189 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     return uniqueIds.length;
   }
 
+  async appendSubmissionPages(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    pages: CreateSubmissionPageInput[]
+  ): Promise<SubmissionRecord> {
+    const sub = this.submissions.get(submissionId);
+    if (!sub) throw new Error('Submission not found');
+    if (actorRole !== 'owner' && sub.contributor_id !== actorId) {
+      throw new Error('Only the contributor or owner can add pages to this submission.');
+    }
+    const now = new Date().toISOString();
+    const maxPos = sub.pages.reduce((m, p) => Math.max(m, p.display_position), 0);
+    const maxPg = sub.pages.reduce((m, p) => Math.max(m, p.page_number), 0);
+    for (let i = 0; i < pages.length; i++) {
+      const p = pages[i];
+      const pageId = crypto.randomUUID();
+      const signedUrl = await this.storage.getSignedUrl('notebook-pages', p.storagePath, 3600);
+      const rec: StoredSubmissionPage = {
+        id: pageId,
+        submission_id: submissionId,
+        page_number: maxPg + i + 1,
+        display_position: p.displayPosition ?? maxPos + i + 1,
+        notebook_page_number: p.notebookPageNumber ?? null,
+        is_excluded: false,
+        storage_bucket: 'notebook-pages',
+        storage_path: p.storagePath,
+        original_filename: p.originalFilename,
+        mime_type: p.mimeType,
+        file_size_bytes: p.fileSizeBytes,
+        width: p.width,
+        height: p.height,
+        rotation: p.rotation as 0 | 90 | 180 | 270,
+        created_at: now,
+        updated_at: now,
+        signed_url: signedUrl,
+      };
+      this.submissionPages.set(pageId, rec);
+      sub.pages.push(rec);
+    }
+    sub.version += 1;
+    sub.updated_at = now;
+    return { ...sub, pages: [...sub.pages] };
+  }
+
+  async replaceSubmissionPage(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    pageId: string,
+    newPage: CreateSubmissionPageInput
+  ): Promise<SubmissionRecord> {
+    const sub = this.submissions.get(submissionId);
+    if (!sub) throw new Error('Submission not found');
+    if (actorRole !== 'owner' && sub.contributor_id !== actorId) {
+      throw new Error('Only the contributor or owner can replace pages in this submission.');
+    }
+    const existing = sub.pages.find((p) => p.id === pageId);
+    if (!existing) throw new Error('Page not found');
+    const now = new Date().toISOString();
+    const signedUrl = await this.storage.getSignedUrl('notebook-pages', newPage.storagePath, 3600);
+    existing.storage_path = newPage.storagePath;
+    existing.original_filename = newPage.originalFilename;
+    existing.mime_type = newPage.mimeType;
+    existing.file_size_bytes = newPage.fileSizeBytes;
+    existing.width = newPage.width;
+    existing.height = newPage.height;
+    existing.rotation = newPage.rotation as 0 | 90 | 180 | 270;
+    existing.signed_url = signedUrl;
+    existing.updated_at = now;
+    sub.version += 1;
+    sub.updated_at = now;
+    return { ...sub, pages: [...sub.pages] };
+  }
+
+  async reorderSubmissionPages(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    orderedPageIds: string[],
+    expectedVersion?: number
+  ): Promise<SubmissionRecord> {
+    const sub = this.submissions.get(submissionId);
+    if (!sub) throw new Error('Submission not found');
+    if (actorRole !== 'owner' && sub.contributor_id !== actorId) {
+      throw new Error('Only the contributor or owner can reorder pages.');
+    }
+    if (expectedVersion !== undefined && sub.version !== expectedVersion) {
+      throw new Error('Submission was modified by another session (version conflict). Reload and try again.');
+    }
+    sub.pages = reorderDisplayPositions(sub.pages, orderedPageIds);
+    sub.version += 1;
+    sub.updated_at = new Date().toISOString();
+    return { ...sub, pages: [...sub.pages] };
+  }
+
+  async updateSubmissionPageMetadata(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    updates: Array<{
+      pageId: string;
+      notebook_page_number?: number | null;
+      is_excluded?: boolean;
+      rotation?: number;
+    }>
+  ): Promise<SubmissionRecord> {
+    const sub = this.submissions.get(submissionId);
+    if (!sub) throw new Error('Submission not found');
+    if (actorRole !== 'owner' && sub.contributor_id !== actorId) {
+      throw new Error('Only the contributor or owner can update page metadata.');
+    }
+    const now = new Date().toISOString();
+    for (const u of updates) {
+      const pg = sub.pages.find((p) => p.id === u.pageId);
+      if (!pg) continue;
+      if (u.notebook_page_number !== undefined) pg.notebook_page_number = u.notebook_page_number;
+      if (u.is_excluded !== undefined) pg.is_excluded = u.is_excluded;
+      if (u.rotation !== undefined) pg.rotation = u.rotation;
+      pg.updated_at = now;
+    }
+    sub.version += 1;
+    sub.updated_at = now;
+    return { ...sub, pages: [...sub.pages] };
+  }
+
+  async updateSubmissionLifecycle(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    updates: {
+      status: SubmissionLifecycleStatus;
+      review_note?: string | null;
+      expectedVersion?: number;
+    }
+  ): Promise<SubmissionRecord> {
+    const sub = this.submissions.get(submissionId);
+    if (!sub) throw new Error('Submission not found');
+    if (actorRole !== 'owner' && sub.contributor_id !== actorId) {
+      throw new Error('Not authorized to update this submission.');
+    }
+    if (updates.expectedVersion !== undefined && sub.version !== updates.expectedVersion) {
+      throw new Error('Submission was modified by another session (version conflict). Reload and try again.');
+    }
+    const check = validateLifecycleTransition(sub.status, updates.status, actorRole);
+    if (!check.ok) throw new Error(check.reason || 'Invalid lifecycle transition');
+    const now = new Date().toISOString();
+    sub.status = updates.status;
+    if (updates.review_note !== undefined) sub.review_note = updates.review_note?.trim() || null;
+    if (actorRole === 'owner') {
+      sub.reviewed_by = actorId;
+      sub.reviewed_at = now;
+    }
+    if (updates.status === 'submitted') {
+      sub.confirmation_checked = true;
+      sub.submitted_at = now;
+    }
+    sub.version += 1;
+    sub.updated_at = now;
+    this.logAudit(actorId, `submission_${updates.status}`, 'submissions', submissionId, null, {
+      status: sub.status,
+      review_note: sub.review_note,
+    });
+    return { ...sub, pages: [...sub.pages] };
+  }
+
+  async updateNotebookSlotNumber(
+    actorId: string,
+    taskId: string,
+    selectionId: string,
+    notebookPageNumber: number | null
+  ): Promise<NotebookPageSelectionRecord> {
+    const slot = this.notebookSelections.get(selectionId);
+    if (!slot || slot.task_id !== taskId) throw new Error('Notebook page slot not found');
+    slot.notebook_page_number = notebookPageNumber;
+    slot.version = (slot.version || 1) + 1;
+    slot.updated_at = new Date().toISOString();
+    this.logAudit(actorId, 'notebook_page_number_updated', 'notebook_page_selections', selectionId, null, {
+      notebook_page_number: notebookPageNumber,
+    });
+    return { ...slot };
+  }
+
   async selectNotebookPage(
     actorId: string,
     actorRole: 'owner' | 'student',
@@ -1029,6 +1234,8 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
         id: slotId,
         task_id: taskId,
         slot_number: slotNumber,
+        notebook_page_number: slotNumber,
+        version: 1,
         selected_submission_page_id: input.submissionPageId ?? null,
         rotation_override: input.rotationOverride || 0,
         slot_status: input.slotStatus || 'selected',
@@ -1074,6 +1281,8 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
       id: slotId,
       task_id: taskId,
       slot_number: nextSlot,
+      notebook_page_number: nextSlot,
+      version: 1,
       selected_submission_page_id: null,
       rotation_override: 0,
       slot_status: 'awaiting_review',

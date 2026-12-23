@@ -18,6 +18,7 @@ import type {
   ReportStatus,
   StudentProfile,
   SubjectRecord,
+  SubmissionLifecycleStatus,
   SubmissionRecord,
   TaskRecord,
   TaskStatus,
@@ -51,6 +52,8 @@ export interface CreateSubmissionPageInput {
   width: number;
   height: number;
   rotation: number;
+  displayPosition?: number;
+  notebookPageNumber?: number | null;
 }
 
 export interface CreateSubmissionInput {
@@ -59,6 +62,7 @@ export interface CreateSubmissionInput {
   academicDate: string;
   notes?: string | null;
   confirmationChecked: boolean;
+  status?: SubmissionLifecycleStatus;
   pages: CreateSubmissionPageInput[];
 }
 
@@ -82,6 +86,7 @@ export interface SubmissionFilterOptions {
   search?: string;
   contributorId?: string;
   includeHidden?: boolean;
+  status?: SubmissionLifecycleStatus;
 }
 
 export interface ClassworkRepository {
@@ -185,6 +190,53 @@ export interface ClassworkRepository {
   approveSubmissionByOwner(actorId: string, submissionId: string): Promise<{ taskId: string; finalised: boolean }>;
   deleteSubmissionByOwner(actorId: string, submissionId: string, reason?: string): Promise<void>;
   permanentlyDeleteSubmissionsByOwner(actorId: string, submissionIds: string[], reason?: string): Promise<number>;
+  appendSubmissionPages(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    pages: CreateSubmissionPageInput[]
+  ): Promise<SubmissionRecord>;
+  replaceSubmissionPage(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    pageId: string,
+    newPage: CreateSubmissionPageInput
+  ): Promise<SubmissionRecord>;
+  reorderSubmissionPages(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    orderedPageIds: string[],
+    expectedVersion?: number
+  ): Promise<SubmissionRecord>;
+  updateSubmissionPageMetadata(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    updates: Array<{
+      pageId: string;
+      notebook_page_number?: number | null;
+      is_excluded?: boolean;
+      rotation?: number;
+    }>
+  ): Promise<SubmissionRecord>;
+  updateSubmissionLifecycle(
+    actorId: string,
+    actorRole: 'owner' | 'student',
+    submissionId: string,
+    updates: {
+      status: SubmissionLifecycleStatus;
+      review_note?: string | null;
+      expectedVersion?: number;
+    }
+  ): Promise<SubmissionRecord>;
+  updateNotebookSlotNumber(
+    actorId: string,
+    taskId: string,
+    selectionId: string,
+    notebookPageNumber: number | null
+  ): Promise<NotebookPageSelectionRecord>;
 
   // Digital Notebook Curation
   selectNotebookPage(
