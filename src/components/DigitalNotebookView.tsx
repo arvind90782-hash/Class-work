@@ -596,17 +596,48 @@ export function DigitalNotebookView({
     }
   }
 
+  async function handleAddBlankPageToSubject() {
+    const targetTask = tasks[0] || taskDetail;
+    if (!targetTask) {
+      onToast('info', 'Upload your first photo to this subject to initialize its notebook.');
+      return;
+    }
+    setSavingSlotOrder(true);
+    try {
+      const res = await api.addNotebookSlot(targetTask.id, quickTitle.trim() || 'Blank placeholder page');
+      setSubjectPages((prev) => [...prev, { task: targetTask, slot: res.selection }]);
+      setActiveStudioSlotId(res.selection.id);
+      onToast('success', 'Blank page added — drag to reorder or fill from submitted uploads.');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to add blank page');
+    } finally {
+      setSavingSlotOrder(false);
+    }
+  }
+
   async function handleApplyBatchFill() {
+    if (batchSelectedPages.length === 0) return;
     const emptyTargets = subjectPages.filter((p) => !p.slot.selected_page);
-    if (emptyTargets.length === 0 || batchSelectedPages.length === 0) return;
-    const count = Math.min(emptyTargets.length, batchSelectedPages.length);
+    const fallbackTask = tasks[0] || taskDetail;
     setBatchFilling(true);
     try {
+      const targets: Array<{ taskId: string; slotNumber: number }> = emptyTargets
+        .slice(0, batchSelectedPages.length)
+        .map((t) => ({ taskId: t.task.id, slotNumber: t.slot.slot_number }));
+
+      // If more submitted pages were picked than existing empty slots, create new slots for them
+      const extraNeeded = batchSelectedPages.length - targets.length;
+      if (extraNeeded > 0 && fallbackTask) {
+        for (let i = 0; i < extraNeeded; i += 1) {
+          const created = await api.addNotebookSlot(fallbackTask.id, 'Added from submitted uploads');
+          targets.push({ taskId: fallbackTask.id, slotNumber: created.selection.slot_number });
+        }
+      }
+
       await Promise.all(
-        Array.from({ length: count }).map((_, idx) => {
-          const target = emptyTargets[idx];
+        targets.map((target, idx) => {
           const page = batchSelectedPages[idx];
-          return api.selectNotebookPage(target.task.id, target.slot.slot_number, {
+          return api.selectNotebookPage(target.taskId, target.slotNumber, {
             submissionPageId: page.id,
             rotationOverride: page.rotation,
             slotStatus: 'selected',
@@ -617,7 +648,7 @@ export function DigitalNotebookView({
       );
       setBatchFillOpen(false);
       setBatchSelectedPages([]);
-      onToast('success', `Filled ${count} empty ${count === 1 ? 'page' : 'pages'} in one step.`);
+      onToast('success', `Added ${targets.length} ${targets.length === 1 ? 'page' : 'pages'} from submitted uploads.`);
       await Promise.all([
         loadSubjectStudioPages(selectedSubjectId),
         loadReaderNotebook(selectedSubjectId),
@@ -1547,17 +1578,38 @@ export function DigitalNotebookView({
                   </div>
                 ) : null}
               </div>
-              <div className="flex items-center justify-end gap-2">
-                {quickUploading ? (
-                  <span className="text-xs text-zinc-500 tabular-nums">Uploading {quickProgress}%</span>
-                ) : null}
-                <button
-                  type="submit"
-                  disabled={quickUploading || quickImages.length === 0}
-                  className="h-8 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg disabled:opacity-50"
-                >
-                  {quickUploading ? 'Uploading…' : `Upload ${quickImages.length || ''} Pages`}
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingSlotOrder || (!tasks[0] && !taskDetail)}
+                    onClick={() => void handleAddBlankPageToSubject()}
+                    className="h-8 px-3 text-xs font-medium border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-zinc-800 rounded-lg inline-flex items-center gap-1 disabled:opacity-45"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Blank Page</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openBatchFillPicker()}
+                    className="h-8 px-3 text-xs font-medium border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-800 rounded-lg inline-flex items-center gap-1"
+                  >
+                    <FolderSearch className="w-3.5 h-3.5" />
+                    <span>Add from Submitted</span>
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  {quickUploading ? (
+                    <span className="text-xs text-zinc-500 tabular-nums">Uploading {quickProgress}%</span>
+                  ) : null}
+                  <button
+                    type="submit"
+                    disabled={quickUploading || quickImages.length === 0}
+                    className="h-8 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg disabled:opacity-50"
+                  >
+                    {quickUploading ? 'Uploading…' : `Upload ${quickImages.length || ''} Pages`}
+                  </button>
+                </div>
               </div>
             </form>
           ) : null}
@@ -2171,10 +2223,7 @@ export function DigitalNotebookView({
                     >
                       {batchFilling
                         ? 'Assigning…'
-                        : `Assign ${Math.min(
-                            batchSelectedPages.length,
-                            subjectPages.filter((p) => !p.slot.selected_page).length
-                          )} Selected`}
+                        : `Assign ${batchSelectedPages.length} Selected`}
                     </button>
                     <button
                       type="button"
