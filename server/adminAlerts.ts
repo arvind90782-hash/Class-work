@@ -69,34 +69,52 @@ function buildHtmlBody(payload: AdminAlertPayload): string {
 }
 
 /**
- * Sends non-blocking admin activity alert emails to configured Gmail recipients via Resend.
+ * Sends non-blocking admin activity alerts via Resend (Gmail) and ntfy.sh (free mobile push).
  * Always fails silently on missing credentials or network errors so user actions never block.
  */
 export function notifyAdminsOfActivity(payload: AdminAlertPayload): void {
   const targets = getAdminAlertTargets();
-  if (targets.length === 0) return;
-
   const from = process.env.ALERT_FROM_EMAIL?.trim() || 'Sangrah Class 5E <onboarding@resend.dev>';
   const subject = `[Sangrah 5E] ${payload.event}`;
   const html = buildHtmlBody(payload);
 
-  void Promise.allSettled(
-    targets.map((target) =>
-      fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${target.apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from,
-          to: [target.email],
-          subject,
-          html,
-        }),
-      })
-    )
-  ).catch(() => {
+  const jobs: Array<Promise<unknown>> = targets.map((target) =>
+    fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${target.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: [target.email],
+        subject,
+        html,
+      }),
+    })
+  );
+
+  const ntfyTopic = process.env.NTFY_ADMIN_TOPIC?.trim();
+  if (ntfyTopic) {
+    const cleanTopic = ntfyTopic.replace(/^https?:\/\/ntfy\.sh\//i, '').replace(/^\/+|\/+$/g, '');
+    if (cleanTopic) {
+      jobs.push(
+        fetch(`https://ntfy.sh/${encodeURIComponent(cleanTopic)}`, {
+          method: 'POST',
+          headers: {
+            Title: `${payload.event} — Sangrah 5E`,
+            Priority: 'high',
+            Tags: 'mortar_board,bell',
+          },
+          body: `${payload.actor}: ${payload.summary}`,
+        })
+      );
+    }
+  }
+
+  if (jobs.length === 0) return;
+
+  void Promise.allSettled(jobs).catch(() => {
     // Non-blocking alert: never fail primary request
   });
 }
