@@ -564,6 +564,26 @@ export const api = {
     return requestJson(`/api/notebook/subjects/${encodeURIComponent(subjectId)}/reserved-pages`);
   },
 
+  createTask(input: {
+    subjectId: string;
+    academicDate: string;
+    title: string;
+    chapter?: string | null;
+    expectedPageCount?: number;
+  }): Promise<{ task: TaskRecord }> {
+    return requestJson('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  moveNotebookSlot(selectionId: string, targetTaskId: string): Promise<{ selection: NotebookPageSelectionRecord }> {
+    return requestJson(`/api/notebook/slots/${encodeURIComponent(selectionId)}/move`, {
+      method: 'POST',
+      body: JSON.stringify({ targetTaskId }),
+    });
+  },
+
   restorePageVersion(
     historyId: string,
     reason?: string

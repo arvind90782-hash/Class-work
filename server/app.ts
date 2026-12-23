@@ -1518,6 +1518,30 @@ export function createApiApp(): express.Express {
     }
   );
 
+  app.post(
+    '/api/notebook/slots/:selectionId/move',
+    requireOwner,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const schema = z.object({ targetTaskId: z.string().min(1) });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Provide targetTaskId.' });
+          return;
+        }
+        const { repo } = getBackendServices();
+        const selection = await repo.moveNotebookSlotToTask(
+          req.authUser!.id,
+          String(req.params.selectionId),
+          parsed.data.targetTaskId
+        );
+        res.json({ selection });
+      } catch (err) {
+        res.status(400).json({ error: safeApiError(err, 'Failed to move page to chapter') });
+      }
+    }
+  );
+
   app.patch(
     '/api/notebook/tasks/:taskId/slots/:selectionId/number',
     requireOwner,

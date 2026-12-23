@@ -2664,6 +2664,29 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     return unique;
   }
 
+  async moveNotebookSlotToTask(
+    actorId: string,
+    selectionId: string,
+    targetTaskId: string
+  ): Promise<NotebookPageSelectionRecord> {
+    const row = this.db
+      .prepare('SELECT MAX(slot_number) AS max_slot FROM notebook_page_selections WHERE task_id = ?')
+      .get(targetTaskId) as { max_slot: number | null };
+    const nextSlot = Number(row?.max_slot ?? 0) + 1;
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE notebook_page_selections SET task_id = ?, slot_number = ?, updated_at = ? WHERE id = ?')
+      .run(targetTaskId, nextSlot, now, selectionId);
+    this.logAudit(actorId, 'notebook_slot_moved', 'notebook_page_selections', selectionId, null, {
+      target_task_id: targetTaskId,
+      slot_number: nextSlot,
+    });
+    const detail = await this.getTaskDetail(targetTaskId, true);
+    const moved = detail?.selections?.find((s) => s.id === selectionId);
+    if (!moved) throw new Error('Moved page slot not found');
+    return moved;
+  }
+
   async updateNotebookSlotNumber(
     actorId: string,
     taskId: string,

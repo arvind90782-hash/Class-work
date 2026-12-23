@@ -1197,6 +1197,25 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     return { ...sub, pages: [...sub.pages] };
   }
 
+  async moveNotebookSlotToTask(
+    actorId: string,
+    selectionId: string,
+    targetTaskId: string
+  ): Promise<NotebookPageSelectionRecord> {
+    const slot = this.notebookSelections.get(selectionId);
+    if (!slot) throw new Error('Notebook page slot not found');
+    const targetSlots = Array.from(this.notebookSelections.values()).filter((s) => s.task_id === targetTaskId);
+    const nextSlotNum = targetSlots.reduce((m, s) => Math.max(m, s.slot_number), 0) + 1;
+    slot.task_id = targetTaskId;
+    slot.slot_number = nextSlotNum;
+    slot.updated_at = new Date().toISOString();
+    this.logAudit(actorId, 'notebook_slot_moved', 'notebook_page_selections', selectionId, null, {
+      target_task_id: targetTaskId,
+      slot_number: nextSlotNum,
+    });
+    return { ...slot };
+  }
+
   async updateNotebookSlotNumber(
     actorId: string,
     taskId: string,

@@ -128,6 +128,9 @@ export function DigitalNotebookView({
   const [subjectPagesDirty, setSubjectPagesDirty] = useState(false);
   const [activeStudioSlotId, setActiveStudioSlotId] = useState<string>('');
   const [loadingSubjectPages, setLoadingSubjectPages] = useState(false);
+  const [blankPageCount, setBlankPageCount] = useState<number>(1);
+  const [targetChapterId, setTargetChapterId] = useState<string>('');
+  const [chapterFilterId, setChapterFilterId] = useState<string>('');
 
   const [expandedHistorySlots, setExpandedHistorySlots] = useState<Record<string, boolean>>({});
   const [busySlot, setBusySlot] = useState<string | null>(null);
@@ -621,22 +624,144 @@ export function DigitalNotebookView({
     }
   }
 
-  async function handleAddBlankPageToSubject() {
-    const targetTask = tasks[0] || taskDetail;
+  async function handleAddBlankPageToSubject(countOverride?: number) {
+    const targetTask =
+      tasks.find((t) => t.id === (targetChapterId || chapterFilterId)) || tasks[0] || taskDetail;
     if (!targetTask) {
-      onToast('info', 'Upload your first photo to this subject to initialize its notebook.');
+      onToast('info', 'Create an empty chapter folder first or upload your first photo.');
       return;
     }
+    const count = Math.max(1, Math.min(10, countOverride ?? blankPageCount));
+    const currentMaxPg = subjectPages.reduce(
+      (m, p) => Math.max(m, p.slot.notebook_page_number ?? 0),
+      0
+    );
     setSavingSlotOrder(true);
     try {
-      const res = await api.addNotebookSlot(targetTask.id, quickTitle.trim() || 'Blank placeholder page');
-      setSubjectPages((prev) => [...prev, { task: targetTask, slot: res.selection }]);
-      setActiveStudioSlotId(res.selection.id);
-      onToast('success', 'Blank page added — drag to reorder or fill from submitted uploads.');
+      const addedItems: Array<{ task: TaskRecord; slot: NotebookPageSelectionRecord }> = [];
+      for (let i = 0; i < count; i += 1) {
+        const nextPgNum = currentMaxPg + i + 1;
+        const res = await api.addNotebookSlot(
+          targetTask.id,
+          quickTitle.trim() || `Page ${nextPgNum}`
+        );
+        await api.updateNotebookSlotNumber(targetTask.id, res.selection.id, nextPgNum);
+        addedItems.push({
+          task: targetTask,
+          slot: { ...res.selection, notebook_page_number: nextPgNum },
+        });
+      }
+      setSubjectPages((prev) => [...prev, ...addedItems]);
+      setActiveStudioSlotId(addedItems[0].slot.id);
+      onToast(
+        'success',
+        `Added ${count} blank ${count === 1 ? 'page' : 'pages'} (Pg #${currentMaxPg + 1}${count > 1 ? `–#${currentMaxPg + count}` : ''}) under "${targetTask.title}".`
+      );
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to add blank page');
     } finally {
       setSavingSlotOrder(false);
+    }
+  }
+
+  async function handleCreateEmptyChapter() {
+    if (!selectedSubjectId) return;
+    const title = window.prompt('New empty chapter / folder name:');
+    if (!title || title.trim().length < 2) return;
+    setSavingSlotOrder(true);
+    try {
+      const res = await api.createTask({
+        subjectId: selectedSubjectId,
+        academicDate: quickDate || getTodayIstDate(),
+        title: title.trim(),
+        expectedPageCount: 1,
+      });
+      // Reserve next global Pg # instead of resetting to 1
+      const currentMaxPg = subjectPages.reduce(
+        (m, p) => Math.max(m, p.slot.notebook_page_number ?? 0),
+        0
+      );
+      const det = await api.getTaskDetail(res.task.id);
+      const firstSlot = det.task.selections?.[0];
+      if (firstSlot) {
+        await api.updateNotebookSlotNumber(res.task.id, firstSlot.id, currentMaxPg + 1);
+      }
+      setTargetChapterId(res.task.id);
+      onToast('success', `Created chapter "${res.task.title}" starting at Pg #${currentMaxPg + 1}.`);
+      await Promise.all([loadTasksList(), loadSubjectStudioPages(selectedSubjectId)]);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to create chapter');
+    } finally {
+      setSavingSlotOrder(false);
+    }
+  }
+
+  async function handleMoveSlotToChapter(slot: NotebookPageSelectionRecord, newTaskId: string) {
+    if (!newTaskId || newTaskId === slot.task_id) return;
+    const targetTask = tasks.find((t) => t.id === newTaskId);
+    if (!targetTask) return;
+    setBusySlot(slot.id);
+    try {
+      await api.moveNotebookSlot(slot.id, newTaskId);
+      setSubjectPages((prev) =>
+        prev.map((p) =>
+          p.slot.id === slot.id
+            ? { ...p, task: targetTask, slot: { ...p.slot, task_id: newTaskId } }
+            : p
+        )
+      );
+      onToast('success', `Moved page to "${targetTask.title}" (Pg #${slot.notebook_page_number ?? slot.slot_number} preserved).`);
+      void loadReaderNotebook(selectedSubjectId);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to move page');
+    } finally {
+      setBusySlot(null);
+    }
+  }
+
+  async function handleRenameSlotNote(slot: NotebookPageSelectionRecord) {
+    const nextName = window.prompt('Enter page name / tag:', slot.note || '');
+    if (nextName === null) return;
+    const trimmed = nextName.trim();
+    setBusySlot(slot.id);
+    try {
+      await api.selectNotebookPage(slot.task_id, slot.slot_number, {
+        submissionPageId: slot.selected_submission_page_id,
+        rotationOverride: slot.rotation_override,
+        slotStatus: slot.slot_status,
+        includeInCompilation: slot.include_in_compilation,
+        note: trimmed || null,
+        actionType: 'select',
+      });
+      setSubjectPages((prev) =>
+        prev.map((p) =>
+          p.slot.id === slot.id ? { ...p, slot: { ...p.slot, note: trimmed || null } } : p
+        )
+      );
+      onToast('success', trimmed ? `Page named "${trimmed}".` : 'Page name cleared.');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to rename page');
+    } finally {
+      setBusySlot(null);
+    }
+  }
+
+  async function handleMoveChapterOrder(index: number, delta: -1 | 1) {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= tasks.length) return;
+    const copy = [...tasks];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(nextIdx, 0, moved);
+    setTasks(copy);
+    try {
+      await api.reorderSubjectTasks(
+        selectedSubjectId,
+        copy.map((t) => t.id)
+      );
+      onToast('success', 'Chapter order saved.');
+      void loadReaderNotebook(selectedSubjectId);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to reorder chapters');
     }
   }
 
@@ -1510,6 +1635,92 @@ export function DigitalNotebookView({
         /* STUDIO MODE (Owner — Unified Subject Pages + Live Preview)          */
         /* =================================================================== */
         <div className="space-y-4">
+          {/* Compact Chapters Strip (Create Empty Chapter, Reorder, Rename, Filter) */}
+          <div className="rounded-2xl border border-zinc-200/80 bg-white px-3.5 py-2.5 flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-500 mr-1">
+              Chapters:
+            </span>
+            <button
+              type="button"
+              onClick={() => setChapterFilterId('')}
+              className={`h-7 px-2.5 rounded-lg text-xs font-medium transition-colors ${
+                chapterFilterId === ''
+                  ? 'bg-zinc-900 text-white'
+                  : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200'
+              }`}
+            >
+              All ({subjectPages.length})
+            </button>
+            {tasks.map((ch, cIdx) => {
+              const activeCh = chapterFilterId === ch.id;
+              return (
+                <div
+                  key={ch.id}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs ${
+                    activeCh
+                      ? 'border-zinc-900 bg-zinc-900 text-white'
+                      : 'border-zinc-200 bg-zinc-50 text-zinc-800'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    disabled={cIdx === 0}
+                    onClick={() => void handleMoveChapterOrder(cIdx, -1)}
+                    aria-label={`Move ${ch.title} left`}
+                    className="opacity-65 hover:opacity-100 disabled:opacity-25 px-0.5"
+                  >
+                    ‹
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChapterFilterId(activeCh ? '' : ch.id);
+                      setTargetChapterId(ch.id);
+                    }}
+                    className="font-medium truncate max-w-[140px]"
+                  >
+                    {ch.title}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const nextTitle = window.prompt('Rename chapter:', ch.title);
+                      if (!nextTitle || nextTitle.trim().length < 2 || nextTitle.trim() === ch.title) return;
+                      await api.updateTask(ch.id, { title: nextTitle.trim() });
+                      setTasks((prev) => prev.map((x) => (x.id === ch.id ? { ...x, title: nextTitle.trim() } : x)));
+                      setSubjectPages((prev) =>
+                        prev.map((p) => (p.task.id === ch.id ? { ...p, task: { ...p.task, title: nextTitle.trim() } } : p))
+                      );
+                      onToast('success', 'Chapter renamed.');
+                    }}
+                    aria-label={`Rename ${ch.title}`}
+                    className="opacity-65 hover:opacity-100 px-0.5"
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cIdx === tasks.length - 1}
+                    onClick={() => void handleMoveChapterOrder(cIdx, 1)}
+                    aria-label={`Move ${ch.title} right`}
+                    className="opacity-65 hover:opacity-100 disabled:opacity-25 px-0.5"
+                  >
+                    ›
+                  </button>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              disabled={savingSlotOrder}
+              onClick={() => void handleCreateEmptyChapter()}
+              className="h-7 px-2.5 rounded-lg border border-dashed border-zinc-400 bg-white hover:bg-zinc-50 text-xs font-semibold text-zinc-800 inline-flex items-center gap-1"
+            >
+              <Plus className="w-3 h-3" />
+              <span>New Empty Chapter</span>
+            </button>
+          </div>
+
           {/* Inline Quick Uploader (adds pages directly to subject) */}
           {quickUploadMode !== 'closed' ? (
             <form
@@ -1604,15 +1815,42 @@ export function DigitalNotebookView({
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={savingSlotOrder || (!tasks[0] && !taskDetail)}
-                    onClick={() => void handleAddBlankPageToSubject()}
-                    className="h-8 px-3 text-xs font-medium border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-zinc-800 rounded-lg inline-flex items-center gap-1 disabled:opacity-45"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Blank Page</span>
-                  </button>
+                  {tasks.length > 0 ? (
+                    <select
+                      aria-label="Target Chapter"
+                      value={targetChapterId || tasks[0]?.id || ''}
+                      onChange={(e) => setTargetChapterId(e.target.value)}
+                      className="h-8 px-2 text-xs border border-zinc-300 rounded-lg bg-white text-zinc-800 max-w-[180px]"
+                    >
+                      {tasks.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          Under: {t.title}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
+                  <div className="inline-flex items-center rounded-lg border border-zinc-300 bg-zinc-50 overflow-hidden">
+                    <select
+                      aria-label="Blank page count"
+                      value={blankPageCount}
+                      onChange={(e) => setBlankPageCount(Number(e.target.value))}
+                      className="h-8 px-1.5 text-xs bg-transparent border-r border-zinc-300 text-zinc-800"
+                    >
+                      <option value={1}>1</option>
+                      <option value={2}>2</option>
+                      <option value={3}>3</option>
+                      <option value={5}>5</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={savingSlotOrder || (!tasks[0] && !taskDetail)}
+                      onClick={() => void handleAddBlankPageToSubject()}
+                      className="h-8 px-2.5 text-xs font-medium hover:bg-zinc-100 text-zinc-800 inline-flex items-center gap-1 disabled:opacity-45"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Blank</span>
+                    </button>
+                  </div>
                   <button
                     type="button"
                     onClick={() => void openBatchFillPicker()}
@@ -1752,7 +1990,9 @@ export function DigitalNotebookView({
                 </div>
               ) : (
                 <div className="divide-y divide-zinc-100 max-h-[72vh] overflow-y-auto">
-                  {subjectPages.map(({ task, slot }, idx) => {
+                  {subjectPages
+                    .filter((p) => !chapterFilterId || p.task.id === chapterFilterId)
+                    .map(({ task, slot }, idx) => {
                     const selPage = slot.selected_page;
                     const isActive = activeSubjectPage?.slot.id === slot.id;
                     const isDragging = draggedSlotId === slot.id;
@@ -1813,6 +2053,7 @@ export function DigitalNotebookView({
                             ) : null}
                           </div>
                           <p className={`text-[11px] truncate mt-0.5 ${isActive ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                            {slot.note ? `${slot.note} · ` : ''}
                             {task.title} · {formatAcademicDate(task.academic_date)}
                           </p>
                         </div>
@@ -1984,17 +2225,27 @@ export function DigitalNotebookView({
                     </div>
 
                     <div className="px-4 py-2.5 border-t border-zinc-100 bg-white flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
-                      <div className="flex items-center gap-2">
-                        <span>
-                          {task.title} · {formatAcademicDate(task.academic_date)}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-zinc-700">
+                          {slot.note ? `${slot.note} · ` : ''}
+                          {task.title} ({formatAcademicDate(task.academic_date)})
                         </span>
                         <button
                           type="button"
+                          onClick={() => void handleRenameSlotNote(slot)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-zinc-700 font-medium"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Rename Page</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={async () => {
-                            const nextTitle = window.prompt('Rename topic / folder title:', task.title);
+                            const nextTitle = window.prompt('Rename chapter / folder title:', task.title);
                             if (!nextTitle || nextTitle.trim().length < 2 || nextTitle.trim() === task.title) return;
                             try {
                               await api.updateTask(task.id, { title: nextTitle.trim() });
+                              setTasks((prev) => prev.map((x) => (x.id === task.id ? { ...x, title: nextTitle.trim() } : x)));
                               setSubjectPages((prev) =>
                                 prev.map((p) =>
                                   p.task.id === task.id
@@ -2002,7 +2253,7 @@ export function DigitalNotebookView({
                                     : p
                                 )
                               );
-                              onToast('success', 'Renamed successfully.');
+                              onToast('success', 'Chapter renamed.');
                               void loadReaderNotebook(selectedSubjectId);
                             } catch (err) {
                               onToast('error', err instanceof Error ? err.message : 'Rename failed');
@@ -2011,8 +2262,23 @@ export function DigitalNotebookView({
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-zinc-700 font-medium"
                         >
                           <Pencil className="w-3 h-3" />
-                          <span>Rename</span>
+                          <span>Rename Chapter</span>
                         </button>
+                        {tasks.length > 1 ? (
+                          <select
+                            aria-label="Move page to chapter"
+                            value={task.id}
+                            disabled={isBusy}
+                            onChange={(e) => void handleMoveSlotToChapter(slot, e.target.value)}
+                            className="h-6 px-1.5 rounded border border-zinc-200 bg-white text-zinc-700 text-[11px]"
+                          >
+                            {tasks.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                Chapter: {t.title}
+                              </option>
+                            ))}
+                          </select>
+                        ) : null}
                       </div>
                       {selPage ? (
                         <span>

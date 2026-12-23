@@ -2844,6 +2844,40 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     return uniqueIds;
   }
 
+  async moveNotebookSlotToTask(
+    actorId: string,
+    selectionId: string,
+    targetTaskId: string
+  ): Promise<NotebookPageSelectionRecord> {
+    const legacy = await this.getLegacyCols();
+    const { data: maxRows } = await this.admin
+      .from('notebook_page_selections')
+      .select('slot_number')
+      .eq('task_id', targetTaskId)
+      .order('slot_number', { ascending: false })
+      .limit(1);
+    const nextSlot = Number((maxRows?.[0] as Record<string, unknown> | undefined)?.slot_number ?? 0) + 1;
+    const now = new Date().toISOString();
+    const patch: Record<string, unknown> = {
+      task_id: targetTaskId,
+      slot_number: nextSlot,
+      updated_at: now,
+    };
+    if (legacy.selectionLegacyCols) patch.page_number = nextSlot;
+    await this.checkedWrite(
+      () => this.admin.from('notebook_page_selections').update(patch).eq('id', selectionId),
+      'Unable to move page to target chapter'
+    );
+    await this.logAudit(actorId, 'notebook_slot_moved', 'notebook_page_selections', selectionId, null, {
+      target_task_id: targetTaskId,
+      slot_number: nextSlot,
+    });
+    const detail = await this.getTaskDetail(targetTaskId, true);
+    const moved = detail?.selections?.find((s) => s.id === selectionId);
+    if (!moved) throw new Error('Moved page slot not found');
+    return moved;
+  }
+
   async updateNotebookSlotNumber(
     actorId: string,
     taskId: string,

@@ -265,6 +265,7 @@ export interface ClassworkRepository {
   addNotebookSlot(actorId: string, taskId: string, note?: string | null): Promise<NotebookPageSelectionRecord>;
   reorderNotebookSlots(actorId: string, taskId: string, orderedSelectionIds: string[]): Promise<NotebookPageSelectionRecord[]>;
   reorderSubjectPages(actorId: string, subjectId: string, orderedSelectionIds: string[]): Promise<string[]>;
+  moveNotebookSlotToTask(actorId: string, selectionId: string, targetTaskId: string): Promise<NotebookPageSelectionRecord>;
   restorePageVersion(actorId: string, versionHistoryId: string, reason?: string | null): Promise<NotebookPageSelectionRecord>;
 
   // Reports
