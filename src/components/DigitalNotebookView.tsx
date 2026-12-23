@@ -571,10 +571,35 @@ export function DigitalNotebookView({
       const orderedIds = subjectPages.map((p) => p.slot.id);
       await api.reorderSubjectPages(selectedSubjectId, orderedIds);
       setSubjectPagesDirty(false);
+      setReaderPayload((prev) => (prev ? { ...prev, subject_page_order: orderedIds } : prev));
       onToast('success', 'Subject notebook page order saved.');
-      void loadReaderNotebook(selectedSubjectId);
+      await loadReaderNotebook(selectedSubjectId);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Could not save page order');
+    } finally {
+      setSavingSlotOrder(false);
+    }
+  }
+
+  async function handleSortSubjectPagesByNumber() {
+    if (!selectedSubjectId || subjectPages.length < 2) return;
+    const sorted = [...subjectPages].sort((a, b) => {
+      const na = a.slot.notebook_page_number ?? Number.MAX_SAFE_INTEGER;
+      const nb = b.slot.notebook_page_number ?? Number.MAX_SAFE_INTEGER;
+      if (na !== nb) return na - nb;
+      return a.slot.slot_number - b.slot.slot_number;
+    });
+    setSubjectPages(sorted);
+    setSavingSlotOrder(true);
+    try {
+      const orderedIds = sorted.map((p) => p.slot.id);
+      await api.reorderSubjectPages(selectedSubjectId, orderedIds);
+      setSubjectPagesDirty(false);
+      setReaderPayload((prev) => (prev ? { ...prev, subject_page_order: orderedIds } : prev));
+      onToast('success', 'Sorted and saved pages by Pg # order.');
+      await loadReaderNotebook(selectedSubjectId);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to sort by Pg #');
     } finally {
       setSavingSlotOrder(false);
     }
@@ -1643,6 +1668,14 @@ export function DigitalNotebookView({
                       className="h-7 px-2 text-[11px] font-medium border border-zinc-200 rounded-lg bg-zinc-50 text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
                     >
                       Auto 1..N
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingSlotOrder || subjectPages.length < 2}
+                      onClick={() => void handleSortSubjectPagesByNumber()}
+                      className="h-7 px-2 text-[11px] font-medium border border-zinc-200 rounded-lg bg-white text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
+                    >
+                      Sort by Pg #
                     </button>
                     {subjectPages.some((p) => !p.slot.selected_page) ? (
                       <button

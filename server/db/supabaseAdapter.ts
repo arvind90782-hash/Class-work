@@ -1418,6 +1418,21 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       histMap.set(selId, arr);
     }
 
+    const legacy = await this.getLegacyCols();
+    let settingsPageNumMap: Record<string, number | null> = {};
+    if (!legacy.selectionNumberCols) {
+      const { data: clsSettingsRow } = await this.admin
+        .from('classes')
+        .select('settings')
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      const sObj = (clsSettingsRow?.settings as Record<string, unknown>) || {};
+      if (sObj.page_numbers_by_selection && typeof sObj.page_numbers_by_selection === 'object') {
+        settingsPageNumMap = sObj.page_numbers_by_selection as Record<string, number | null>;
+      }
+    }
+
     const selections: NotebookPageSelectionRecord[] = ((selRows ?? []) as Array<Record<string, unknown>>).map(
       (s) => {
         const slotNum = Number(s.slot_number);
@@ -1433,13 +1448,17 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         }
         const alternatives = [...slotMatching, ...otherPages];
         const selectedPage = selId ? pageById.get(selId) ?? null : null;
+        const rowId = String(s.id);
+        const hasSettingsOverride = Object.prototype.hasOwnProperty.call(settingsPageNumMap, rowId);
         return {
-          id: String(s.id),
+          id: rowId,
           task_id: taskId,
           slot_number: slotNum,
           notebook_page_number: s.notebook_page_number !== undefined && s.notebook_page_number !== null
             ? Number(s.notebook_page_number)
-            : (selectedPage?.notebook_page_number ?? slotNum),
+            : hasSettingsOverride
+              ? settingsPageNumMap[rowId]
+              : (selectedPage?.notebook_page_number ?? slotNum),
           selected_submission_page_id: selId,
           rotation_override: Number(s.rotation_override ?? 0),
           slot_status: deriveEffectiveSlotStatus({
@@ -2843,6 +2862,34 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
             .eq('task_id', taskId),
         'Unable to update notebook page number'
       );
+    } else {
+      const { data: clsRow } = await this.admin
+        .from('classes')
+        .select('id, settings')
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      if (clsRow) {
+        const prevSettings = (clsRow.settings as Record<string, unknown>) || {};
+        const prevNums =
+          prevSettings.page_numbers_by_selection && typeof prevSettings.page_numbers_by_selection === 'object'
+            ? (prevSettings.page_numbers_by_selection as Record<string, number | null>)
+            : {};
+        await this.checkedWrite(
+          () =>
+            this.admin
+              .from('classes')
+              .update({
+                settings: {
+                  ...prevSettings,
+                  page_numbers_by_selection: { ...prevNums, [selectionId]: notebookPageNumber },
+                },
+                updated_at: now,
+              })
+              .eq('id', clsRow.id),
+          'Unable to save notebook page number'
+        );
+      }
     }
     await this.logAudit(actorId, 'notebook_slot_number_updated', 'notebook_page_selections', selectionId, null, {
       task_id: taskId,
