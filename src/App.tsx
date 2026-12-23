@@ -214,8 +214,9 @@ export default function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Class 5E notebook server initializing';
       setSessionError(msg);
-      // Seamlessly fall back to default class session so students/teachers never get stuck on a blocking screen
-      setSession(FALLBACK_DEFAULT_SESSION);
+      // Preserve an existing authenticated session across transient mobile wakeups;
+      // only fall back to guest session if there was no authenticated session yet.
+      setSession((prev) => (prev?.authenticated ? prev : FALLBACK_DEFAULT_SESSION));
     } finally {
       setLoadingSession(false);
     }

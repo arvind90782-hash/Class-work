@@ -30,12 +30,88 @@ import {
 import { ImageLightbox } from './ui/CommonUI';
 
 const DRAFT_STORAGE_KEY = 'classwork_upload_form_draft_v1';
+const IDB_NAME = 'classwork_upload_cache';
+const IDB_STORE = 'queued_pages';
 
 type UploadQueueItem = PreparedNotebookImage & {
   notebookPageNumber?: number | null;
   pageLabel?: string;
   isPdf?: boolean;
 };
+
+function openQueueDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+        req.result.createObjectStore(IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveQueuedImagesToIdb(items: UploadQueueItem[]): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openQueueDb();
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    const serialized = items.map((item) => ({
+      id: item.id,
+      file: item.file,
+      originalName: item.originalName,
+      originalSize: item.originalSize,
+      compressedSize: item.compressedSize,
+      width: item.width,
+      height: item.height,
+      rotation: item.rotation,
+      notebookPageNumber: item.notebookPageNumber ?? null,
+      pageLabel: item.pageLabel ?? '',
+      isPdf: Boolean(item.isPdf),
+    }));
+    tx.objectStore(IDB_STORE).put(serialized, 'current');
+  } catch {
+    // Ignore IndexedDB unavailability (e.g. private browsing)
+  }
+}
+
+async function loadQueuedImagesFromIdb(): Promise<UploadQueueItem[]> {
+  if (typeof indexedDB === 'undefined') return [];
+  try {
+    const db = await openQueueDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get('current');
+      req.onsuccess = () => {
+        const raw = Array.isArray(req.result) ? req.result : [];
+        const restored: UploadQueueItem[] = raw
+          .filter((x) => x && x.file instanceof Blob)
+          .map((x) => {
+            const fileObj = x.file instanceof File ? x.file : new File([x.file], x.originalName || 'page.jpg', { type: x.file.type || 'image/jpeg' });
+            return {
+              id: String(x.id || crypto.randomUUID()),
+              file: fileObj,
+              previewUrl: URL.createObjectURL(fileObj),
+              originalName: String(x.originalName || fileObj.name),
+              originalSize: Number(x.originalSize || fileObj.size),
+              compressedSize: Number(x.compressedSize || fileObj.size),
+              width: Number(x.width || 1200),
+              height: Number(x.height || 1600),
+              rotation: (x.rotation ?? 0) as 0 | 90 | 180 | 270,
+              notebookPageNumber: x.notebookPageNumber ?? null,
+              pageLabel: x.pageLabel ? String(x.pageLabel) : '',
+              isPdf: Boolean(x.isPdf),
+            };
+          });
+        resolve(restored);
+      };
+      req.onerror = () => resolve([]);
+    });
+  } catch {
+    return [];
+  }
+}
 
 export function UploadWorkView({
   subjects,
@@ -71,7 +147,7 @@ export function UploadWorkView({
   const [selectedTaskId, setSelectedTaskId] = useState(initialTaskId || savedDraft?.selectedTaskId || '');
 
   const [academicDate, setAcademicDate] = useState(initialDate || savedDraft?.academicDate || getTodayIstDate());
-  const [isUndatedWork, setIsUndatedWork] = useState(false);
+  const [isUndatedWork, setIsUndatedWork] = useState(savedDraft?.isUndatedWork === '1');
   const [title, setTitle] = useState(savedDraft?.title || '');
   const [chapter, setChapter] = useState(savedDraft?.chapter || '');
   const [exercise, setExercise] = useState(savedDraft?.exercise || '');
@@ -84,8 +160,9 @@ export function UploadWorkView({
   const [similarSuggestions, setSimilarSuggestions] = useState<SimilarTaskSuggestion[]>([]);
 
   const [images, setImages] = useState<UploadQueueItem[]>([]);
+  const [queueHydrated, setQueueHydrated] = useState(false);
   const [processingImages, setProcessingImages] = useState(false);
-  const [confirmationChecked, setConfirmationChecked] = useState(false);
+  const [confirmationChecked, setConfirmationChecked] = useState(savedDraft?.confirmationChecked === '1');
 
   // Server-persisted drafts / changes_requested submissions for this student
   const [myEditableSubmissions, setMyEditableSubmissions] = useState<SubmissionRecord[]>([]);
@@ -103,7 +180,7 @@ export function UploadWorkView({
   const [replaceTargetPageId, setReplaceTargetPageId] = useState<string | null>(null);
   const submitLockRef = useRef(false);
 
-  // Persist form fields across page refreshes
+  // Persist form fields across page refreshes & mobile camera switches
   useEffect(() => {
     try {
       localStorage.setItem(
@@ -113,6 +190,8 @@ export function UploadWorkView({
           taskMode,
           selectedTaskId,
           academicDate,
+          isUndatedWork: isUndatedWork ? '1' : '0',
+          confirmationChecked: confirmationChecked ? '1' : '0',
           title,
           chapter,
           exercise,
@@ -125,7 +204,28 @@ export function UploadWorkView({
     } catch {
       // Ignore storage quota issues
     }
-  }, [subjectId, taskMode, selectedTaskId, academicDate, title, chapter, exercise, pageNumbers, questionNumbers, instructions, notes]);
+  }, [subjectId, taskMode, selectedTaskId, academicDate, isUndatedWork, confirmationChecked, title, chapter, exercise, pageNumbers, questionNumbers, instructions, notes]);
+
+  // Restore queued photos from IndexedDB after mobile tab reload
+  useEffect(() => {
+    let active = true;
+    loadQueuedImagesFromIdb().then((restored) => {
+      if (!active) return;
+      if (restored.length > 0) {
+        setImages((prev) => (prev.length === 0 ? restored : prev));
+      }
+      setQueueHydrated(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist queued photos to IndexedDB whenever queue changes
+  useEffect(() => {
+    if (!queueHydrated) return;
+    void saveQueuedImagesToIdb(images);
+  }, [images, queueHydrated]);
 
   // Load user's existing draft or changes_requested submissions
   useEffect(() => {
@@ -376,6 +476,7 @@ export function UploadWorkView({
           setActiveSubmissionId(null);
           setMyEditableSubmissions((prev) => prev.filter((s) => s.id !== res.submission.id));
           try { localStorage.removeItem(DRAFT_STORAGE_KEY); } catch {}
+        void saveQueuedImagesToIdb([]);
           onToast('success', 'Submission finalized and sent for review.');
           onUploadComplete(res.submission.task_id, res.submission.academic_date);
         } else {
@@ -441,6 +542,7 @@ export function UploadWorkView({
         setConfirmationChecked(false);
         setNotes('');
         try { localStorage.removeItem(DRAFT_STORAGE_KEY); } catch {}
+        void saveQueuedImagesToIdb([]);
         onToast(
           'success',
           `Uploaded ${uploadedCount} notebook ${uploadedCount === 1 ? 'page' : 'pages'} successfully.`
