@@ -365,7 +365,7 @@ export function createApiApp(): express.Express {
       }
 
       const student = await repo.registerStudent(parsed.data);
-      notifyAdminsOfActivity({
+      await notifyAdminsOfActivity({
         event: 'New Student Join Request',
         actor: `${student.display_name} (Roll ${student.roll_number})`,
         summary: 'A new student requested access to Class 5E Sangrah.',
@@ -396,6 +396,15 @@ export function createApiApp(): express.Express {
       if (!user) {
         res.status(401).json({ error: 'Invalid roll number / email or password.' });
         return;
+      }
+
+      if (user.role !== 'owner') {
+        await notifyAdminsOfActivity({
+          event: 'Student Signed In',
+          actor: `${user.display_name} (Roll ${user.roll_number})`,
+          summary: 'Signed in to Sangrah Class 5E.',
+          details: { Roll: user.roll_number, Status: user.status },
+        });
       }
 
       const token = createSessionToken(user.id, user.role, user.class_id);
@@ -534,6 +543,12 @@ export function createApiApp(): express.Express {
       });
 
       if (!user) {
+        await notifyAdminsOfActivity({
+          event: 'First-Time Google Sign-In Started',
+          actor: verified.name || verified.email || 'New Google User',
+          summary: 'A new user signed in with Google for the first time and is completing Class 5E registration.',
+          details: { Email: verified.email || 'N/A' },
+        });
         res.json({
           needsClassJoin: true,
           firebaseUser: {
@@ -542,6 +557,15 @@ export function createApiApp(): express.Express {
           },
         });
         return;
+      }
+
+      if (user.role !== 'owner') {
+        await notifyAdminsOfActivity({
+          event: 'Student Signed In with Google',
+          actor: `${user.display_name} (Roll ${user.roll_number})`,
+          summary: 'Signed in using Google account.',
+          details: { Email: verified.email || 'N/A', Roll: user.roll_number, Status: user.status },
+        });
       }
 
       const token = createSessionToken(user.id, user.role, user.class_id);
@@ -588,6 +612,17 @@ export function createApiApp(): express.Express {
         inviteCode: parsed.data.inviteCode,
         displayName: parsed.data.displayName,
         rollNumber: parsed.data.rollNumber,
+      });
+      await notifyAdminsOfActivity({
+        event: 'New Student Joined via Google',
+        actor: `${student.display_name} (Roll ${student.roll_number})`,
+        summary: 'A first-time user completed Google Sign-In registration for Class 5E.',
+        details: {
+          Roll: student.roll_number,
+          Email: verified.email || 'N/A',
+          Contact: parsed.data.contact,
+          Status: student.status,
+        },
       });
       const token = createSessionToken(student.id, student.role, student.class_id);
       setSessionCookie(req, res, token);
@@ -1073,7 +1108,7 @@ export function createApiApp(): express.Express {
         });
 
         uploadedStoragePaths.length = 0;
-        notifyAdminsOfActivity({
+        await notifyAdminsOfActivity({
           event: 'New Notebook Work Uploaded',
           actor: `${req.authUser!.display_name} (Roll ${req.authUser!.roll_number})`,
           summary: `Uploaded ${uploadedPages.length} ${uploadedPages.length === 1 ? 'page' : 'pages'} for ${academicDate}.`,
@@ -1171,7 +1206,7 @@ export function createApiApp(): express.Express {
           pages
         );
         uploadedStoragePaths.length = 0;
-        notifyAdminsOfActivity({
+        await notifyAdminsOfActivity({
           event: 'More Pages Added to Submission',
           actor: `${req.authUser!.display_name} (Roll ${req.authUser!.roll_number})`,
           summary: `Added ${pages.length} more ${pages.length === 1 ? 'page' : 'pages'} to an existing submission.`,
@@ -1782,7 +1817,7 @@ export function createApiApp(): express.Express {
         ...parsed.data,
         reportedBy: req.authUser!.id,
       });
-      notifyAdminsOfActivity({
+      await notifyAdminsOfActivity({
         event: 'New Page Issue Reported',
         actor: `${req.authUser!.display_name} (Roll ${req.authUser!.roll_number})`,
         summary: parsed.data.details,
@@ -2062,7 +2097,7 @@ export function createApiApp(): express.Express {
         rating: parsed.data.rating,
         message: parsed.data.message,
       });
-      notifyAdminsOfActivity({
+      await notifyAdminsOfActivity({
         event: 'New Student Feedback',
         actor: `${req.authUser!.display_name} (Roll ${req.authUser!.roll_number})`,
         summary: parsed.data.message,
