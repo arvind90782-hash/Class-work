@@ -345,10 +345,10 @@ export function UploadWorkView({
     const errors: string[] = [];
 
     try {
-      const remainingSlots = Math.max(0, 20 - images.length);
+      const remainingSlots = Math.max(0, 60 - images.length);
       const filesToProcess = Array.from(fileList).slice(0, remainingSlots);
       if (fileList.length > remainingSlots) {
-        errors.push('Maximum 20 notebook pages allowed per submission.');
+        errors.push('Maximum 60 notebook pages allowed per submission.');
       }
 
       for (const file of filesToProcess) {
@@ -517,11 +517,15 @@ export function UploadWorkView({
         return;
       }
 
+      const BATCH_SIZE = 6;
+      const firstBatch = images.slice(0, BATCH_SIZE);
+      const hasMoreBatches = images.length > BATCH_SIZE;
+
       const fd = new FormData();
       fd.append('subjectId', subjectId);
       fd.append('academicDate', effectiveDate);
       fd.append('confirmationChecked', 'true');
-      fd.append('status', targetStatus);
+      fd.append('status', hasMoreBatches ? 'draft' : targetStatus);
       const pageLabelsSummary = images
         .map((img, idx) => (img.pageLabel?.trim() ? `P${idx + 1}: ${img.pageLabel.trim()}` : ''))
         .filter(Boolean)
@@ -541,22 +545,57 @@ export function UploadWorkView({
         if (instructions.trim()) fd.append('instructions', instructions.trim());
       }
 
-      const pageMeta = images.map((img, idx) => ({
+      const firstMeta = firstBatch.map((img, idx) => ({
         width: img.width,
         height: img.height,
         rotation: img.rotation,
         displayPosition: idx + 1,
         notebookPageNumber: img.notebookPageNumber ?? null,
       }));
-      fd.append('pageMeta', JSON.stringify(pageMeta));
+      fd.append('pageMeta', JSON.stringify(firstMeta));
 
-      for (const img of images) {
+      for (const img of firstBatch) {
         fd.append('files', img.file, img.file.name);
       }
 
-      const result = await api.uploadSubmissionWithProgress(fd, (pct) => {
-        setUploadProgress(pct);
+      const totalBatches = Math.ceil(images.length / BATCH_SIZE);
+      let result = await api.uploadSubmissionWithProgress(fd, (pct) => {
+        setUploadProgress(Math.round(pct / totalBatches));
       });
+
+      // Upload remaining pages in safe batches of 6 to avoid HTTP 413/417 payload limits
+      if (hasMoreBatches) {
+        for (let batchIdx = 1; batchIdx < totalBatches; batchIdx += 1) {
+          const start = batchIdx * BATCH_SIZE;
+          const chunk = images.slice(start, start + BATCH_SIZE);
+          const chunkFd = new FormData();
+          chunkFd.append(
+            'pageMeta',
+            JSON.stringify(
+              chunk.map((img, offset) => ({
+                width: img.width,
+                height: img.height,
+                rotation: img.rotation,
+                displayPosition: start + offset + 1,
+                notebookPageNumber: img.notebookPageNumber ?? null,
+              }))
+            )
+          );
+          for (const img of chunk) {
+            chunkFd.append('files', img.file, img.file.name);
+          }
+          const appRes = await api.appendSubmissionPages(result.submission.id, chunkFd, (pct) => {
+            const basePct = Math.round((batchIdx / totalBatches) * 100);
+            const spanPct = Math.round((pct / totalBatches));
+            setUploadProgress(Math.min(98, basePct + spanPct));
+          });
+          result = { submission: appRes.submission, taskId: result.taskId };
+        }
+        if (targetStatus === 'submitted') {
+          const fin = await api.updateSubmissionLifecycle(result.submission.id, { status: 'submitted' });
+          result = { submission: fin.submission, taskId: result.taskId };
+        }
+      }
 
       const uploadedCount = images.length;
       images.forEach((img) => URL.revokeObjectURL(img.previewUrl));
@@ -1094,7 +1133,7 @@ export function UploadWorkView({
                 Use Take Photo or Choose from Gallery above
               </p>
               <p className="mt-1 text-xs text-[#6B5E58]">
-                Up to 20 pages · Automatic gentle compression keeps handwriting crisp
+                Up to 60 pages · Automatic gentle compression keeps handwriting crisp
               </p>
             </div>
           ) : (

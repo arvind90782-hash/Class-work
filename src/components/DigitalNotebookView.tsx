@@ -131,6 +131,10 @@ export function DigitalNotebookView({
   const [blankPageCount, setBlankPageCount] = useState<number>(1);
   const [targetChapterId, setTargetChapterId] = useState<string>('');
   const [chapterFilterId, setChapterFilterId] = useState<string>('');
+  const [selectedDeleteIds, setSelectedDeleteIds] = useState<string[]>([]);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [confirmClearSubject, setConfirmClearSubject] = useState(false);
+  const [clearingSubject, setClearingSubject] = useState(false);
 
   const [expandedHistorySlots, setExpandedHistorySlots] = useState<Record<string, boolean>>({});
   const [busySlot, setBusySlot] = useState<string | null>(null);
@@ -762,6 +766,42 @@ export function DigitalNotebookView({
       void loadReaderNotebook(selectedSubjectId);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to reorder chapters');
+    }
+  }
+
+  async function handleBulkDeleteSelectedPages() {
+    if (selectedDeleteIds.length === 0) return;
+    setBulkDeleting(true);
+    try {
+      await api.bulkDeleteNotebookSlots(selectedDeleteIds);
+      const idSet = new Set(selectedDeleteIds);
+      setSubjectPages((prev) => prev.filter((p) => !idSet.has(p.slot.id)));
+      setSelectedDeleteIds([]);
+      onToast('success', `Deleted ${idSet.size} ${idSet.size === 1 ? 'page' : 'pages'} from notebook.`);
+      void loadReaderNotebook(selectedSubjectId);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to delete selected pages');
+    } finally {
+      setBulkDeleting(false);
+    }
+  }
+
+  async function handleClearFullSubject() {
+    if (!selectedSubjectId) return;
+    setClearingSubject(true);
+    try {
+      await api.clearSubjectNotebook(selectedSubjectId);
+      setConfirmClearSubject(false);
+      setSubjectPages([]);
+      setTasks([]);
+      setSelectedDeleteIds([]);
+      setActiveStudioSlotId('');
+      onToast('success', `Cleared all works & pages in ${selectedSubject?.name || 'subject'}.`);
+      await loadReaderNotebook(selectedSubjectId);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to clear subject notebook');
+    } finally {
+      setClearingSubject(false);
     }
   }
 
@@ -1882,12 +1922,51 @@ export function DigitalNotebookView({
               <div className="p-3.5 border-b border-zinc-100 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <GripVertical className="w-4 h-4 text-zinc-400" />
+                    {subjectPages.length > 0 ? (
+                      <input
+                        type="checkbox"
+                        aria-label="Select all pages"
+                        checked={
+                          subjectPages.length > 0 &&
+                          selectedDeleteIds.length === subjectPages.length
+                        }
+                        onChange={(e) => {
+                          setSelectedDeleteIds(
+                            e.target.checked ? subjectPages.map((p) => p.slot.id) : []
+                          );
+                        }}
+                        className="rounded border-zinc-300 text-zinc-900"
+                      />
+                    ) : (
+                      <GripVertical className="w-4 h-4 text-zinc-400" />
+                    )}
                     <span className="text-xs font-bold text-zinc-900">
                       All Pages ({subjectPages.length})
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {selectedDeleteIds.length > 0 ? (
+                      <button
+                        type="button"
+                        disabled={bulkDeleting}
+                        onClick={() => void handleBulkDeleteSelectedPages()}
+                        className="h-7 px-2.5 text-[11px] font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg inline-flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{bulkDeleting ? 'Deleting…' : `Delete (${selectedDeleteIds.length})`}</span>
+                      </button>
+                    ) : null}
+                    {(subjectPages.length > 0 || tasks.length > 0) ? (
+                      <button
+                        type="button"
+                        disabled={clearingSubject}
+                        onClick={() => setConfirmClearSubject(true)}
+                        className="h-7 px-2 text-[11px] font-medium border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 rounded-lg inline-flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Clear All</span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => {
@@ -2028,6 +2107,19 @@ export function DigitalNotebookView({
                               : 'hover:bg-zinc-50 text-zinc-800'
                         } ${isDragging ? 'opacity-40' : ''}`}
                       >
+                        <input
+                          type="checkbox"
+                          aria-label={`Select Page ${idx + 1} for bulk action`}
+                          checked={selectedDeleteIds.includes(slot.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setSelectedDeleteIds((prev) =>
+                              checked ? [...new Set([...prev, slot.id])] : prev.filter((id) => id !== slot.id)
+                            );
+                          }}
+                          className="rounded border-zinc-300 text-zinc-900 shrink-0"
+                        />
                         <GripVertical className={`w-4 h-4 shrink-0 cursor-grab ${isActive ? 'text-zinc-400' : 'text-zinc-300'}`} />
                         <div className="w-11 h-14 rounded-md border border-zinc-200 bg-white overflow-hidden shrink-0 flex items-center justify-center">
                           {selPage?.signed_url ? (
@@ -2611,6 +2703,17 @@ export function DigitalNotebookView({
             document.body
           )
         : null}
+
+      <ConfirmDialog
+        open={confirmClearSubject}
+        title={`Clear entire ${selectedSubject?.name || 'Subject'} notebook?`}
+        message="This permanently deletes ALL chapters, uploaded pages, and PDFs in this subject so you can start completely blank."
+        confirmLabel="Clear Everything Permanently"
+        destructive={true}
+        busy={clearingSubject}
+        onConfirm={handleClearFullSubject}
+        onCancel={() => setConfirmClearSubject(false)}
+      />
 
       <ConfirmDialog
         open={confirmDeleteTask}

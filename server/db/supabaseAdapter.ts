@@ -2878,6 +2878,19 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     return moved;
   }
 
+  async deleteNotebookSlots(actorId: string, selectionIds: string[]): Promise<number> {
+    const unique = [...new Set(selectionIds)].filter(Boolean);
+    if (unique.length === 0) return 0;
+    await this.checkedWrite(
+      () => this.admin.from('notebook_page_selections').delete().in('id', unique),
+      'Unable to delete selected notebook pages'
+    );
+    await this.logAudit(actorId, 'notebook_slots_bulk_deleted', 'notebook_page_selections', null, null, {
+      selection_ids: unique,
+    });
+    return unique.length;
+  }
+
   async updateNotebookSlotNumber(
     actorId: string,
     taskId: string,

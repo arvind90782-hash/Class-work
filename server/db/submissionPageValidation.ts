@@ -37,7 +37,7 @@ export function toSubmissionPageInsertRow(submissionId: string, page: ValidSubmi
 
 /** Reject incomplete metadata before writing any database rows; never invent file metadata. */
 export function validateSubmissionPages(value: unknown): ValidSubmissionPage[] {
-  const pages = z.array(submissionPageSchema).min(1).max(20).parse(value);
+  const pages = z.array(submissionPageSchema).min(1).max(60).parse(value);
   const seenPageNumbers = new Set<number>();
   for (const page of pages) {
     if (seenPageNumbers.has(page.pageNumber)) {
@@ -61,7 +61,7 @@ export function validateUploadPageMetadata(value: unknown, expectedCount: number
     rotation: z.number().finite(),
     displayPosition: z.number().int().positive().max(200).optional(),
     notebookPageNumber: z.number().int().positive().max(9999).nullable().optional(),
-  })).length(expectedCount).max(20);
+  })).length(expectedCount).max(60);
   const metadata = schema.parse(value);
   return metadata.map((page) => {
     const out: {

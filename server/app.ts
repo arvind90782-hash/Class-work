@@ -32,7 +32,7 @@ const imageUpload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: 15 * 1024 * 1024, // 15 MB per file (images or PDF)
-    files: 20,
+    files: 60,
   },
   fileFilter: (_req, file, cb) => {
     const allowed = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']);
@@ -897,7 +897,7 @@ export function createApiApp(): express.Express {
   app.post(
     '/api/submissions',
     requireApproved,
-    imageUpload.array('files', 20),
+    imageUpload.array('files', 60),
     async (req: AuthenticatedRequest, res: Response) => {
       let storageForCleanup: PrivateStorageService | null = null;
       const uploadedStoragePaths: string[] = [];
@@ -1081,7 +1081,7 @@ export function createApiApp(): express.Express {
   app.post(
     '/api/submissions/:id/pages',
     requireApproved,
-    imageUpload.array('files', 20),
+    imageUpload.array('files', 60),
     async (req: AuthenticatedRequest, res: Response) => {
       let storageForCleanup: PrivateStorageService | null = null;
       const uploadedStoragePaths: string[] = [];
@@ -1514,6 +1514,51 @@ export function createApiApp(): express.Express {
         res.json({ selections });
       } catch (err) {
         res.status(400).json({ error: safeApiError(err, 'Failed to reorder slots') });
+      }
+    }
+  );
+
+  app.post(
+    '/api/notebook/slots/bulk-delete',
+    requireOwner,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const schema = z.object({ selectionIds: z.array(z.string().min(1)).min(1) });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Select at least one page to delete.' });
+          return;
+        }
+        const { repo } = getBackendServices();
+        const deletedCount = await repo.deleteNotebookSlots(req.authUser!.id, parsed.data.selectionIds);
+        res.json({ deletedCount });
+      } catch (err) {
+        res.status(400).json({ error: safeApiError(err, 'Failed to delete selected pages') });
+      }
+    }
+  );
+
+  app.post(
+    '/api/notebook/subjects/:subjectId/clear-all',
+    requireOwner,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const subjectId = String(req.params.subjectId);
+        const { repo } = getBackendServices();
+        const tasks = await repo.listTasks({ subjectId, includeMerged: true }, true);
+        const taskIds = tasks.map((t) => t.id);
+        let deletedTasksCount = 0;
+        if (taskIds.length > 0) {
+          deletedTasksCount = await repo.permanentlyDeleteTasksByOwner(
+            req.authUser!.id,
+            taskIds,
+            'Owner cleared full subject notebook'
+          );
+        }
+        await repo.reorderSubjectPages(req.authUser!.id, subjectId, []);
+        res.json({ deletedTasksCount });
+      } catch (err) {
+        res.status(400).json({ error: safeApiError(err, 'Failed to clear subject notebook') });
       }
     }
   );

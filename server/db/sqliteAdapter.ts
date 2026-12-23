@@ -2687,6 +2687,19 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     return moved;
   }
 
+  async deleteNotebookSlots(actorId: string, selectionIds: string[]): Promise<number> {
+    const unique = [...new Set(selectionIds)].filter(Boolean);
+    if (unique.length === 0) return 0;
+    const placeholders = unique.map(() => '?').join(',');
+    const info = this.db
+      .prepare(`DELETE FROM notebook_page_selections WHERE id IN (${placeholders})`)
+      .run(...unique) as { changes?: number };
+    this.logAudit(actorId, 'notebook_slots_bulk_deleted', 'notebook_page_selections', null, null, {
+      selection_ids: unique,
+    });
+    return Number(info?.changes ?? unique.length);
+  }
+
   async updateNotebookSlotNumber(
     actorId: string,
     taskId: string,

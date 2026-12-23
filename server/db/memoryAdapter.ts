@@ -1216,6 +1216,14 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     return { ...slot };
   }
 
+  async deleteNotebookSlots(_actorId: string, selectionIds: string[]): Promise<number> {
+    let deleted = 0;
+    for (const id of selectionIds) {
+      if (this.notebookSelections.delete(id)) deleted += 1;
+    }
+    return deleted;
+  }
+
   async updateNotebookSlotNumber(
     actorId: string,
     taskId: string,

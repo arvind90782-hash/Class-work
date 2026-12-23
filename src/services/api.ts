@@ -584,6 +584,19 @@ export const api = {
     });
   },
 
+  bulkDeleteNotebookSlots(selectionIds: string[]): Promise<{ deletedCount: number }> {
+    return requestJson('/api/notebook/slots/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ selectionIds }),
+    });
+  },
+
+  clearSubjectNotebook(subjectId: string): Promise<{ deletedTasksCount: number }> {
+    return requestJson(`/api/notebook/subjects/${encodeURIComponent(subjectId)}/clear-all`, {
+      method: 'POST',
+    });
+  },
+
   restorePageVersion(
     historyId: string,
     reason?: string
