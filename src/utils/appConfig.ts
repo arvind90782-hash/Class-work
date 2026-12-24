@@ -9,6 +9,18 @@ export interface CustomHomeSection {
   enabled: boolean;
 }
 
+export interface NoticeBanner {
+  id: string;
+  enabled: boolean;
+  title: string;
+  message: string;
+  image_url?: string | null;
+  link_url?: string | null;
+  link_label?: string | null;
+  tone: 'maroon' | 'info' | 'success' | 'warning' | 'dark';
+  dismissible: boolean;
+}
+
 export interface LiveAppConfig {
   version: number;
   updated_at: string;
@@ -37,11 +49,16 @@ export interface LiveAppConfig {
     show_feedback_nav: boolean;
   };
   custom_sections: CustomHomeSection[];
+  notice_banners: NoticeBanner[];
   app_release: {
     latest_version: string;
     apk_url: string;
     release_notes: string;
     force_update: boolean;
+    banner_enabled: boolean;
+    dismissible: boolean;
+    button_label: string;
+    banner_style: 'amber' | 'maroon' | 'blue' | 'dark';
   };
 }
 
@@ -73,11 +90,16 @@ export const DEFAULT_LIVE_APP_CONFIG: LiveAppConfig = {
     show_feedback_nav: true,
   },
   custom_sections: [],
+  notice_banners: [],
   app_release: {
-    latest_version: '1.0.17',
+    latest_version: '1.0.19',
     apk_url: 'https://github.com/arvind90782-hash/Sangrah-app/releases/latest',
     release_notes: '',
     force_update: false,
+    banner_enabled: true,
+    dismissible: true,
+    button_label: 'Update Now',
+    banner_style: 'amber',
   },
 };
 
@@ -99,6 +121,7 @@ export function mergeLiveAppConfig(raw: Partial<LiveAppConfig> | null | undefine
       ...(raw.visibility && typeof raw.visibility === 'object' ? raw.visibility : {}),
     },
     custom_sections: Array.isArray(raw.custom_sections) ? raw.custom_sections : [],
+    notice_banners: Array.isArray(raw.notice_banners) ? raw.notice_banners : [],
     app_release: {
       ...DEFAULT_LIVE_APP_CONFIG.app_release,
       ...(raw.app_release && typeof raw.app_release === 'object' ? raw.app_release : {}),

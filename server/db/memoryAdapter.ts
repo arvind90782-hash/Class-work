@@ -2267,7 +2267,14 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
 
   async saveLiveAppConfig(actorId: string, config: Record<string, unknown>): Promise<Record<string, unknown>> {
     this.liveAppConfig = { ...config };
-    this.logAudit(actorId, 'app_config_updated', 'app_config', 'global', null, config);
+    this.logAudit(
+      actorId,
+      'app_config_updated',
+      'app_config',
+      '00000000-0000-0000-0000-000000000001',
+      null,
+      config
+    );
     return { ...this.liveAppConfig };
   }
 }

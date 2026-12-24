@@ -28,6 +28,7 @@ import {
   DEFAULT_LIVE_APP_CONFIG,
   type CustomHomeSection,
   type LiveAppConfig,
+  type NoticeBanner,
 } from '../utils/appConfig';
 
 function getDefaultSubjectCover(code: string): string {
@@ -99,6 +100,14 @@ export function LiveControlPanel({
             s.id === id ? { ...s, image_url: url } : s
           ),
         }));
+      } else if (targetKey.startsWith('notice:')) {
+        const noticeId = targetKey.slice('notice:'.length);
+        setDraft((p) => ({
+          ...p,
+          notice_banners: (p.notice_banners || []).map((b) =>
+            b.id === noticeId ? { ...b, image_url: url } : b
+          ),
+        }));
       }
       setPanelSuccess('Image uploaded! Preview updated below — click "Save & Go Live" to publish.');
       onToast('success', 'Image uploaded! Click "Save & Go Live" to publish.');
@@ -130,6 +139,24 @@ export function LiveControlPanel({
     setDraft((p) => ({ ...p, custom_sections: [...p.custom_sections, newSec] }));
   }
 
+  function addNoticeBanner() {
+    const newBanner: NoticeBanner = {
+      id: `notice-${Date.now()}`,
+      enabled: true,
+      title: 'Important Class Notice',
+      message: 'Write your announcement, exam date, or resource link here.',
+      image_url: null,
+      link_url: '',
+      link_label: 'Open Link',
+      tone: 'maroon',
+      dismissible: true,
+    };
+    setDraft((p) => ({
+      ...p,
+      notice_banners: [...(p.notice_banners || []), newBanner],
+    }));
+  }
+
   async function handleSave() {
     setSaving(true);
     setPanelError(null);
@@ -151,6 +178,24 @@ export function LiveControlPanel({
           button_url: s.button_url?.trim() || null,
           image_url: s.image_url?.trim() || null,
         })),
+        notice_banners: (draft.notice_banners || []).map((b) => ({
+          ...b,
+          title: b.title.trim(),
+          message: b.message.trim(),
+          link_url: b.link_url?.trim() || null,
+          link_label: b.link_label?.trim() || null,
+          image_url: b.image_url?.trim() || null,
+        })),
+        app_release: {
+          ...draft.app_release,
+          latest_version: draft.app_release.latest_version.trim() || '1.0.19',
+          apk_url: draft.app_release.apk_url.trim(),
+          release_notes: draft.app_release.release_notes.trim(),
+          button_label: draft.app_release.button_label?.trim() || 'Update Now',
+          banner_enabled: draft.app_release.banner_enabled !== false,
+          dismissible: draft.app_release.dismissible !== false,
+          banner_style: draft.app_release.banner_style || 'amber',
+        },
       };
       const res = await api.updateAppConfig(cleanPayload);
       setDraft(res.config);
@@ -646,10 +691,25 @@ export function LiveControlPanel({
 
       {/* 5. In-App Update Banner Publisher */}
       <div className="bento-card p-5 space-y-3">
-        <h4 className="font-display text-sm font-bold text-[#1E1414]">5. In-App Version Update Banner</h4>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="font-display text-sm font-bold text-[#1E1414]">5. In-App Version Update Banner</h4>
+          <label className="inline-flex items-center gap-2 text-xs font-bold text-[#1E1414]">
+            <input
+              type="checkbox"
+              checked={draft.app_release.banner_enabled !== false}
+              onChange={(e) =>
+                setDraft((p) => ({
+                  ...p,
+                  app_release: { ...p.app_release, banner_enabled: e.target.checked },
+                }))
+              }
+            />
+            <span>Banner Enabled</span>
+          </label>
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
-            <label className="block text-[11px] font-bold text-[#4A3634] mb-1">Latest Version (e.g. 1.0.18)</label>
+            <label className="block text-[11px] font-bold text-[#4A3634] mb-1">Latest Version (e.g. 1.0.19)</label>
             <input
               type="text"
               value={draft.app_release.latest_version}
@@ -677,6 +737,43 @@ export function LiveControlPanel({
             />
           </div>
         </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-[11px] font-bold text-[#4A3634] mb-1">Button Label</label>
+            <input
+              type="text"
+              value={draft.app_release.button_label || 'Update Now'}
+              onChange={(e) =>
+                setDraft((p) => ({
+                  ...p,
+                  app_release: { ...p.app_release, button_label: e.target.value },
+                }))
+              }
+              className="w-full h-9 rounded-xl border-[1.5px] border-[#1E1414] px-3 text-xs bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-bold text-[#4A3634] mb-1">Banner Style</label>
+            <select
+              value={draft.app_release.banner_style || 'amber'}
+              onChange={(e) =>
+                setDraft((p) => ({
+                  ...p,
+                  app_release: {
+                    ...p.app_release,
+                    banner_style: e.target.value as LiveAppConfig['app_release']['banner_style'],
+                  },
+                }))
+              }
+              className="w-full h-9 rounded-xl border-[1.5px] border-[#1E1414] px-3 text-xs bg-white"
+            >
+              <option value="amber">Warm Amber</option>
+              <option value="maroon">KV Maroon</option>
+              <option value="blue">Sky Blue</option>
+              <option value="dark">Dark Sleek</option>
+            </select>
+          </div>
+        </div>
         <textarea
           rows={2}
           placeholder="What changed in this release?"
@@ -689,20 +786,35 @@ export function LiveControlPanel({
           }
           className="w-full rounded-xl border-[1.5px] border-[#1E1414] px-3 py-2 text-xs bg-white"
         />
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="inline-flex items-center gap-2 text-xs font-bold text-[#1E1414]">
-            <input
-              type="checkbox"
-              checked={draft.app_release.force_update}
-              onChange={(e) =>
-                setDraft((p) => ({
-                  ...p,
-                  app_release: { ...p.app_release, force_update: e.target.checked },
-                }))
-              }
-            />
-            <span>Force Update Banner (cannot dismiss)</span>
-          </label>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-[#1E1414]">
+              <input
+                type="checkbox"
+                checked={draft.app_release.dismissible !== false}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    app_release: { ...p.app_release, dismissible: e.target.checked },
+                  }))
+                }
+              />
+              <span>User Can Dismiss</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-[#1E1414]">
+              <input
+                type="checkbox"
+                checked={draft.app_release.force_update}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    app_release: { ...p.app_release, force_update: e.target.checked },
+                  }))
+                }
+              />
+              <span>Force Update (mandatory)</span>
+            </label>
+          </div>
           <button
             type="button"
             onClick={() => setDraft(DEFAULT_LIVE_APP_CONFIG)}
@@ -711,6 +823,201 @@ export function LiveControlPanel({
             Reset Defaults
           </button>
         </div>
+      </div>
+
+      {/* 6. Notice & Announcement Banners */}
+      <div className="bento-card p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="font-display text-sm font-bold text-[#1E1414]">6. Notice Banners (Images, Links &amp; Alerts)</h4>
+            <p className="text-[11px] text-[#6B5E58]">
+              Publish multiple top banners with optional images, buttons, and links across both Website and App.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={addNoticeBanner}
+            className="bento-pill inline-flex items-center gap-1.5 bg-[#FFF6F1] text-xs font-bold"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Notice Banner</span>
+          </button>
+        </div>
+
+        {(draft.notice_banners || []).length === 0 ? (
+          <p className="text-xs text-[#6B5E58] italic">No notice banners yet. Click “Add Notice Banner” to create one.</p>
+        ) : (
+          <div className="space-y-3">
+            {(draft.notice_banners || []).map((banner) => (
+              <div key={banner.id} className="rounded-2xl border-[1.5px] border-[#1E1414] p-3.5 bg-[#FFFBF7] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-3">
+                    <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1E1414]">
+                      <input
+                        type="checkbox"
+                        checked={banner.enabled}
+                        onChange={(e) =>
+                          setDraft((p) => ({
+                            ...p,
+                            notice_banners: (p.notice_banners || []).map((b) =>
+                              b.id === banner.id ? { ...b, enabled: e.target.checked } : b
+                            ),
+                          }))
+                        }
+                      />
+                      <span>Active</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#4A3634]">
+                      <input
+                        type="checkbox"
+                        checked={banner.dismissible}
+                        onChange={(e) =>
+                          setDraft((p) => ({
+                            ...p,
+                            notice_banners: (p.notice_banners || []).map((b) =>
+                              b.id === banner.id ? { ...b, dismissible: e.target.checked } : b
+                            ),
+                          }))
+                        }
+                      />
+                      <span>Dismissible</span>
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft((p) => ({
+                        ...p,
+                        notice_banners: (p.notice_banners || []).filter((b) => b.id !== banner.id),
+                      }))
+                    }
+                    className="inline-flex items-center gap-1 text-xs font-bold text-red-700"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Remove
+                  </button>
+                </div>
+
+                {banner.image_url ? (
+                  <div className="flex items-center gap-3">
+                    <img
+                      src={resolveApiUrl(banner.image_url)}
+                      alt={banner.title}
+                      className="w-16 h-16 rounded-xl object-cover border-[1.5px] border-[#1E1414] bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((p) => ({
+                          ...p,
+                          notice_banners: (p.notice_banners || []).map((b) =>
+                            b.id === banner.id ? { ...b, image_url: null } : b
+                          ),
+                        }))
+                      }
+                      className="text-[11px] font-bold text-red-700 underline"
+                    >
+                      Remove image
+                    </button>
+                  </div>
+                ) : null}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Notice title"
+                    value={banner.title}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        notice_banners: (p.notice_banners || []).map((b) =>
+                          b.id === banner.id ? { ...b, title: e.target.value } : b
+                        ),
+                      }))
+                    }
+                    className="h-9 rounded-xl border border-[#1E1414] bg-white px-3 text-xs font-semibold"
+                  />
+                  <select
+                    value={banner.tone}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        notice_banners: (p.notice_banners || []).map((b) =>
+                          b.id === banner.id
+                            ? { ...b, tone: e.target.value as NoticeBanner['tone'] }
+                            : b
+                        ),
+                      }))
+                    }
+                    className="h-9 rounded-xl border border-[#1E1414] bg-white px-3 text-xs"
+                  >
+                    <option value="maroon">KV Maroon</option>
+                    <option value="info">Blue Info</option>
+                    <option value="success">Green Success</option>
+                    <option value="warning">Amber Warning</option>
+                    <option value="dark">Dark Highlight</option>
+                  </select>
+                </div>
+
+                <textarea
+                  rows={2}
+                  placeholder="Notice message or details…"
+                  value={banner.message}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      notice_banners: (p.notice_banners || []).map((b) =>
+                        b.id === banner.id ? { ...b, message: e.target.value } : b
+                      ),
+                    }))
+                  }
+                  className="w-full rounded-xl border border-[#1E1414] bg-white px-3 py-2 text-xs"
+                />
+
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    placeholder="Button text (e.g. View Circular)"
+                    value={banner.link_label || ''}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        notice_banners: (p.notice_banners || []).map((b) =>
+                          b.id === banner.id ? { ...b, link_label: e.target.value } : b
+                        ),
+                      }))
+                    }
+                    className="h-8 flex-1 min-w-[140px] rounded-lg border border-[#1E1414] bg-white px-2.5 text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="https://… link URL"
+                    value={banner.link_url || ''}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        notice_banners: (p.notice_banners || []).map((b) =>
+                          b.id === banner.id ? { ...b, link_url: e.target.value } : b
+                        ),
+                      }))
+                    }
+                    className="h-8 flex-1 min-w-[180px] rounded-lg border border-[#1E1414] bg-white px-2.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => triggerUpload(`notice:${banner.id}`)}
+                    className="bento-pill h-8 bg-white text-[11px] font-bold"
+                  >
+                    {uploadingKey === `notice:${banner.id}`
+                      ? 'Uploading…'
+                      : banner.image_url
+                        ? 'Change Image'
+                        : 'Add Image'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </section>
   );

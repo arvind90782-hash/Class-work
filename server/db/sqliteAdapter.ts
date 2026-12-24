@@ -4138,7 +4138,14 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         "INSERT INTO app_meta (key, value, updated_at) VALUES ('live_app_config', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
       )
       .run(JSON.stringify(config), now);
-    this.logAudit(actorId, 'app_config_updated', 'app_config', 'global', null, config);
+    this.logAudit(
+      actorId,
+      'app_config_updated',
+      'app_config',
+      '00000000-0000-0000-0000-000000000001',
+      null,
+      config
+    );
     return config;
   }
 }
