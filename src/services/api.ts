@@ -455,12 +455,17 @@ export const api = {
       return attemptUpload(0);
     };
 
-    const CONCURRENCY = 6;
-    for (let i = 0; i < prep.targets.length; i += CONCURRENCY) {
-      const wave = prep.targets.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        wave.map((t) => uploadSingle(t.signedUrl, input.files[t.index].file, t.index))
-      );
+    const CONCURRENCY = 4;
+    try {
+      for (let i = 0; i < prep.targets.length; i += CONCURRENCY) {
+        const wave = prep.targets.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          wave.map((t) => uploadSingle(t.signedUrl, input.files[t.index].file, t.index))
+        );
+      }
+    } catch (directErr) {
+      console.warn('[upload] Direct storage PUT failed, falling back to chunked server upload:', directErr);
+      return { supported: false };
     }
 
     onProgress(95);
@@ -1054,6 +1059,28 @@ export const api = {
     return requestJson(`/api/admin/scoreboard/${encodeURIComponent(studentId)}`, {
       method: 'PATCH',
       body: JSON.stringify(updates),
+    });
+  },
+
+  getAppConfig(): Promise<{ config: import('../utils/appConfig').LiveAppConfig }> {
+    return requestJson('/api/app-config');
+  },
+
+  updateAppConfig(
+    config: Partial<import('../utils/appConfig').LiveAppConfig>
+  ): Promise<{ config: import('../utils/appConfig').LiveAppConfig }> {
+    return requestJson('/api/admin/app-config', {
+      method: 'PUT',
+      body: JSON.stringify({ config }),
+    });
+  },
+
+  uploadAppConfigImage(file: File): Promise<{ path: string; url: string }> {
+    const fd = new FormData();
+    fd.append('image', file);
+    return requestJson('/api/admin/app-config/upload-image', {
+      method: 'POST',
+      body: fd,
     });
   },
 

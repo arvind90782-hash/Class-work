@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Archive,
@@ -167,9 +168,9 @@ export function PdfStudioModal({
     }
   }
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -480,6 +481,7 @@ export function PdfStudioModal({
           </section>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

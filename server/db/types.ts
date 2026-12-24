@@ -384,4 +384,8 @@ export interface ClassworkRepository {
 
   // Audit Logs
   listAuditLogs(limit?: number, offset?: number): Promise<AuditLogRecord[]>;
+
+  // Live App Config (Remote CMS)
+  getLiveAppConfig?(): Promise<Record<string, unknown> | null>;
+  saveLiveAppConfig?(actorId: string, config: Record<string, unknown>): Promise<Record<string, unknown>>;
 }

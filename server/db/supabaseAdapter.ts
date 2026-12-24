@@ -4480,7 +4480,21 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       for (const r of (scoresRes.data ?? []) as Array<Record<string, unknown>>) {
         scoreMap.set(String(r.student_id), r);
       }
-    } else if (!/student_scores|PGRST205|does not exist|could not find the table/i.test(scoresRes.error.message)) {
+    } else if (/student_scores|PGRST205|does not exist|could not find the table/i.test(scoresRes.error.message)) {
+      // Fallback: read latest saved score overrides from audit_logs when migration 0015 hasn't run yet
+      const { data: scoreLogs } = await this.admin
+        .from('audit_logs')
+        .select('entity_id, new_value, created_at')
+        .eq('action', 'student_score_updated')
+        .order('created_at', { ascending: false })
+        .limit(500);
+      for (const log of (scoreLogs ?? []) as Array<Record<string, unknown>>) {
+        const sid = String(log.entity_id ?? '');
+        if (!sid || scoreMap.has(sid)) continue;
+        const nv = (log.new_value as Record<string, unknown>) || {};
+        scoreMap.set(sid, { ...nv, student_id: sid, updated_at: String(log.created_at ?? '') });
+      }
+    } else {
       throw new Error(scoresRes.error.message);
     }
 
@@ -4576,10 +4590,22 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       .eq('student_id', studentId)
       .maybeSingle();
 
-    if (readErr && /student_scores|PGRST205|does not exist|could not find the table/i.test(readErr.message)) {
-      throw new Error('Scoreboard table is not initialized yet. Run migration 0015_student_scoreboard.sql in Supabase SQL Editor.');
+    const tableMissing = Boolean(
+      readErr && /student_scores|PGRST205|does not exist|could not find the table/i.test(readErr.message)
+    );
+    if (readErr && !tableMissing) throw new Error(readErr.message);
+
+    let prevRow = existing as Record<string, unknown> | null;
+    if (tableMissing) {
+      const { data: prevLogs } = await this.admin
+        .from('audit_logs')
+        .select('new_value')
+        .eq('action', 'student_score_updated')
+        .eq('entity_id', studentId)
+        .order('created_at', { ascending: false })
+        .limit(1);
+      prevRow = (prevLogs?.[0]?.new_value as Record<string, unknown>) ?? null;
     }
-    if (readErr) throw new Error(readErr.message);
 
     const now = new Date().toISOString();
     const payload = {
@@ -4587,26 +4613,30 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       display_alias:
         updates.display_alias !== undefined
           ? updates.display_alias?.trim() || null
-          : existing?.display_alias ?? null,
+          : prevRow?.display_alias ?? null,
       score_points:
         updates.score_points !== undefined
           ? Math.max(0, Math.trunc(updates.score_points))
-          : Number(existing?.score_points ?? 0),
+          : Number(prevRow?.score_points ?? 0),
       badge_title:
         updates.badge_title !== undefined
           ? updates.badge_title?.trim() || null
-          : existing?.badge_title ?? null,
+          : prevRow?.badge_title ?? null,
       admin_note:
         updates.admin_note !== undefined
           ? updates.admin_note?.trim() || null
-          : existing?.admin_note ?? null,
+          : prevRow?.admin_note ?? null,
       updated_by: actorId,
       updated_at: now,
     };
 
-    const { error } = await this.admin.from('student_scores').upsert(payload, { onConflict: 'student_id' });
-    if (error) throw new Error(error.message);
-    await this.logAudit(actorId, 'student_score_updated', 'student_scores', studentId, existing ?? null, payload);
+    if (!tableMissing) {
+      const { error } = await this.admin.from('student_scores').upsert(payload, { onConflict: 'student_id' });
+      if (error && !/student_scores|PGRST205|does not exist|could not find the table/i.test(error.message)) {
+        throw new Error(error.message);
+      }
+    }
+    await this.logAudit(actorId, 'student_score_updated', 'student_scores', studentId, prevRow ?? null, payload);
     const all = await this.listAdminScoreboard();
     const found = all.find((e) => e.student_id === studentId);
     if (!found) throw new Error('Student not found');
@@ -4639,5 +4669,22 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         created_at: String(r.created_at),
       };
     });
+  }
+
+  async getLiveAppConfig(): Promise<Record<string, unknown> | null> {
+    const { data, error } = await this.admin
+      .from('audit_logs')
+      .select('new_value')
+      .eq('action', 'app_config_updated')
+      .eq('entity_type', 'app_config')
+      .order('created_at', { ascending: false })
+      .limit(1);
+    if (error || !data || data.length === 0) return null;
+    return (data[0].new_value as Record<string, unknown>) ?? null;
+  }
+
+  async saveLiveAppConfig(actorId: string, config: Record<string, unknown>): Promise<Record<string, unknown>> {
+    await this.logAudit(actorId, 'app_config_updated', 'app_config', 'global', null, config);
+    return config;
   }
 }

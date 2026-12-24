@@ -4078,4 +4078,24 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       created_at: String(r.created_at),
     }));
   }
+
+  async getLiveAppConfig(): Promise<Record<string, unknown> | null> {
+    const row = this.db.prepare("SELECT value FROM app_meta WHERE key = 'live_app_config'").get() as
+      | { value: string }
+      | undefined;
+    if (!row?.value) return null;
+    try {
+      return JSON.parse(row.value) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+
+  async saveLiveAppConfig(actorId: string, config: Record<string, unknown>): Promise<Record<string, unknown>> {
+    this.db
+      .prepare("INSERT INTO app_meta (key, value) VALUES ('live_app_config', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(JSON.stringify(config));
+    this.logAudit(actorId, 'app_config_updated', 'app_config', 'global', null, config);
+    return config;
+  }
 }

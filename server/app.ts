@@ -7,6 +7,7 @@ import { getTodayIstDate, isValidAcademicDate } from '../src/utils/academicDate.
 import { normalizeRotation } from '../src/utils/notebookRules.ts';
 import { computeNonDestructiveShift } from '../src/utils/pageNumberingEngine.ts';
 import { findSimilarTasks } from '../src/utils/taskIntelligence.ts';
+import { mergeLiveAppConfig } from '../src/utils/appConfig.ts';
 import { ensureBackendServices, getBackendServices } from './db/index.ts';
 import { validateUploadPageMetadata } from './db/submissionPageValidation.ts';
 import type { PrivateStorageService } from './storage.ts';
@@ -72,11 +73,15 @@ const pdfUpload = multer({
   },
 });
 
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = req.headers['x-forwarded-proto'];
+  if (typeof proto === 'string' && proto.split(',')[0].trim() === 'https') return true;
+  return false;
+}
+
 function setSessionCookie(req: Request, res: Response, token: string): void {
-  const isSecure =
-    req.secure ||
-    req.headers['x-forwarded-proto'] === 'https' ||
-    process.env.NODE_ENV === 'production';
+  const isSecure = isHttpsRequest(req);
 
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
@@ -92,23 +97,13 @@ function setSessionCookie(req: Request, res: Response, token: string): void {
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-function clearSessionCookie(req: Request, res: Response): void {
-  const isSecure =
-    req.secure ||
-    req.headers['x-forwarded-proto'] === 'https' ||
-    process.env.NODE_ENV === 'production';
-  const parts = [
-    `${SESSION_COOKIE_NAME}=`,
-    'Path=/',
-    'HttpOnly',
-    'Max-Age=0',
-  ];
-  if (isSecure) {
-    parts.push('Secure', 'SameSite=None', 'Partitioned');
-  } else {
-    parts.push('SameSite=Lax');
-  }
-  res.setHeader('Set-Cookie', parts.join('; '));
+function clearSessionCookie(_req: Request, res: Response): void {
+  const expired = 'Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; HttpOnly';
+  res.setHeader('Set-Cookie', [
+    `${SESSION_COOKIE_NAME}=; ${expired}; SameSite=Lax`,
+    `${SESSION_COOKIE_NAME}=; ${expired}; Secure; SameSite=None`,
+    `${SESSION_COOKIE_NAME}=; ${expired}; Secure; SameSite=None; Partitioned`,
+  ]);
 }
 
 async function resolveAuthUser(req: AuthenticatedRequest): Promise<void> {
@@ -281,14 +276,20 @@ export function createApiApp(): express.Express {
   // --------------------------------------------------------------------------
   // Auth & Session Routes
   // --------------------------------------------------------------------------
+  const withSignedAvatar = async (storage: PrivateStorageService, student: StudentProfile): Promise<StudentProfile> => {
+    if (!student.profile_photo_path) return student;
+    const url = await storage.getSignedUrl('student-avatars', student.profile_photo_path, 3600).catch(() => null);
+    return { ...student, profile_photo_url: url };
+  };
+
   app.get('/api/auth/session', async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const { repo } = getBackendServices();
+      const { repo, storage } = getBackendServices();
       const [cls, infrastructure] = await Promise.all([
         repo.getClassRecord(),
         repo.getInfrastructureStatus(),
       ]);
-      const user = req.authUser ?? null;
+      const user = req.authUser ? await withSignedAvatar(storage, req.authUser) : null;
       const isOwner = user?.role === 'owner' && user.status === 'approved';
 
       res.json({
@@ -407,12 +408,13 @@ export function createApiApp(): express.Express {
         res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid credentials' });
         return;
       }
-      const { repo } = getBackendServices();
-      const user = await repo.authenticateUser(parsed.data.identifier, parsed.data.password);
-      if (!user) {
+      const { repo, storage } = getBackendServices();
+      const rawUser = await repo.authenticateUser(parsed.data.identifier, parsed.data.password);
+      if (!rawUser) {
         res.status(401).json({ error: 'Invalid roll number / email or password.' });
         return;
       }
+      const user = await withSignedAvatar(storage, rawUser);
 
       if (user.role !== 'owner') {
         await notifyAdminsOfActivity({
@@ -2458,8 +2460,9 @@ export function createApiApp(): express.Express {
   // --------------------------------------------------------------------------
   app.get('/api/admin/students', requireOwner, async (_req: AuthenticatedRequest, res: Response) => {
     try {
-      const { repo } = getBackendServices();
-      const students = await repo.listStudents();
+      const { repo, storage } = getBackendServices();
+      const studentsRaw = await repo.listStudents();
+      const students = await Promise.all(studentsRaw.map((st) => withSignedAvatar(storage, st)));
       res.json({ students });
     } catch (err) {
       res.status(500).json({ error: safeApiError(err, 'Failed to list students') });
@@ -2626,6 +2629,82 @@ export function createApiApp(): express.Express {
       res.json({ feedback });
     } catch (err) {
       res.status(400).json({ error: safeApiError(err, 'Failed to update feedback') });
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // Live App Config (No-Code Remote CMS)
+  // --------------------------------------------------------------------------
+  app.get('/api/app-config', async (_req: Request, res: Response) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      const { repo } = getBackendServices();
+      const saved = repo.getLiveAppConfig ? await repo.getLiveAppConfig() : null;
+      const config = mergeLiveAppConfig(saved as Parameters<typeof mergeLiveAppConfig>[0]);
+      res.json({ config });
+    } catch (err) {
+      res.status(500).json({ error: safeApiError(err, 'Failed to load live app config') });
+    }
+  });
+
+  app.get('/api/app-config/media', async (req: Request, res: Response) => {
+    try {
+      const storagePath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+      if (!storagePath || !storagePath.startsWith('cms/') || storagePath.includes('..')) {
+        res.status(400).json({ error: 'Invalid media path' });
+        return;
+      }
+      const { storage } = getBackendServices();
+      const signed = await storage.getSignedUrl('student-avatars', storagePath, 3600);
+      res.setHeader('Cache-Control', 'public, max-age=1800');
+      res.redirect(302, signed);
+    } catch (err) {
+      res.status(404).json({ error: safeApiError(err, 'Media not found') });
+    }
+  });
+
+  app.post(
+    '/api/admin/app-config/upload-image',
+    requireOwner,
+    avatarUpload.single('image'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const file = req.file;
+        if (!file || !validateImageMagicBytes(file.buffer, file.mimetype)) {
+          res.status(400).json({ error: 'Upload a valid JPG, PNG, or WebP image (max 3 MB).' });
+          return;
+        }
+        const { storage } = getBackendServices();
+        const ext = file.mimetype === 'image/png' ? 'png' : file.mimetype === 'image/webp' ? 'webp' : 'jpg';
+        const storagePath = `cms/${crypto.randomUUID()}.${ext}`;
+        await storage.uploadObject('student-avatars', storagePath, file.buffer, file.mimetype);
+        res.json({ path: storagePath, url: `/api/app-config/media?path=${encodeURIComponent(storagePath)}` });
+      } catch (err) {
+        res.status(400).json({ error: safeApiError(err, 'Failed to upload image') });
+      }
+    }
+  );
+
+  app.put('/api/admin/app-config', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      if (!repo.saveLiveAppConfig) {
+        res.status(400).json({ error: 'Live config updates unavailable' });
+        return;
+      }
+      const existing = repo.getLiveAppConfig ? await repo.getLiveAppConfig() : null;
+      const prev = mergeLiveAppConfig(existing as Parameters<typeof mergeLiveAppConfig>[0]);
+      const incoming = (req.body?.config ?? req.body ?? {}) as Record<string, unknown>;
+      const next = mergeLiveAppConfig({
+        ...prev,
+        ...(incoming as Partial<typeof prev>),
+        version: (prev.version || 1) + 1,
+        updated_at: new Date().toISOString(),
+      });
+      await repo.saveLiveAppConfig(req.authUser!.id, next as unknown as Record<string, unknown>);
+      res.json({ config: next });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to save live app config') });
     }
   });
 

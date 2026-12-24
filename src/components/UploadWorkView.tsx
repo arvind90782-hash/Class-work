@@ -362,8 +362,9 @@ export function UploadWorkView({
 
   const activeExistingTask = existingTasks.find((t) => t.id === selectedTaskId) || null;
 
-  async function handleFileSelect(fileList: FileList | null) {
-    if (!fileList || fileList.length === 0) return;
+  async function handleFileSelect(fileList: FileList | File[] | null) {
+    const rawFiles = fileList ? Array.from(fileList) : [];
+    if (rawFiles.length === 0) return;
     setFormError(null);
     setProcessingImages(true);
     const added: UploadQueueItem[] = [];
@@ -371,41 +372,46 @@ export function UploadWorkView({
 
     try {
       const remainingSlots = Math.max(0, 60 - images.length);
-      const filesToProcess = Array.from(fileList).slice(0, remainingSlots);
-      if (fileList.length > remainingSlots) {
+      const filesToProcess = rawFiles.slice(0, remainingSlots);
+      if (rawFiles.length > remainingSlots) {
         errors.push('Maximum 60 notebook pages allowed per submission.');
       }
 
-      for (const file of filesToProcess) {
-        try {
-          if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-            if (file.size <= 0 || file.size > 15 * 1024 * 1024) {
-              throw new Error(`PDF "${file.name}" must be between 1 B and 15 MB.`);
+      const COMPRESS_BATCH = 3;
+      for (let i = 0; i < filesToProcess.length; i += COMPRESS_BATCH) {
+        const chunk = filesToProcess.slice(i, i + COMPRESS_BATCH);
+        const results = await Promise.allSettled(
+          chunk.map(async (file): Promise<UploadQueueItem> => {
+            if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+              if (file.size <= 0 || file.size > 15 * 1024 * 1024) {
+                throw new Error(`PDF "${file.name}" must be between 1 B and 15 MB.`);
+              }
+              const pdfFile =
+                file.type === 'application/pdf'
+                  ? file
+                  : new File([file], file.name, { type: 'application/pdf' });
+              return {
+                id: crypto.randomUUID(),
+                file: pdfFile,
+                previewUrl: URL.createObjectURL(pdfFile),
+                originalName: pdfFile.name,
+                originalSize: pdfFile.size,
+                compressedSize: pdfFile.size,
+                width: 1240,
+                height: 1754,
+                rotation: 0,
+                isPdf: true,
+                notebookPageNumber: null,
+              };
             }
-            const pdfFile =
-              file.type === 'application/pdf'
-                ? file
-                : new File([file], file.name, { type: 'application/pdf' });
-            added.push({
-              id: crypto.randomUUID(),
-              file: pdfFile,
-              previewUrl: URL.createObjectURL(pdfFile),
-              originalName: pdfFile.name,
-              originalSize: pdfFile.size,
-              compressedSize: pdfFile.size,
-              width: 1240,
-              height: 1754,
-              rotation: 0,
-              isPdf: true,
-              notebookPageNumber: null,
-            });
-          } else {
             const prepared = await prepareNotebookImage(file);
-            added.push({ ...prepared, notebookPageNumber: null });
-          }
-        } catch (err) {
-          errors.push(err instanceof Error ? err.message : `Failed to process ${file.name}`);
-        }
+            return { ...prepared, notebookPageNumber: null };
+          })
+        );
+        results.forEach((res, idx) => {
+          if (res.status === 'fulfilled') added.push(res.value);
+          else errors.push(res.reason instanceof Error ? res.reason.message : `Failed to process ${chunk[idx]?.name || 'file'}`);
+        });
       }
 
       if (added.length > 0) {
@@ -1195,8 +1201,9 @@ export function UploadWorkView({
                 accept="image/jpeg,image/png,image/webp"
                 capture="environment"
                 onChange={(e) => {
-                  void handleFileSelect(e.currentTarget.files);
+                  const picked = Array.from(e.currentTarget.files || []);
                   e.currentTarget.value = '';
+                  void handleFileSelect(picked);
                 }}
                 className="sr-only"
               />
@@ -1207,8 +1214,9 @@ export function UploadWorkView({
                 accept="image/jpeg,image/png,image/webp,application/pdf,.pdf"
                 multiple
                 onChange={(e) => {
-                  void handleFileSelect(e.currentTarget.files);
+                  const picked = Array.from(e.currentTarget.files || []);
                   e.currentTarget.value = '';
+                  void handleFileSelect(picked);
                 }}
                 className="sr-only"
               />

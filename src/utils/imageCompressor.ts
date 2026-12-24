@@ -15,11 +15,13 @@ const MAX_INPUT_BYTES = 15 * 1024 * 1024; // 15 MB raw camera file
 const MAX_DIMENSION = 1120; // Crisp A4 notebook handwriting with ultra-fast mobile & web uploads
 
 function inferImageMimeType(file: File): string {
-  if (file.type && ALLOWED_TYPES.has(file.type)) return file.type;
+  if (file.type && ALLOWED_TYPES.has(file.type.toLowerCase())) return file.type.toLowerCase();
   const lower = file.name.toLowerCase();
   if (lower.endsWith('.png')) return 'image/png';
   if (lower.endsWith('.webp')) return 'image/webp';
-  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.jfif')) return 'image/jpeg';
+  // Android gallery content providers sometimes omit both file.type and extension
+  if (!file.type || file.type.startsWith('image/')) return 'image/jpeg';
   return file.type || '';
 }
 

@@ -25,9 +25,10 @@ import coverCmp from '../assets/subjects/cmp.jpg';
 import { api, resolveApiUrl } from '../services/api';
 import { formatAcademicDate, formatIstTimestamp } from '../utils/academicDate';
 import { formatBytes } from '../utils/notebookRules';
-import { DateNavigator, EmptyState } from './ui/CommonUI';
+import { DateNavigator, EmptyState, UserAvatar } from './ui/CommonUI';
 import { NotebookCarousel, type CarouselCardItem } from './ui/NotebookCarousel';
 import { SchoolEmblem } from './ui/SchoolEmblem';
+import { DEFAULT_LIVE_APP_CONFIG, type LiveAppConfig } from '../utils/appConfig';
 
 function getSubjectCoverImage(code: string): string {
   switch (code.toUpperCase()) {
@@ -60,6 +61,7 @@ function readCachedDashboard(date: string): DashboardSummary | null {
 export function DashboardView({
   user,
   selectedDate,
+  appConfig,
   onChangeDate,
   onNavigate,
   onOpenSubjectDaily,
@@ -68,12 +70,14 @@ export function DashboardView({
 }: {
   user: StudentProfile;
   selectedDate: string;
+  appConfig?: LiveAppConfig;
   onChangeDate: (date: string) => void;
   onNavigate: (tab: 'daily' | 'upload' | 'notebook' | 'submissions' | 'admin') => void;
   onOpenSubjectDaily: (subjectId: string) => void;
   onOpenSubjectNotebook: (subjectId: string) => void;
   onOpenTaskInNotebook: (taskId: string) => void;
 }) {
+  const cfg = appConfig ?? DEFAULT_LIVE_APP_CONFIG;
   const isOwner = user.role === 'owner';
   const [summary, setSummary] = useState<DashboardSummary | null>(() => readCachedDashboard(selectedDate));
   const [scoreboard, setScoreboard] = useState<ScoreboardEntry[]>([]);
@@ -140,46 +144,92 @@ export function DashboardView({
       {/* Compact Native App Hero Card — Soft Neobrutalism Bento */}
       <section className="relative rounded-[22px] overflow-hidden bg-[var(--sangrah-primary,#603132)] text-white border-[1.5px] border-[#1E1414] shadow-[3px_3px_0px_#1E1414]">
         <img
-          src={userSchoolHero}
+          src={cfg.hero_banner_url || userSchoolHero}
           alt="Kendriya Vidyalaya New Cantt Prayagraj school entrance facade"
           className="absolute inset-0 w-full h-full object-cover opacity-20 mix-blend-luminosity pointer-events-none"
         />
         <div className="relative p-4 sm:p-5 space-y-3">
           <div className="flex items-start justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
-              <SchoolEmblem size="sm" />
+              <UserAvatar
+                name={user.display_name}
+                photoUrl={user.profile_photo_url ? resolveApiUrl(user.profile_photo_url) : null}
+                size="lg"
+                className="border-white/80 shadow-[2px_2px_0px_rgba(0,0,0,0.35)]"
+              />
               <div className="min-w-0">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-[#D7B56D]">
-                  Class 5E · KV New Cantt
+                  {cfg.brand_subtitle}
                 </p>
                 <h1 className="font-display text-lg sm:text-xl font-bold text-white truncate">
-                  Namaste, {firstName}
+                  {cfg.hero_greeting_prefix} {firstName}
                 </h1>
                 <p className="font-devanagari text-[11px] text-[#F5EAE6]/85">
-                  क्लास का काम, संग्रह के नाम!
+                  {cfg.hero_tagline}
                 </p>
               </div>
             </div>
-            <span className="shrink-0 rounded-full bg-white/15 border border-[#D7B56D]/60 px-2.5 py-0.5 text-[10px] font-bold text-[#D7B56D]">
-              {isOwner ? 'Owner' : `Roll ${user.roll_number}`}
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {cfg.logo_url ? (
+                <img src={cfg.logo_url} alt={cfg.brand_name} className="w-7 h-7 rounded-full object-cover border border-[#D7B56D]" />
+              ) : (
+                <SchoolEmblem size="sm" />
+              )}
+              <span className="hidden sm:inline-flex rounded-full bg-white/15 border border-[#D7B56D]/60 px-2.5 py-0.5 text-[10px] font-bold text-[#D7B56D]">
+                {isOwner ? 'Owner' : `Roll ${user.roll_number}`}
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="bg-[#FFFDF9] text-[#1E1414] rounded-full px-1 py-0.5 border-[1.5px] border-[#1E1414] shadow-[2px_2px_0px_#1E1414]">
+            <div className="bg-[#FFFDF9] text-[#1E1414] rounded-full px-1.5 py-0.5 border-[1.5px] border-[#1E1414] shadow-[2px_2px_0px_#1E1414] max-w-full overflow-x-auto no-scrollbar">
               <DateNavigator date={selectedDate} onChange={onChangeDate} label="Dashboard academic date" />
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('upload')}
-              className="bento-btn min-h-[38px] inline-flex items-center gap-1.5 bg-[#D7B56D] px-4 py-1.5 text-xs text-[#1E1414]"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Upload</span>
-            </button>
+            {cfg.visibility.show_upload_button ? (
+              <button
+                type="button"
+                onClick={() => onNavigate('upload')}
+                className="bento-btn min-h-[38px] inline-flex items-center gap-1.5 bg-[#D7B56D] px-4 py-1.5 text-xs text-[#1E1414]"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{cfg.labels.upload_button}</span>
+              </button>
+            ) : null}
           </div>
         </div>
       </section>
+
+      {/* Live Custom Home Sections / Notices added by Admin */}
+      {cfg.custom_sections.filter((s) => s.enabled).map((sec) => (
+        <section
+          key={sec.id}
+          className="bento-card p-4 flex flex-col sm:flex-row items-start sm:items-center gap-3"
+          style={{ backgroundColor: sec.bg_color || '#FBF6EA' }}
+        >
+          {sec.image_url ? (
+            <img
+              src={sec.image_url}
+              alt={sec.title}
+              className="w-full sm:w-28 h-28 rounded-2xl object-cover border-[1.5px] border-[#1E1414] shrink-0"
+            />
+          ) : null}
+          <div className="min-w-0 flex-1 space-y-1">
+            <h2 className="font-display text-sm sm:text-base font-bold text-[#1E1414]">{sec.title}</h2>
+            <p className="text-xs text-[#4A3634] leading-relaxed">{sec.body}</p>
+            {sec.button_label && sec.button_url ? (
+              <a
+                href={sec.button_url}
+                target={sec.button_url.startsWith('http') ? '_blank' : undefined}
+                rel={sec.button_url.startsWith('http') ? 'noopener noreferrer' : undefined}
+                className="bento-btn mt-1.5 inline-flex items-center gap-1 bg-[var(--sangrah-primary,#603132)] text-white px-3.5 py-1.5 text-xs"
+              >
+                <span>{sec.button_label}</span>
+                <ArrowRight className="w-3 h-3" />
+              </a>
+            ) : null}
+          </div>
+        </section>
+      ))}
 
       {error ? (
         <div role="alert" className="bento-card-soft bg-red-50 px-4 py-3 text-xs font-bold text-red-900">
@@ -315,7 +365,7 @@ export function DashboardView({
                   subj.missingPagesCount > 0 ? ` · ${subj.missingPagesCount} missing` : ''
                 }`,
                 badge: `${subj.finalisedTaskCount} ready`,
-                imageSrc: getSubjectCoverImage(subj.code),
+                imageSrc: cfg.subject_covers[subj.code] || getSubjectCoverImage(subj.code),
                 onSelect: () => onOpenSubjectNotebook(subj.id),
                 onSecondaryAction: () => onOpenSubjectDaily(subj.id),
                 secondaryLabel: 'Daily',
@@ -328,7 +378,7 @@ export function DashboardView({
       </section>
 
       {/* Class 5E Student Scoreboard — Privacy-Safe Public Ranks */}
-      {scoreboard.length > 0 ? (
+      {cfg.visibility.show_scoreboard && scoreboard.length > 0 ? (
         <section aria-labelledby="scoreboard-heading" className="bento-card bg-[#FFFDF9] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -410,6 +460,7 @@ export function DashboardView({
       ) : null}
 
       {/* Compact Campus Upload Card */}
+      {cfg.visibility.show_campus_banner ? (
       <section className="bento-card bg-[#FFFDF9] overflow-hidden flex flex-col sm:flex-row items-stretch">
         <div className="sm:w-44 h-28 sm:h-auto shrink-0 relative bg-[#FAF8F5] border-b-[1.5px] sm:border-b-0 sm:border-r-[1.5px] border-[#1E1414]">
           <img
@@ -437,11 +488,12 @@ export function DashboardView({
               className="bento-btn min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs text-white bg-[#128807]"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Upload Notebook Pages</span>
+              <span>{cfg.labels.campus_banner_button}</span>
             </button>
           </div>
         </div>
       </section>
+      ) : null}
 
       {/* Feed: My Recent Uploads (Students see strictly their OWN uploads) & Published PDFs */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

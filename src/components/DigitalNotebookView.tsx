@@ -1082,15 +1082,17 @@ export function DigitalNotebookView({
   }, [draftSelections]);
 
   // Inline Quick Uploader
-  async function handleQuickFilesSelected(fileList: FileList | null) {
-    if (!fileList || fileList.length === 0) return;
+  async function handleQuickFilesSelected(fileList: FileList | File[] | null) {
+    const rawFiles = fileList ? Array.from(fileList) : [];
+    if (rawFiles.length === 0) return;
     const prepared: PreparedNotebookImage[] = [];
-    for (const f of Array.from(fileList)) {
-      try {
-        prepared.push(await prepareNotebookImage(f));
-      } catch (err) {
-        onToast('error', err instanceof Error ? err.message : `Skipped ${f.name}`);
-      }
+    for (let i = 0; i < rawFiles.length; i += 3) {
+      const chunk = rawFiles.slice(i, i + 3);
+      const res = await Promise.allSettled(chunk.map((f) => prepareNotebookImage(f)));
+      res.forEach((r, idx) => {
+        if (r.status === 'fulfilled') prepared.push(r.value);
+        else onToast('error', r.reason instanceof Error ? r.reason.message : `Skipped ${chunk[idx]?.name || 'file'}`);
+      });
     }
     if (prepared.length > 0) {
       setQuickImages((prev) => [...prev, ...prepared]);
@@ -2113,8 +2115,9 @@ export function DigitalNotebookView({
                   multiple
                   className="hidden"
                   onChange={(e) => {
-                    void handleQuickFilesSelected(e.target.files);
+                    const picked = Array.from(e.target.files || []);
                     e.target.value = '';
+                    void handleQuickFilesSelected(picked);
                   }}
                 />
                 <p className="text-xs text-zinc-600">
@@ -2969,6 +2972,7 @@ export function DigitalNotebookView({
                     <button
                       type="button"
                       onClick={() => setBatchFillOpen(false)}
+                      aria-label="Close Student Uploads modal"
                       className="text-zinc-400 hover:text-zinc-700"
                     >
                       <X className="w-5 h-5" />

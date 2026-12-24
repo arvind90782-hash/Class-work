@@ -24,17 +24,21 @@ import type {
   SubmissionRecord,
   TaskRecord,
 } from '../types/classwork';
-import { api } from '../services/api';
+import { api, resolveApiUrl } from '../services/api';
 import { formatAcademicDate, formatIstTimestamp } from '../utils/academicDate';
+import { DEFAULT_LIVE_APP_CONFIG, type LiveAppConfig } from '../utils/appConfig';
+import { LiveControlPanel } from './LiveControlPanel';
 import { PdfStudioModal } from './PdfStudioModal';
-import { ConfirmDialog, TaskStatusText } from './ui/CommonUI';
+import { ConfirmDialog, TaskStatusText, UserAvatar } from './ui/CommonUI';
 
-type AdminTab = 'students' | 'scoreboard' | 'tasks' | 'moderation' | 'class_subjects' | 'audit';
+type AdminTab = 'students' | 'scoreboard' | 'live_control' | 'tasks' | 'moderation' | 'class_subjects' | 'audit';
 
 export function AdminPanelView({
   user,
   classInfo,
   subjects,
+  appConfig,
+  onConfigSaved,
   onRefreshSession,
   onRefreshSubjects,
   onOpenTaskInNotebook,
@@ -45,6 +49,8 @@ export function AdminPanelView({
     invite_code?: string;
   };
   subjects: SubjectRecord[];
+  appConfig?: LiveAppConfig;
+  onConfigSaved?: (next: LiveAppConfig) => void;
   onRefreshSession: () => Promise<void>;
   onRefreshSubjects: () => Promise<void>;
   onOpenTaskInNotebook: (taskId: string) => void;
@@ -509,6 +515,7 @@ export function AdminPanelView({
           [
             ['students', `Students (${pendingCount} pending)`],
             ['scoreboard', `Scoreboard (${scoreboard.length})`],
+            ['live_control', 'Live Control'],
             ['tasks', `Tasks & Merge (${tasks.length})`],
             ['moderation', `Upload Inbox & Reports (${pendingInboxCount + openReportsCount})`],
             ['class_subjects', 'Class 5 & Subjects'],
@@ -575,7 +582,16 @@ export function AdminPanelView({
                 {students.map((st) => (
                   <tr key={st.id} className="hover:bg-slate-50/50">
                     <td className="py-3 px-4 font-mono text-xs tabular-nums">{st.roll_number.startsWith('REMOVED-') ? 'Removed' : st.roll_number}</td>
-                    <td className="py-3 px-4 font-medium text-[#603132]">{st.display_name}</td>
+                    <td className="py-3 px-4 font-medium text-[#603132]">
+                      <span className="inline-flex items-center gap-2">
+                        <UserAvatar
+                          name={st.display_name}
+                          photoUrl={st.profile_photo_url ? resolveApiUrl(st.profile_photo_url) : null}
+                          size="sm"
+                        />
+                        <span>{st.display_name}</span>
+                      </span>
+                    </td>
                     <td className="py-3 px-4 text-xs text-slate-600">
                       {st.id === user.id
                         ? st.email || 'Private owner email'
@@ -779,8 +795,17 @@ export function AdminPanelView({
                   <tr key={entry.student_id} className="hover:bg-[#FBF9F6]">
                     <td className="py-3 px-4 font-bold text-[#603132] tabular-nums">#{entry.rank}</td>
                     <td className="py-3 px-4">
-                      <p className="font-medium text-slate-800">{entry.display_name}</p>
-                      <p className="text-xs text-slate-500 font-mono">Roll {entry.roll_number}</p>
+                      <div className="flex items-center gap-2">
+                        <UserAvatar
+                          name={entry.display_name}
+                          photoUrl={entry.profile_photo_url ? resolveApiUrl(entry.profile_photo_url) : null}
+                          size="sm"
+                        />
+                        <div>
+                          <p className="font-medium text-slate-800">{entry.display_name}</p>
+                          <p className="text-xs text-slate-500 font-mono">Roll {entry.roll_number}</p>
+                        </div>
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-sm font-medium text-[#603132]">{entry.public_name}</td>
                     <td className="py-3 px-4 text-xs text-slate-600 tabular-nums">
@@ -909,6 +934,16 @@ export function AdminPanelView({
             </form>
           ) : null}
         </section>
+      ) : null}
+
+      {/* TAB 1C: LIVE APP & WEBSITE CONTROL (NO-CODE CMS) */}
+      {!loading && tab === 'live_control' ? (
+        <LiveControlPanel
+          config={appConfig ?? DEFAULT_LIVE_APP_CONFIG}
+          subjects={subjects}
+          onConfigSaved={(next) => onConfigSaved?.(next)}
+          onToast={onToast}
+        />
       ) : null}
 
       {/* TAB 2: TASKS & MERGE DUPLICATES */}

@@ -2258,4 +2258,16 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
   async listAuditLogs(limit: number = 120, offset: number = 0): Promise<AuditLogRecord[]> {
     return this.auditLogs.slice(Math.max(0, offset), Math.max(0, offset) + Math.max(1, limit));
   }
+
+  private liveAppConfig: Record<string, unknown> | null = null;
+
+  async getLiveAppConfig(): Promise<Record<string, unknown> | null> {
+    return this.liveAppConfig ? { ...this.liveAppConfig } : null;
+  }
+
+  async saveLiveAppConfig(actorId: string, config: Record<string, unknown>): Promise<Record<string, unknown>> {
+    this.liveAppConfig = { ...config };
+    this.logAudit(actorId, 'app_config_updated', 'app_config', 'global', null, config);
+    return { ...this.liveAppConfig };
+  }
 }
