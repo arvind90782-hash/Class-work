@@ -20,6 +20,7 @@ import { getTodayIstDate, isValidAcademicDate } from './utils/academicDate';
 import { AuthGate } from './components/AuthGate';
 import { DashboardView } from './components/DashboardView';
 import { ToastContainer, type ToastMessage } from './components/ui/CommonUI';
+import { MobileBottomNav } from './components/ui/MobileBottomNav';
 import { SchoolEmblem } from './components/ui/SchoolEmblem';
 
 const AdminPanelView = lazy(() => import('./components/AdminPanelView').then((m) => ({ default: m.AdminPanelView })));
@@ -131,6 +132,15 @@ export default function App() {
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  useEffect(() => {
+    try {
+      const savedTheme = localStorage.getItem('sangrah_ui_theme') || 'classic';
+      document.documentElement.dataset.theme = savedTheme;
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const navigateToTab = useCallback(
     (
@@ -342,9 +352,9 @@ export default function App() {
   const activeNavLabel = navItems.find((n) => n.id === activeTab)?.label || 'Home';
 
   return (
-    <div className="min-h-screen bg-[#FAF8F5] flex flex-col lg:flex-row">
-      {/* Desktop Left Sidebar — Official KVS Deep Maroon (#603132) & Gold (#D7B56D) */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-[#603132] text-white">
+    <div className="min-h-screen bg-[var(--sangrah-canvas,#FAF8F5)] flex flex-col lg:flex-row">
+      {/* Desktop Left Sidebar — Official KVS Deep Maroon & Gold */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-[var(--sangrah-primary,#603132)] text-white border-r-[1.5px] border-[#1E1414]">
         <div className="kvs-tricolour-rule shrink-0" />
         <div className="px-5 py-4 border-b border-white/12 flex items-center gap-3">
           <SchoolEmblem size="sm" />
@@ -432,17 +442,31 @@ export default function App() {
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setUploadContext({ date: selectedDate });
-              navigateToTab('upload');
-            }}
-            aria-label="Quick upload schoolwork"
-            className="min-h-[36px] px-3 text-xs font-semibold text-white bg-[#603132] rounded-lg whitespace-nowrap shrink-0"
-          >
-            Upload
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isOwner ? (
+              <button
+                type="button"
+                onClick={() => navigateToTab('admin')}
+                className={`min-h-[34px] px-2.5 text-xs font-bold rounded-full border-[1.5px] border-[#1E1414] inline-flex items-center gap-1 shadow-[1.5px_1.5px_0px_#1E1414] ${
+                  activeTab === 'admin' ? 'bg-[#FF9939] text-[#1E1414]' : 'bg-[#D7B56D] text-[#1E1414]'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Admin</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => {
+                setUploadContext({ date: selectedDate });
+                navigateToTab('upload');
+              }}
+              aria-label="Quick upload schoolwork"
+              className="min-h-[36px] px-3 text-xs font-semibold text-white bg-[var(--sangrah-primary,#603132)] rounded-full border-[1.5px] border-[#1E1414] shadow-[1.5px_1.5px_0px_#1E1414] whitespace-nowrap shrink-0"
+            >
+              Upload
+            </button>
+          </div>
         </div>
       </header>
 
@@ -677,48 +701,14 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar (58px -> total sticky height ~110px = 13% of 844px) */}
-      <nav
-        aria-label="Mobile quick navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-[58px] bg-white/95 backdrop-blur-sm border-t border-[#E8E0D5] grid grid-cols-5 items-center"
-      >
-        {(
-          [
-            ['dashboard', 'Home', <LayoutDashboard key="d" className="w-5 h-5" />],
-            ['daily', 'Daily', <CalendarDays key="dy" className="w-5 h-5" />],
-            ['upload', 'Upload', <Upload key="u" className="w-5 h-5" />],
-            ['notebook', 'Notebook', <BookOpen key="n" className="w-5 h-5" />],
-            [
-              isOwner ? 'admin' : 'submissions',
-              isOwner ? 'Admin' : 'All',
-              isOwner ? (
-                <ShieldCheck key="a" className="w-5 h-5" />
-              ) : (
-                <FileStack key="s" className="w-5 h-5" />
-              ),
-            ],
-          ] as Array<[NavTab, string, React.ReactNode]>
-        ).map(([id, label, icon]) => {
-          const active = activeTab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              aria-current={active ? 'page' : undefined}
-              onClick={() => {
-                if (id === 'upload') setUploadContext({ date: selectedDate });
-                navigateToTab(id);
-              }}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
-                active ? 'text-[#603132] font-semibold' : 'text-[#6B5E58]'
-              }`}
-            >
-              {icon}
-              <span>{label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Dribbble 22046507 Animated Mobile Bottom Navigation Bar */}
+      <MobileBottomNav
+        activeTab={activeTab}
+        onSelect={(tab) => {
+          if (tab === 'upload') setUploadContext({ date: selectedDate });
+          navigateToTab(tab);
+        }}
+      />
 
       <ToastContainer
         toasts={toasts}

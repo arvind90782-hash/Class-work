@@ -30,6 +30,14 @@ import type {
   TaskRecord,
 } from '../types/classwork';
 
+export function resolveApiUrl(path: string): string {
+  return path;
+}
+
+export function invalidateApiCache(): void {
+  // web api client uses fresh fetch calls
+}
+
 export async function computeFileSha256(file: Blob): Promise<string | null> {
   try {
     if (typeof crypto === 'undefined' || !crypto.subtle) return null;

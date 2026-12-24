@@ -1,9 +1,33 @@
-import React, { useState } from 'react';
-import { Camera, Check, CheckCircle2, Copy, Eye, EyeOff, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
-import type { AuthSessionResponse } from '../types/classwork';
-import { api } from '../services/api';
+import React, { useRef, useState } from 'react';
+import {
+  Award,
+  Camera,
+  Check,
+  CheckCircle2,
+  Copy,
+  Eye,
+  EyeOff,
+  ImagePlus,
+  KeyRound,
+  LogOut,
+  Palette,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Trophy,
+} from 'lucide-react';
+import type { AuthSessionResponse, ScoreboardEntry } from '../types/classwork';
+import { api, invalidateApiCache, resolveApiUrl } from '../services/api';
 import { formatIstTimestamp } from '../utils/academicDate';
+import { prepareNotebookImage } from '../utils/imageCompressor';
 import { SchoolEmblem } from './ui/SchoolEmblem';
+
+const UI_THEMES: Array<{ id: string; label: string; primary: string; tint: string }> = [
+  { id: 'classic', label: 'KVS Maroon', primary: '#603132', tint: '#FBF6EA' },
+  { id: 'lavender', label: 'Soft Lavender', primary: '#523A78', tint: '#E6E0F8' },
+  { id: 'mint', label: 'Mint Sage', primary: '#1B5E3A', tint: '#D9F2D0' },
+  { id: 'saffron', label: 'Warm Saffron', primary: '#7B341E', tint: '#FFE6C9' },
+];
 
 export function SettingsView({
   session,
@@ -17,6 +41,25 @@ export function SettingsView({
   const user = session.user!;
   const [profile, setProfile] = useState(user);
   const [profilePhoto, setProfilePhoto] = useState<File | null>(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const [myScoreEntry, setMyScoreEntry] = useState<ScoreboardEntry | null>(null);
+  const [activeTheme, setActiveTheme] = useState<string>(() => {
+    try {
+      return localStorage.getItem('sangrah_ui_theme') || 'classic';
+    } catch {
+      return 'classic';
+    }
+  });
+  const [readerPref, setReaderPref] = useState<'flip' | 'continuous'>(() => {
+    try {
+      return localStorage.getItem('sangrah_reader_layout') === 'continuous' ? 'continuous' : 'flip';
+    } catch {
+      return 'flip';
+    }
+  });
+  const [cacheRefreshed, setCacheRefreshed] = useState(false);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const [profileBusy, setProfileBusy] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
@@ -41,8 +84,45 @@ export function SettingsView({
     }).catch((err) => {
       if (active) setProfileError(err instanceof Error ? err.message : 'Unable to load your profile.');
     });
+    api.listScoreboard().then(({ scoreboard }) => {
+      if (!active) return;
+      const mine = scoreboard.find((s) => s.student_id === user.id) ?? null;
+      setMyScoreEntry(mine);
+    }).catch(() => undefined);
     return () => { active = false; };
   }, [user.id]);
+
+  function handleSelectTheme(themeId: string) {
+    setActiveTheme(themeId);
+    try {
+      localStorage.setItem('sangrah_ui_theme', themeId);
+    } catch {
+      // ignore storage errors
+    }
+    document.documentElement.dataset.theme = themeId;
+  }
+
+  function handleSelectReaderPref(mode: 'flip' | 'continuous') {
+    setReaderPref(mode);
+    try {
+      localStorage.setItem('sangrah_reader_layout', mode);
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleClearOfflineCache() {
+    invalidateApiCache();
+    try {
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith('sangrah_dash_v2_')) localStorage.removeItem(k);
+      }
+    } catch {
+      // ignore
+    }
+    setCacheRefreshed(true);
+    setTimeout(() => setCacheRefreshed(false), 2500);
+  }
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
@@ -64,6 +144,19 @@ export function SettingsView({
     }
   }
 
+  async function handlePickedPhoto(rawFile: File | null) {
+    if (!rawFile) return;
+    setProfileError(null);
+    setProfileSuccess(null);
+    try {
+      const prepared = await prepareNotebookImage(rawFile);
+      setProfilePhoto(prepared.file);
+      setPhotoPreviewUrl(prepared.previewUrl);
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'Choose a valid JPG, PNG, or WebP photo.');
+    }
+  }
+
   async function handleUploadProfilePhoto() {
     if (!profilePhoto) return;
     if (profilePhoto.size > 3 * 1024 * 1024) {
@@ -77,6 +170,8 @@ export function SettingsView({
       const { profile: saved } = await api.uploadMyProfilePhoto(profilePhoto);
       setProfile(saved);
       setProfilePhoto(null);
+      setPhotoPreviewUrl(null);
+      invalidateApiCache();
       await onRefreshSession();
       setProfileSuccess('Profile photo updated.');
     } catch (err) {
@@ -182,44 +277,196 @@ export function SettingsView({
         </dl>
       </section>
 
-      <section className="rounded-xl border border-[#E8E0D5] bg-white p-6 space-y-5">
-        <div>
-          <h2 className="text-base font-bold text-[#603132]">My Private Profile</h2>
-          <p className="mt-1 text-xs text-[#6B5E58]">Only you can view and edit this profile. The class owner can view your contact details for class administration.</p>
-        </div>
-        {profileError ? <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{profileError}</div> : null}
-        {profileSuccess ? <div role="status" className="rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-xs text-green-800">{profileSuccess}</div> : null}
-        <div className="flex items-center gap-4">
-          <div className="h-20 w-20 overflow-hidden rounded-full border border-[#E8E0D5] bg-[#F7F1E8] flex items-center justify-center text-2xl font-bold text-[#603132]">
-            {profile.profile_photo_url ? <img src={profile.profile_photo_url} alt="Your profile" className="h-full w-full object-cover" /> : profile.display_name.slice(0, 1).toUpperCase()}
-          </div>
-          <div className="space-y-2">
-            <label htmlFor="profile-photo-file" className="block text-xs font-medium text-slate-700">Profile photo (JPG, PNG, or WebP; max 3 MB)</label>
-            <input id="profile-photo-file" type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => setProfilePhoto(e.target.files?.[0] || null)} className="block max-w-full text-xs" />
-            <button type="button" disabled={!profilePhoto || profileBusy} onClick={handleUploadProfilePhoto} className="min-h-[36px] inline-flex items-center gap-2 rounded-lg bg-[#603132] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50">
-              <Camera className="h-4 w-4" />{profileBusy ? 'Saving…' : 'Upload photo'}
-            </button>
-          </div>
-        </div>
-        <form onSubmit={handleSaveProfile} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <section className="bento-card p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <label htmlFor="profile-display-name" className="block text-xs font-medium text-slate-700">Display name</label>
-            <input id="profile-display-name" required minLength={2} maxLength={80} value={profile.display_name} onChange={(e) => setProfile((p) => ({ ...p, display_name: e.target.value }))} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3 text-sm" />
+            <h2 className="font-display text-base font-bold text-[#1E1414]">My Profile &amp; Photo</h2>
+            <p className="mt-1 text-xs text-[#6B5E58]">
+              Upload a clear portrait from Camera or Gallery. Only you and the admin see private details.
+            </p>
+          </div>
+          {myScoreEntry ? (
+            <div className="inline-flex items-center gap-2 rounded-full border-[1.5px] border-[#1E1414] bg-[#D9F2D0] px-3 py-1 text-xs font-bold text-[#1E1414] shadow-[2px_2px_0px_#1E1414]">
+              <Trophy className="w-3.5 h-3.5 text-[#9A3412]" />
+              <span>Rank #{myScoreEntry.rank} · {myScoreEntry.score_points} pts</span>
+              {myScoreEntry.badge_title ? (
+                <span className="inline-flex items-center gap-0.5 text-[#128807]">
+                  <Award className="w-3 h-3" /> {myScoreEntry.badge_title}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        {profileError ? <div role="alert" className="rounded-xl border-[1.5px] border-red-800 bg-red-50 px-3 py-2 text-xs font-semibold text-red-900">{profileError}</div> : null}
+        {profileSuccess ? <div role="status" className="rounded-xl border-[1.5px] border-[#128807] bg-[#D9F2D0] px-3 py-2 text-xs font-semibold text-[#123E10]">{profileSuccess}</div> : null}
+
+        <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+          <div className="h-22 w-22 overflow-hidden rounded-full border-[1.5px] border-[#1E1414] bg-[#E6E0F8] shadow-[2.5px_2.5px_0px_#1E1414] flex items-center justify-center text-2xl font-bold text-[#1E1414] shrink-0">
+            {photoPreviewUrl || profile.profile_photo_url ? (
+              <img
+                src={photoPreviewUrl || resolveApiUrl(profile.profile_photo_url!)}
+                alt="Your profile"
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              profile.display_name.slice(0, 1).toUpperCase()
+            )}
+          </div>
+          <div className="space-y-2.5 flex-1">
+            <input
+              ref={galleryInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={(e) => void handlePickedPhoto(e.target.files?.[0] || null)}
+              className="hidden"
+            />
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="user"
+              onChange={(e) => void handlePickedPhoto(e.target.files?.[0] || null)}
+              className="hidden"
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => cameraInputRef.current?.click()}
+                className="bento-btn min-h-[38px] inline-flex items-center gap-1.5 bg-[#FBF6EA] text-[#1E1414] px-3.5 py-1.5 text-xs"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                <span>Take Selfie</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => galleryInputRef.current?.click()}
+                className="bento-btn min-h-[38px] inline-flex items-center gap-1.5 bg-[#E6E0F8] text-[#1E1414] px-3.5 py-1.5 text-xs"
+              >
+                <ImagePlus className="h-3.5 w-3.5" />
+                <span>Choose Photo</span>
+              </button>
+              {profilePhoto ? (
+                <button
+                  type="button"
+                  disabled={profileBusy}
+                  onClick={handleUploadProfilePhoto}
+                  className="bento-btn min-h-[38px] inline-flex items-center gap-1.5 bg-[#128807] text-white px-4 py-1.5 text-xs disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>{profileBusy ? 'Saving…' : 'Save New Photo'}</span>
+                </button>
+              ) : null}
+            </div>
+            <p className="text-[11px] text-[#6B5E58]">
+              Photos are compressed automatically for fast saving on mobile.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleSaveProfile} className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+          <div>
+            <label htmlFor="profile-display-name" className="block text-xs font-bold text-[#1E1414]">Display name</label>
+            <input id="profile-display-name" required minLength={2} maxLength={80} value={profile.display_name} onChange={(e) => setProfile((p) => ({ ...p, display_name: e.target.value }))} className="mt-1 w-full min-h-[40px] rounded-xl border-[1.5px] border-[#1E1414] bg-[#FAF8F5] px-3 text-sm font-medium" />
           </div>
           <div>
-            <label htmlFor="profile-contact" className="block text-xs font-medium text-slate-700">Your email or phone (optional)</label>
-            <input id="profile-contact" value={profile.contact || ''} onChange={(e) => setProfile((p) => ({ ...p, contact: e.target.value }))} className="mt-1 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3 text-sm" />
+            <label htmlFor="profile-contact" className="block text-xs font-bold text-[#1E1414]">Your email or phone (optional)</label>
+            <input id="profile-contact" value={profile.contact || ''} onChange={(e) => setProfile((p) => ({ ...p, contact: e.target.value }))} className="mt-1 w-full min-h-[40px] rounded-xl border-[1.5px] border-[#1E1414] bg-[#FAF8F5] px-3 text-sm font-medium" />
           </div>
           {profile.email && !profile.email.endsWith('@class5.classwork.local') ? (
             <div className="sm:col-span-2">
-              <span className="block text-xs font-medium text-slate-700">Sign-in email (private to you)</span>
-              <span className="mt-1 block text-sm text-slate-600 break-all">{profile.email}</span>
+              <span className="block text-xs font-bold text-[#1E1414]">Sign-in email (private to you)</span>
+              <span className="mt-1 block text-sm text-[#4A3634] break-all">{profile.email}</span>
             </div>
           ) : null}
           <div className="sm:col-span-2">
-            <button type="submit" disabled={profileBusy} className="min-h-[40px] rounded-lg bg-[#603132] px-4 py-2 text-xs font-medium text-white disabled:opacity-50">{profileBusy ? 'Saving…' : 'Save profile details'}</button>
+            <button type="submit" disabled={profileBusy} className="bento-btn min-h-[40px] bg-[var(--sangrah-primary,#603132)] px-4 py-2 text-xs text-white disabled:opacity-50">{profileBusy ? 'Saving…' : 'Save profile details'}</button>
           </div>
         </form>
+      </section>
+
+      {/* UI Colour Theme & Student Study Preferences */}
+      <section className="bento-card p-5 sm:p-6 space-y-5">
+        <div className="flex items-start gap-3">
+          <span className="w-9 h-9 rounded-xl bg-[#E6E0F8] border-[1.5px] border-[#1E1414] flex items-center justify-center shrink-0">
+            <Palette className="w-4 h-4 text-[#1E1414]" />
+          </span>
+          <div>
+            <h2 className="font-display text-base font-bold text-[#1E1414]">App Colour Theme &amp; Study Tools</h2>
+            <p className="mt-0.5 text-xs text-[#6B5E58]">
+              Pick your favorite pastel accent color and default notebook reading layout.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {UI_THEMES.map((t) => {
+            const selected = activeTheme === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => handleSelectTheme(t.id)}
+                className={`rounded-2xl border-[1.5px] border-[#1E1414] p-3 text-left transition-all ${
+                  selected ? 'shadow-[3px_3px_0px_#1E1414] -translate-y-0.5' : 'bg-[#FFFDF9] opacity-85 hover:opacity-100'
+                }`}
+                style={{ backgroundColor: t.tint }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="w-5 h-5 rounded-full border-[1.5px] border-[#1E1414]"
+                    style={{ backgroundColor: t.primary }}
+                  />
+                  {selected ? <Check className="w-4 h-4 text-[#1E1414]" /> : null}
+                </div>
+                <p className="mt-2 text-xs font-bold text-[#1E1414]">{t.label}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#1E1414]/15">
+          <div className="rounded-2xl border-[1.5px] border-[#1E1414] bg-[#FAF8F5] p-3.5 space-y-2">
+            <p className="text-xs font-bold text-[#1E1414] flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-[#FF9939]" />
+              <span>Default Notebook Reader View</span>
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleSelectReaderPref('flip')}
+                className={`bento-pill px-3 py-1 text-xs font-bold ${
+                  readerPref === 'flip' ? 'bg-[var(--sangrah-primary,#603132)] text-white' : 'bg-white text-[#1E1414]'
+                }`}
+              >
+                Single Page
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectReaderPref('continuous')}
+                className={`bento-pill px-3 py-1 text-xs font-bold ${
+                  readerPref === 'continuous' ? 'bg-[var(--sangrah-primary,#603132)] text-white' : 'bg-white text-[#1E1414]'
+                }`}
+              >
+                Continuous Scroll
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border-[1.5px] border-[#1E1414] bg-[#FAF8F5] p-3.5 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold text-[#1E1414]">Offline Cache</p>
+              <p className="text-[11px] text-[#6B5E58]">Clear cached cards if pages look old.</p>
+            </div>
+            <button
+              type="button"
+              onClick={handleClearOfflineCache}
+              className="bento-btn min-h-[36px] inline-flex items-center gap-1.5 bg-[#D9F2D0] text-[#1E1414] px-3 py-1.5 text-xs shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{cacheRefreshed ? 'Cleared!' : 'Refresh'}</span>
+            </button>
+          </div>
+        </div>
       </section>
 
       {/* Change Password */}
@@ -400,28 +647,28 @@ export function SettingsView({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs">
-          <div className="rounded-lg border border-[#E8E0D5] bg-[#FAF8F5] p-3.5 space-y-1">
-            <p className="font-semibold text-[#603132]">Private Encrypted Storage</p>
+          <div className="rounded-2xl border border-[#E8E0D5] bg-[#FAF8F5] p-3.5 space-y-1">
+            <p className="font-semibold text-[#603132]">Private Class Storage</p>
             <p className="text-[#6B5E58] leading-relaxed">
-              Notebook photographs and PDF archives use time-limited signed links. No files are accessible publicly.
+              Notebook photos and PDFs stay private inside Class 5E and are never shared publicly.
             </p>
           </div>
-          <div className="rounded-lg border border-[#E8E0D5] bg-[#FAF8F5] p-3.5 space-y-1">
-            <p className="font-semibold text-[#603132]">Minimum Data Collection</p>
+          <div className="rounded-2xl border border-[#E8E0D5] bg-[#FAF8F5] p-3.5 space-y-1">
+            <p className="font-semibold text-[#603132]">Only Essential Details</p>
             <p className="text-[#6B5E58] leading-relaxed">
-              Only student roll numbers and display names are stored. No phone numbers, home addresses, or trackers.
+              Only student names and roll numbers are shown so classmates know whose notebook page they are reading.
             </p>
           </div>
-          <div className="rounded-lg border border-[#E8E0D5] bg-[#FAF8F5] p-3.5 space-y-1">
-            <p className="font-semibold text-[#603132]">Server-Verified Authentication</p>
+          <div className="rounded-2xl border border-[#E8E0D5] bg-[#FAF8F5] p-3.5 space-y-1">
+            <p className="font-semibold text-[#603132]">Approved Classmates Only</p>
             <p className="text-[#6B5E58] leading-relaxed">
-              Accounts use salted scrypt cryptographic hashing. Only approved Class 5E students can enter.
+              Every new student request is checked by the Class 5E owner before notebook pages unlock.
             </p>
           </div>
-          <div className="rounded-lg border border-[#E8E0D5] bg-[#FAF8F5] p-3.5 space-y-1">
+          <div className="rounded-2xl border border-[#E8E0D5] bg-[#FAF8F5] p-3.5 space-y-1">
             <p className="font-semibold text-[#603132]">Independent Student Project</p>
             <p className="text-[#6B5E58] leading-relaxed">
-              Operated independently by Class 5E students of KV New Cantt Prayagraj. Not an official school or KVS portal.
+              Built by Class 5E students of KV New Cantt Prayagraj. Not an official school or KVS portal.
             </p>
           </div>
         </div>

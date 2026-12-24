@@ -102,7 +102,13 @@ export function DigitalNotebookView({
     const m = new URLSearchParams(window.location.search).get('mode');
     return isOwner && m === 'studio' ? 'studio' : 'reader';
   });
-  const [readerLayout, setReaderLayout] = useState<'flip' | 'scroll'>('flip');
+  const [readerLayout, setReaderLayout] = useState<'flip' | 'scroll'>(() => {
+    try {
+      return localStorage.getItem('sangrah_reader_layout') === 'continuous' ? 'scroll' : 'flip';
+    } catch {
+      return 'flip';
+    }
+  });
   const [zoomScale, setZoomScale] = useState<1 | 1.25>(1);
   const [fullScreen, setFullScreen] = useState(false);
 
@@ -336,9 +342,16 @@ export function DigitalNotebookView({
       const details = await Promise.all(
         tasksRes.tasks.map((t) => api.getTaskDetail(t.id).then((r) => r.task).catch(() => null))
       );
+      const studioTasks: TaskRecord[] = [];
       const flat: Array<{ task: TaskRecord; slot: NotebookPageSelectionRecord }> = [];
       for (const detail of details) {
         if (!detail) continue;
+        const hasNotebookSlots = (detail.selections?.length ?? 0) > 0;
+        // Hide unapproved student-created uploads from Work Management until Admin creates or approves them
+        const isUnapprovedStudentUpload =
+          detail.status === 'awaiting_review' && detail.created_by !== user.id && !hasNotebookSlots;
+        if (isUnapprovedStudentUpload) continue;
+        studioTasks.push(detail);
         for (const slot of detail.selections ?? []) {
           flat.push({ task: detail, slot });
         }
@@ -358,9 +371,9 @@ export function DigitalNotebookView({
       }
       setSubjectPages(flat);
       setSubjectPagesDirty(false);
-      setTasks(tasksRes.tasks);
-      if (tasksRes.tasks.length > 0 && !tasksRes.tasks.some((t) => t.id === selectedTaskId)) {
-        setSelectedTaskId(tasksRes.tasks[0].id);
+      setTasks(studioTasks);
+      if (studioTasks.length > 0 && !studioTasks.some((t) => t.id === selectedTaskId)) {
+        setSelectedTaskId(studioTasks[0].id);
       }
       if (flat.length > 0) {
         setActiveStudioSlotId((prev) => (prev && flat.some((p) => p.slot.id === prev) ? prev : flat[0].slot.id));
@@ -425,12 +438,15 @@ export function DigitalNotebookView({
         status: statusFilter || undefined,
         search: search.trim() || undefined,
       });
-      setTasks(res.tasks);
-      setDraftTasks(res.tasks);
+      const visibleTasks = res.tasks.filter(
+        (t) => !(t.status === 'awaiting_review' && t.created_by !== user.id && (t.selected_pages_count ?? 0) === 0)
+      );
+      setTasks(visibleTasks);
+      setDraftTasks(visibleTasks);
       setTasksDirty(false);
-      if (res.tasks.length > 0) {
-        if (!res.tasks.some((t) => t.id === selectedTaskId)) {
-          setSelectedTaskId(res.tasks[0].id);
+      if (visibleTasks.length > 0) {
+        if (!visibleTasks.some((t) => t.id === selectedTaskId)) {
+          setSelectedTaskId(visibleTasks[0].id);
         }
       } else {
         setSelectedTaskId('');
@@ -646,16 +662,14 @@ export function DigitalNotebookView({
   async function openBatchFillPicker() {
     setBatchSelectedPages([]);
     setBatchFillOpen(true);
-    if (importSubmissions.length === 0) {
-      setImportLoading(true);
-      try {
-        const res = await api.listSubmissions({ includeHidden: '0' });
-        setImportSubmissions(res.submissions);
-      } catch (err) {
-        onToast('error', err instanceof Error ? err.message : 'Failed to load uploads');
-      } finally {
-        setImportLoading(false);
-      }
+    setImportLoading(true);
+    try {
+      const res = await api.listSubmissions({ subjectId: selectedSubjectId, includeHidden: '0' });
+      setImportSubmissions(res.submissions);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to load uploads');
+    } finally {
+      setImportLoading(false);
     }
   }
 
@@ -703,19 +717,26 @@ export function DigitalNotebookView({
     if (!selectedSubjectId) return;
     const title = window.prompt('Chapter name (existing chapters with the same name are reused):');
     if (!title || title.trim().length < 2) return;
+    const cleanTitle = title.trim();
     setSavingSlotOrder(true);
     try {
-      const chRes = await api.createChapter(selectedSubjectId, title.trim()).catch(async () => {
+      await api.createChapter(selectedSubjectId, cleanTitle).catch(() => undefined);
+      const existingTask = tasks.find((t) => t.title.trim().toLowerCase() === cleanTitle.toLowerCase());
+      if (!existingTask) {
         const res = await api.createTask({
           subjectId: selectedSubjectId,
           academicDate: quickDate || getTodayIstDate(),
-          title: title.trim(),
-          chapter: title.trim(),
+          title: cleanTitle,
+          chapter: cleanTitle,
           expectedPageCount: 1,
         });
-        return { chapter: { id: res.task.id, title: res.task.title } as ChapterRecord };
-      });
-      onToast('success', `Chapter "${chRes.chapter.title}" ready (no duplicate created).`);
+        setTargetChapterId(res.task.id);
+        setChapterFilterId(res.task.id);
+      } else {
+        setTargetChapterId(existingTask.id);
+        setChapterFilterId(existingTask.id);
+      }
+      onToast('success', `Chapter "${cleanTitle}" ready. Add or import pages anytime.`);
       await Promise.all([loadTasksList(), loadSubjectStudioPages(selectedSubjectId), loadReaderNotebook(selectedSubjectId)]);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to create chapter');
@@ -882,20 +903,27 @@ export function DigitalNotebookView({
 
   async function handleApplyBatchFill() {
     if (batchSelectedPages.length === 0) return;
-    const emptyTargets = subjectPages.filter((p) => !p.slot.selected_page);
-    const fallbackTask = tasks[0] || taskDetail;
+    const chosenTask =
+      tasks.find((t) => t.id === (targetChapterId || chapterFilterId)) || tasks[0] || taskDetail;
+    if (!chosenTask) {
+      onToast('info', 'Create a chapter first with + Add Chapter, then import student pages into it.');
+      return;
+    }
+    const emptyTargets = subjectPages.filter(
+      (p) => !p.slot.selected_page && p.task.id === chosenTask.id
+    );
     setBatchFilling(true);
     try {
       const targets: Array<{ taskId: string; slotNumber: number }> = emptyTargets
         .slice(0, batchSelectedPages.length)
         .map((t) => ({ taskId: t.task.id, slotNumber: t.slot.slot_number }));
 
-      // If more submitted pages were picked than existing empty slots, create new slots for them
+      // Create new slots inside the chosen chapter for remaining selected student photos
       const extraNeeded = batchSelectedPages.length - targets.length;
-      if (extraNeeded > 0 && fallbackTask) {
+      if (extraNeeded > 0) {
         for (let i = 0; i < extraNeeded; i += 1) {
-          const created = await api.addNotebookSlot(fallbackTask.id, 'Added from submitted uploads');
-          targets.push({ taskId: fallbackTask.id, slotNumber: created.selection.slot_number });
+          const created = await api.addNotebookSlot(chosenTask.id, 'Imported from student uploads');
+          targets.push({ taskId: chosenTask.id, slotNumber: created.selection.slot_number });
         }
       }
 
@@ -2237,6 +2265,14 @@ export function DigitalNotebookView({
                     ) : null}
                     <button
                       type="button"
+                      onClick={() => void openBatchFillPicker()}
+                      className="h-7 px-2.5 text-[11px] font-semibold border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-900 rounded-lg inline-flex items-center gap-1"
+                    >
+                      <FolderSearch className="w-3 h-3" />
+                      <span>Student Uploads</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => {
                         setQuickUploadMode(quickUploadMode === 'closed' ? 'new' : 'closed');
                         setQuickImages([]);
@@ -2899,13 +2935,27 @@ export function DigitalNotebookView({
                 <div className="px-5 py-3.5 border-b border-zinc-100 flex items-center justify-between">
                   <div>
                     <h3 className="text-sm font-bold text-zinc-900">
-                      Upload for Missing Pages ({subjectPages.filter((p) => !p.slot.selected_page).length} slots)
+                      Import Student Uploaded Pages
                     </h3>
                     <p className="text-xs text-zinc-500">
-                      Click multiple uploaded pages in order, then assign them all in one step.
+                      Pick a target chapter and click any uploaded student photos in order (no separate approval needed).
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {tasks.length > 0 ? (
+                      <select
+                        aria-label="Target Chapter for Import"
+                        value={targetChapterId || chapterFilterId || tasks[0]?.id || ''}
+                        onChange={(e) => setTargetChapterId(e.target.value)}
+                        className="h-8 px-2.5 text-xs border border-zinc-300 rounded-lg bg-zinc-50 text-zinc-900 max-w-[190px]"
+                      >
+                        {tasks.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            Into: {t.title}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
                     <button
                       type="button"
                       disabled={batchFilling || batchSelectedPages.length === 0}
