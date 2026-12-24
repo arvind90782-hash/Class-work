@@ -206,6 +206,22 @@ function validateSubmissionFileBuffer(file: Express.Multer.File): string | null 
 
 export function createApiApp(): express.Express {
   const app = express();
+  // Support Capacitor Android WebView & configured origins with credentials
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
   // Support Vercel serverless environment where stream is pre-consumed or pre-parsed
   app.use((req: Request, _res: Response, next: NextFunction) => {
     if (
@@ -1037,8 +1053,8 @@ export function createApiApp(): express.Express {
             rotation: normalizeRotation(meta.rotation),
           };
         });
-        for (let start = 0; start < files.length; start += 4) {
-          const batch = files.slice(start, start + 4);
+        for (let start = 0; start < files.length; start += 8) {
+          const batch = files.slice(start, start + 8);
           const results = await Promise.allSettled(batch.map(async (file, offset) => {
             const page = uploadedPages[start + offset];
             await storage.uploadObject(page.storageBucket, page.storagePath, file.buffer, file.mimetype);
@@ -1058,25 +1074,36 @@ export function createApiApp(): express.Express {
 
         if (requestedStatus === 'submitted' && incomingNumbers.length > 0) {
           try {
-            const targetTask = await repo.getTaskDetail(taskId, true);
-            if (targetTask) {
-              const subjectTasks = await repo.listTasks({ subjectId: targetTask.subject_id }, true);
-              const details = await Promise.all(
-                subjectTasks.map((t) => repo.getTaskDetail(t.id, true).catch(() => null))
-              );
-              const existingNumbered: Array<{ id: string; taskId: string; notebook_page_number: number | null }> = [];
-              for (const d of details) {
-                if (!d) continue;
-                for (const sel of d.selections ?? []) {
-                  if (sel.selected_page && sel.notebook_page_number != null) {
-                    existingNumbered.push({
-                      id: sel.id,
-                      taskId: d.id,
-                      notebook_page_number: sel.notebook_page_number,
-                    });
+            const fastRepo = repo as {
+              getTaskSubjectId?: (tid: string) => Promise<string | null>;
+              getSubjectSelectionNumbers?: (sid: string) => Promise<Array<{ id: string; taskId: string; notebook_page_number: number | null }>>;
+            };
+            let existingNumbered: Array<{ id: string; taskId: string; notebook_page_number: number | null }> = [];
+            if (fastRepo.getTaskSubjectId && fastRepo.getSubjectSelectionNumbers) {
+              const sid = await fastRepo.getTaskSubjectId(taskId);
+              if (sid) existingNumbered = await fastRepo.getSubjectSelectionNumbers(sid);
+            } else {
+              const targetTask = await repo.getTaskDetail(taskId, true);
+              if (targetTask) {
+                const subjectTasks = await repo.listTasks({ subjectId: targetTask.subject_id }, true);
+                const details = await Promise.all(
+                  subjectTasks.map((t) => repo.getTaskDetail(t.id, true).catch(() => null))
+                );
+                for (const d of details) {
+                  if (!d) continue;
+                  for (const sel of d.selections ?? []) {
+                    if (sel.selected_page && sel.notebook_page_number != null) {
+                      existingNumbered.push({
+                        id: sel.id,
+                        taskId: d.id,
+                        notebook_page_number: sel.notebook_page_number,
+                      });
+                    }
                   }
                 }
               }
+            }
+            if (existingNumbered.length > 0) {
               const shifts = computeNonDestructiveShift(existingNumbered, incomingNumbers);
               if (shifts.length > 0) {
                 const taskBySel = new Map(existingNumbered.map((e) => [e.id, e.taskId]));
@@ -1186,8 +1213,8 @@ export function createApiApp(): express.Express {
             rotation: normalizeRotation(meta.rotation),
           };
         });
-        for (let start = 0; start < files.length; start += 4) {
-          const batch = files.slice(start, start + 4);
+        for (let start = 0; start < files.length; start += 8) {
+          const batch = files.slice(start, start + 8);
           const results = await Promise.allSettled(batch.map(async (file, offset) => {
             const page = pages[start + offset];
             await storage.uploadObject(page.storageBucket, page.storagePath, file.buffer, file.mimetype);

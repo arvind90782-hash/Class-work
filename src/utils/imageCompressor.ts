@@ -12,7 +12,7 @@ export interface PreparedNotebookImage {
 
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_INPUT_BYTES = 15 * 1024 * 1024; // 15 MB raw camera file
-const MAX_DIMENSION = 1800; // Keeps fine pencil/pen handwriting sharp while staying mobile-RAM safe
+const MAX_DIMENSION = 1120; // Crisp A4 notebook handwriting with ultra-fast mobile & web uploads
 
 function inferImageMimeType(file: File): string {
   if (file.type && ALLOWED_TYPES.has(file.type)) return file.type;
@@ -85,7 +85,7 @@ export async function prepareNotebookImage(file: File): Promise<PreparedNotebook
     const targetH = bitmap ? bitmap.height : (longest > MAX_DIMENSION ? Math.round((natH * MAX_DIMENSION) / longest) : natH);
 
     // If file is already compact and within resolution, preserve original crisp bytes
-    if (longest <= MAX_DIMENSION && normalizedFile.size <= 900 * 1024) {
+    if (longest <= MAX_DIMENSION && normalizedFile.size <= 240 * 1024) {
       bitmap?.close();
       return {
         id: crypto.randomUUID(),
@@ -133,7 +133,7 @@ export async function prepareNotebookImage(file: File): Promise<PreparedNotebook
     }
 
     const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, 'image/jpeg', 0.86)
+      canvas.toBlob(resolve, 'image/jpeg', 0.74)
     );
     // Explicitly free canvas backing store on mobile WebViews
     canvas.width = 0;

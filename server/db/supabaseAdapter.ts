@@ -1893,12 +1893,19 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
         throw error;
       }
     }
-    const { data: contributor } = await this.admin
-      .from('students')
-      .select('display_name, roll_number')
-      .eq('id', input.contributorId)
-      .maybeSingle();
-    const pages: SubmissionPageRecord[] = await Promise.all((insertedPages ?? []).map(async (page) => ({
+    const [{ data: contributor }, signedUrlMap] = await Promise.all([
+      this.admin
+        .from('students')
+        .select('display_name, roll_number')
+        .eq('id', input.contributorId)
+        .maybeSingle(),
+      this.storage.getSignedUrls(
+        'notebook-pages',
+        (insertedPages ?? []).map((p) => String(p.storage_path)),
+        3600
+      ),
+    ]);
+    const pages: SubmissionPageRecord[] = (insertedPages ?? []).map((page) => ({
       id: String(page.id),
       submission_id: String(page.submission_id),
       page_number: Number(page.page_number),
@@ -1919,8 +1926,8 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       rotation: Number(page.rotation ?? 0),
       created_at: String(page.created_at ?? submittedAt),
       updated_at: page.updated_at ? String(page.updated_at) : String(page.created_at ?? submittedAt),
-      signed_url: await this.getSignedUrlIfPresent('notebook-pages', String(page.storage_path)),
-    })));
+      signed_url: signedUrlMap[String(page.storage_path)] ?? '',
+    }));
     return {
       id: String(sub.id),
       task_id: input.taskId,
@@ -2393,71 +2400,115 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     return updated;
   }
 
+  async getTaskSubjectId(taskId: string): Promise<string | null> {
+    const { data } = await this.admin
+      .from('tasks')
+      .select('subject_id')
+      .eq('id', taskId)
+      .maybeSingle();
+    return data?.subject_id ? String(data.subject_id) : null;
+  }
+
+  async getSubjectSelectionNumbers(
+    subjectId: string
+  ): Promise<Array<{ id: string; taskId: string; notebook_page_number: number | null }>> {
+    const { data: taskRows } = await this.admin
+      .from('tasks')
+      .select('id')
+      .eq('subject_id', subjectId)
+      .is('merged_into_task_id', null);
+    const taskIds = (taskRows ?? []).map((t) => String(t.id));
+    if (taskIds.length === 0) return [];
+    const { data: selRows } = await this.admin
+      .from('notebook_page_selections')
+      .select('id, task_id, notebook_page_number, selected_submission_page_id')
+      .in('task_id', taskIds)
+      .not('selected_submission_page_id', 'is', null)
+      .not('notebook_page_number', 'is', null);
+    return (selRows ?? []).map((s) => ({
+      id: String(s.id),
+      taskId: String(s.task_id),
+      notebook_page_number: Number(s.notebook_page_number),
+    }));
+  }
+
   async approveSubmissionByOwner(actorId: string, submissionId: string): Promise<{ taskId: string; finalised: boolean }> {
-    const submission = (await this.listSubmissions({ includeHidden: true }, true)).find((item) => item.id === submissionId);
-    if (!submission) throw new Error('Submission not found');
-    if (submission.is_hidden) throw new Error('Unhide this submission before approving it.');
-    if (!submission.pages.length) {
+    const { data: subRow, error: subErr } = await this.admin
+      .from('submissions')
+      .select('id, task_id, is_hidden, pages:submission_pages(id, page_number, display_position, notebook_page_number, rotation)')
+      .eq('id', submissionId)
+      .maybeSingle();
+    if (subErr) throw new Error(subErr.message);
+    if (!subRow) throw new Error('Submission not found');
+    if (subRow.is_hidden) throw new Error('Unhide this submission before approving it.');
+    const rawPages = (subRow.pages as Array<Record<string, unknown>>) || [];
+    if (!rawPages.length) {
       throw new Error('This submission has no saved page records. Restore its uploaded photos before approving it.');
     }
-
-    const existingDetail = await this.getTaskDetail(submission.task_id, true);
-    const existingSlots = existingDetail?.selections ?? [];
-    const ownPageIds = new Set(submission.pages.map((p) => p.id));
+    const subTaskId = String(subRow.task_id);
+    const [{ data: taskRow }, { data: existingSelRows }] = await Promise.all([
+      this.admin.from('tasks').select('subject_id').eq('id', subTaskId).maybeSingle(),
+      this.admin
+        .from('notebook_page_selections')
+        .select('id, slot_number, selected_submission_page_id')
+        .eq('task_id', subTaskId),
+    ]);
+    const existingSlots = (existingSelRows ?? []).map((s) => ({
+      id: String(s.id),
+      slot_number: Number(s.slot_number),
+      selected_submission_page_id: s.selected_submission_page_id ? String(s.selected_submission_page_id) : null,
+    }));
+    const ownPageIds = new Set(rawPages.map((p) => String(p.id)));
     let maxSlot = existingSlots.reduce((m, s) => Math.max(m, s.slot_number), 0);
 
-    // Find max subject-wide notebook_page_number so newly approved pages never reset to 1
+    // Find max subject-wide notebook_page_number in 1 fast query so newly approved pages never reset to 1
     let maxSubjectPg = 0;
-    if (existingDetail) {
-      const subjectTasks = await this.listTasks({ subjectId: existingDetail.subject_id }, true);
-      const subjectDetails = await Promise.all(
-        subjectTasks.map((st) =>
-          st.id === existingDetail.id ? Promise.resolve(existingDetail) : this.getTaskDetail(st.id, true).catch(() => null)
-        )
-      );
-      for (const d of subjectDetails) {
-        for (const s of d?.selections ?? []) {
-          if (s.selected_page && s.notebook_page_number != null) {
-            maxSubjectPg = Math.max(maxSubjectPg, s.notebook_page_number);
-          }
-        }
+    if (taskRow?.subject_id) {
+      const subjectNums = await this.getSubjectSelectionNumbers(String(taskRow.subject_id));
+      for (const s of subjectNums) {
+        if (s.notebook_page_number != null) maxSubjectPg = Math.max(maxSubjectPg, s.notebook_page_number);
       }
     }
 
-    const orderedPages = [...submission.pages].sort(
-      (a, b) => (a.display_position ?? a.page_number) - (b.display_position ?? b.page_number)
+    const orderedPages = [...rawPages].sort(
+      (a, b) => Number(a.display_position ?? a.page_number) - Number(b.display_position ?? b.page_number)
     );
     const maxTargetSlot = Math.max(maxSlot, orderedPages.length);
-    await this.ensureTaskSlots(submission.task_id, maxTargetSlot);
+    await this.ensureTaskSlots(subTaskId, maxTargetSlot);
 
     for (const page of orderedPages) {
-      const alreadyInSlot = existingSlots.find((s) => s.selected_submission_page_id === page.id);
-      let targetSlotNum = alreadyInSlot?.slot_number ?? page.page_number;
+      const pageId = String(page.id);
+      const alreadyInSlot = existingSlots.find((s) => s.selected_submission_page_id === pageId);
+      let targetSlotNum = alreadyInSlot?.slot_number ?? Number(page.page_number);
       const occupant = existingSlots.find((s) => s.slot_number === targetSlotNum);
       if (occupant && occupant.selected_submission_page_id && !ownPageIds.has(occupant.selected_submission_page_id)) {
         maxSlot += 1;
         targetSlotNum = maxSlot;
       }
-      const sel = await this.selectNotebookPage(actorId, 'owner', submission.task_id, targetSlotNum, {
-        submissionPageId: page.id,
+      const sel = await this.selectNotebookPage(actorId, 'owner', subTaskId, targetSlotNum, {
+        submissionPageId: pageId,
         rotationOverride: Number(page.rotation ?? 0),
         slotStatus: 'selected',
         includeInCompilation: true,
         actionType: 'select',
         reason: `Owner approved submission ${submissionId}`,
       });
-      const targetPgNum = page.notebook_page_number ?? ++maxSubjectPg;
-      await this.updateNotebookSlotNumber(actorId, submission.task_id, sel.id, targetPgNum);
+      const explicitPgNum =
+        page.notebook_page_number !== undefined && page.notebook_page_number !== null
+          ? Number(page.notebook_page_number)
+          : null;
+      const targetPgNum = explicitPgNum ?? ++maxSubjectPg;
+      await this.updateNotebookSlotNumber(actorId, subTaskId, sel.id, targetPgNum);
       maxSubjectPg = Math.max(maxSubjectPg, targetPgNum);
     }
 
-    const detail = await this.getTaskDetail(submission.task_id, true);
+    const detail = await this.getTaskDetail(subTaskId, true);
     const eligibility = checkTaskFinalisationEligibility(detail?.selections ?? []);
     if (eligibility.canFinalise) {
-      await this.finaliseTaskByOwner(actorId, submission.task_id, true);
-      return { taskId: submission.task_id, finalised: true };
+      await this.finaliseTaskByOwner(actorId, subTaskId, true);
+      return { taskId: subTaskId, finalised: true };
     }
-    return { taskId: submission.task_id, finalised: false };
+    return { taskId: subTaskId, finalised: false };
   }
 
   async moderateSubmissionByOwner(

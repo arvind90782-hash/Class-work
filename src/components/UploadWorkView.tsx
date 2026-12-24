@@ -528,7 +528,7 @@ export function UploadWorkView({
         return;
       }
 
-      const BATCH_SIZE = 6;
+      const BATCH_SIZE = 10;
       const firstBatch = images.slice(0, BATCH_SIZE);
       const hasMoreBatches = images.length > BATCH_SIZE;
 

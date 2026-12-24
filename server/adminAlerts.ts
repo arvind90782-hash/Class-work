@@ -118,7 +118,7 @@ export async function notifyAdminsOfActivity(payload: AdminAlertPayload): Promis
 
     await Promise.race([
       Promise.allSettled(jobs),
-      new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+      new Promise<void>((resolve) => setTimeout(resolve, 650)),
     ]);
   } catch {
     // Non-blocking alert: never fail primary request

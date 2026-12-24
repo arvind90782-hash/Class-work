@@ -7,3 +7,4 @@ dist/
 .classwork_data/
 .classwork_storage/
 *.log
+.vercel
