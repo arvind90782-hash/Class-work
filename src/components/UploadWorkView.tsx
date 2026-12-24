@@ -377,7 +377,8 @@ export function UploadWorkView({
         errors.push('Maximum 60 notebook pages allowed per submission.');
       }
 
-      const COMPRESS_BATCH = 3;
+      // Process 1 image at a time so mobile WebView decoders never drop photos with "source image could not be decoded"
+      const COMPRESS_BATCH = 1;
       for (let i = 0; i < filesToProcess.length; i += COMPRESS_BATCH) {
         const chunk = filesToProcess.slice(i, i + COMPRESS_BATCH);
         const results = await Promise.allSettled(
