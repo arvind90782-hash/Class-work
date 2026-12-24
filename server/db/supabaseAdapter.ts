@@ -1822,7 +1822,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const legacy = await this.getLegacyCols();
     const { data: subRow, error: subErr } = await this.admin
       .from('submissions')
-      .select('id, task_id, task:tasks!submissions_task_id_fkey(subject_id), pages:submission_pages(id, original_filename, notebook_page_number, file_hash)')
+      .select('id, task_id, task:tasks!submissions_task_id_fkey(subject_id), pages:submission_pages(*)')
       .eq('id', submissionId)
       .maybeSingle();
     if (subErr || !subRow) throw new Error(subErr?.message || 'Submission not found');
@@ -3073,6 +3073,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   async getSubjectSelectionNumbers(
     subjectId: string
   ): Promise<Array<{ id: string; taskId: string; notebook_page_number: number | null }>> {
+    const legacy = await this.getLegacyCols();
     const { data: taskRows } = await this.admin
       .from('tasks')
       .select('id')
@@ -3080,12 +3081,38 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       .is('merged_into_task_id', null);
     const taskIds = (taskRows ?? []).map((t) => String(t.id));
     if (taskIds.length === 0) return [];
-    const { data: selRows } = await this.admin
+    if (!legacy.selectionNumberCols) {
+      const [{ data: selRows }, { data: clsRow }] = await Promise.all([
+        this.admin
+          .from('notebook_page_selections')
+          .select('id, task_id, slot_number, selected_submission_page_id')
+          .in('task_id', taskIds)
+          .not('selected_submission_page_id', 'is', null),
+        this.admin
+          .from('classes')
+          .select('settings')
+          .order('created_at', { ascending: true })
+          .limit(1)
+          .maybeSingle(),
+      ]);
+      const clsSettings = (clsRow?.settings as Record<string, unknown>) || {};
+      const legacyNums = (clsSettings.page_numbers_by_selection as Record<string, number | null>) || {};
+      return (selRows ?? []).map((s) => ({
+        id: String(s.id),
+        taskId: String(s.task_id),
+        notebook_page_number: legacyNums[String(s.id)] ?? null,
+      }));
+    }
+    let query = this.admin
       .from('notebook_page_selections')
       .select('id, task_id, notebook_page_number, selected_submission_page_id')
       .in('task_id', taskIds)
       .not('selected_submission_page_id', 'is', null)
       .not('notebook_page_number', 'is', null);
+    if (legacy.selectionSubjectCols) {
+      query = query.eq('is_archived', false);
+    }
+    const { data: selRows } = await query;
     return (selRows ?? []).map((s) => ({
       id: String(s.id),
       taskId: String(s.task_id),
