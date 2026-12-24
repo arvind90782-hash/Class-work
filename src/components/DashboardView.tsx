@@ -394,7 +394,7 @@ export function DashboardView({
                 onClick={() => onNavigate('notebook')}
                 className="text-xs font-semibold text-[#603132] hover:underline whitespace-nowrap"
               >
-                PDF Studio
+                Compile PDF
               </button>
             </div>
 

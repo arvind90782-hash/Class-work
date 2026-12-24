@@ -14,7 +14,14 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { SimilarTaskSuggestion, SubjectRecord, SubmissionRecord, TaskRecord } from '../types/classwork';
+import type {
+  ChapterRecord,
+  ReservedPageRecord,
+  SimilarTaskSuggestion,
+  SubjectRecord,
+  SubmissionRecord,
+  TaskRecord,
+} from '../types/classwork';
 import userDashboardUpload from '../assets/images/user_dashboard_upload.webp';
 import { api } from '../services/api';
 import { formatAcademicDate, getTodayIstDate } from '../utils/academicDate';
@@ -145,6 +152,8 @@ export function UploadWorkView({
   );
   const [existingTasks, setExistingTasks] = useState<TaskRecord[]>([]);
   const [selectedTaskId, setSelectedTaskId] = useState(initialTaskId || savedDraft?.selectedTaskId || '');
+  const [chapters, setChapters] = useState<ChapterRecord[]>([]);
+  const [selectedChapterId, setSelectedChapterId] = useState<string>('');
 
   const [academicDate, setAcademicDate] = useState(initialDate || savedDraft?.academicDate || getTodayIstDate());
   const [isUndatedWork, setIsUndatedWork] = useState(savedDraft?.isUndatedWork === '1');
@@ -168,6 +177,9 @@ export function UploadWorkView({
       contributor_name: string;
     }>
   >([]);
+  const [openReservations, setOpenReservations] = useState<ReservedPageRecord[]>([]);
+  const [nextPageNumber, setNextPageNumber] = useState<number>(1);
+  const [archivedNumbers, setArchivedNumbers] = useState<number[]>([]);
 
   const [images, setImages] = useState<UploadQueueItem[]>([]);
   const [queueHydrated, setQueueHydrated] = useState(false);
@@ -255,17 +267,30 @@ export function UploadWorkView({
     };
   }, []);
 
-  // Load reserved notebook page numbers for the selected subject
+  // Load chapters & reserved notebook page numbers for the selected subject
   useEffect(() => {
     if (!subjectId) {
       setReservedPages([]);
+      setOpenReservations([]);
+      setChapters([]);
+      setSelectedChapterId('');
+      setNextPageNumber(1);
+      setArchivedNumbers([]);
       return;
     }
     let active = true;
-    api
-      .getSubjectReservedPages(subjectId)
-      .then((res) => {
-        if (active) setReservedPages(res.reservedPages);
+    Promise.all([
+      api.getSubjectReservedPages(subjectId),
+      api.listChapters(subjectId).catch(() => ({ chapters: [] as ChapterRecord[] })),
+    ])
+      .then(([res, chRes]) => {
+        if (!active) return;
+        setReservedPages(res.reservedPages ?? []);
+        setOpenReservations(res.openReservations ?? []);
+        const maxTaken = (res.reservedPages ?? []).reduce((m, r) => Math.max(m, r.notebook_page_number), 0);
+        setNextPageNumber(res.nextPageNumber ?? maxTaken + 1);
+        setArchivedNumbers(res.archivedNumbers ?? []);
+        setChapters(chRes.chapters ?? []);
       })
       .catch(() => undefined);
     return () => {
@@ -554,13 +579,15 @@ export function UploadWorkView({
         .filter(Boolean)
         .join(' | ');
       const combinedNotes = [notes.trim(), pageLabelsSummary].filter(Boolean).join(' — ');
-      const effectiveChapter = chapter.trim() || (isUndatedWork ? 'Index / Drawing' : '');
+      const chosenChapterObj = chapters.find((c) => c.id === selectedChapterId) ?? null;
+      const effectiveChapter = chosenChapterObj?.title || chapter.trim() || (isUndatedWork ? 'Index / Drawing' : '');
 
       // Fast Direct-to-Storage upload path (bypasses Vercel body limits & double-hop)
       const directResult = await api.fastUploadSubmission(
         {
           taskId: taskMode === 'existing' ? selectedTaskId : undefined,
           subjectId,
+          chapterId: selectedChapterId || null,
           academicDate: effectiveDate,
           title: taskMode === 'new' ? title.trim() : undefined,
           chapter: taskMode === 'new' && effectiveChapter ? effectiveChapter : undefined,
@@ -1045,17 +1072,39 @@ export function UploadWorkView({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
-                  <label htmlFor="task-chapter" className="block text-xs font-medium text-[#4A3E3A]">
-                    Chapter (optional)
+                  <label htmlFor="task-chapter-select" className="block text-xs font-medium text-[#4A3E3A]">
+                    Chapter (reuse or request new)
                   </label>
-                  <input
-                    id="task-chapter"
-                    type="text"
-                    value={chapter}
-                    onChange={(e) => setChapter(e.target.value)}
-                    placeholder="e.g. Ch 4 Fractions"
-                    className="mt-1 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
-                  />
+                  {chapters.length > 0 ? (
+                    <select
+                      id="task-chapter-select"
+                      value={selectedChapterId}
+                      onChange={(e) => {
+                        const cid = e.target.value;
+                        setSelectedChapterId(cid);
+                        const ch = chapters.find((c) => c.id === cid);
+                        if (ch) setChapter(ch.title);
+                      }}
+                      className="mt-1 w-full min-h-[42px] rounded-lg border border-[#E8E0D5] bg-white px-2.5 py-2 text-xs text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                    >
+                      <option value="">+ Request / type new chapter below</option>
+                      {chapters.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.title} ({c.page_count ?? 0} pages)
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
+                  {!selectedChapterId ? (
+                    <input
+                      id="task-chapter"
+                      type="text"
+                      value={chapter}
+                      onChange={(e) => setChapter(e.target.value)}
+                      placeholder="e.g. Ch 4 Fractions"
+                      className="mt-1.5 w-full min-h-[40px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
+                    />
+                  ) : null}
                 </div>
                 <div>
                   <label htmlFor="task-exercise" className="block text-xs font-medium text-[#4A3E3A]">
@@ -1201,10 +1250,28 @@ export function UploadWorkView({
             </div>
           ) : (
             <div className="space-y-3">
+              {openReservations.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                  <span className="font-semibold">Reserved missing pages in this notebook:</span>
+                  {openReservations.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => {
+                        const first = images[0];
+                        if (first) updateNotebookPageNumber(first.id, String(r.notebook_page_number));
+                      }}
+                      className="px-2 py-0.5 rounded-md bg-white border border-amber-300 font-mono text-[11px] font-semibold hover:bg-amber-100"
+                    >
+                      Pg #{r.notebook_page_number}{r.label ? ` (${r.label})` : ''}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               {images.length > 1 ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E8E0D5] bg-[#FBF6EA] px-3.5 py-2.5">
                   <p className="text-xs text-[#603132]">
-                    Set <strong>Page No.</strong> on Display #1 (e.g. 15) and click to auto-number the rest sequentially:
+                    Set <strong>Page No.</strong> on Display #1 (next continuous: #{nextPageNumber}) and auto-number sequentially:
                   </p>
                   <button
                     type="button"
@@ -1212,8 +1279,7 @@ export function UploadWorkView({
                     className="h-8 px-3 rounded-lg bg-[#603132] text-white text-xs font-semibold hover:bg-[#4A2526] whitespace-nowrap"
                   >
                     {(() => {
-                      const nextAvail = reservedPages.reduce((m, r) => Math.max(m, r.notebook_page_number), 0) + 1;
-                      const start = images[0]?.notebookPageNumber && images[0].notebookPageNumber >= 1 ? images[0].notebookPageNumber : nextAvail;
+                      const start = images[0]?.notebookPageNumber && images[0].notebookPageNumber >= 1 ? images[0].notebookPageNumber : nextPageNumber;
                       return `Auto-Fill Page Nos. (${start}–${start + images.length - 1})`;
                     })()}
                   </button>
@@ -1276,16 +1342,30 @@ export function UploadWorkView({
                   />
 
                   {(() => {
-                    const reserved = img.notebookPageNumber
-                      ? reservedPages.find((r) => r.notebook_page_number === img.notebookPageNumber)
-                      : undefined;
-                    if (!reserved) return null;
+                    const num = img.notebookPageNumber;
+                    if (!num) return null;
+                    const resMatch = openReservations.find((r) => r.notebook_page_number === num);
+                    if (resMatch) {
+                      return (
+                        <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-2 text-[11px] text-emerald-900 leading-snug">
+                          Fulfills reserved missing page <strong>#{num}</strong>
+                          {resMatch.label ? ` (${resMatch.label})` : ''}.
+                        </div>
+                      );
+                    }
+                    if (archivedNumbers.includes(num)) {
+                      return (
+                        <div className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-2 text-[11px] text-red-900 leading-snug">
+                          <strong>Page #{num}</strong> was previously archived and cannot be reused. Pick another page number (next free: #{nextPageNumber}).
+                        </div>
+                      );
+                    }
+                    const existing = reservedPages.find((r) => r.notebook_page_number === num);
+                    if (!existing) return null;
                     return (
                       <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900 leading-snug">
-                        <strong>Page #{reserved.notebook_page_number}</strong> is reserved by{' '}
-                        <strong>&ldquo;{reserved.task_title}&rdquo;</strong> ({formatAcademicDate(reserved.academic_date)} ·{' '}
-                        {reserved.contributor_name}). Uploading here will place this page at #{reserved.notebook_page_number}{' '}
-                        and automatically shift existing pages forward without deleting any page.
+                        <strong>Page #{existing.notebook_page_number}</strong> already exists in{' '}
+                        <strong>&ldquo;{existing.task_title}&rdquo;</strong>. Admin will be alerted to review or shift on approval.
                       </div>
                     );
                   })()}
@@ -1416,7 +1496,7 @@ export function UploadWorkView({
                   ? 'Submitting Work...'
                   : activeSubmissionId
                     ? 'Submit Updated Work'
-                    : 'Submit Notebook Work'}
+                    : 'Submit for Review'}
               </span>
             </button>
           </div>

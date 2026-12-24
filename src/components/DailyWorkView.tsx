@@ -390,7 +390,7 @@ export function DailyWorkView({
                                           className="max-h-full max-w-full object-contain"
                                         />
                                       ) : (
-                                        <span className="text-[10px] text-slate-400 px-1 text-center">Missing</span>
+                                        <span className="text-[10px] text-slate-400 px-1 text-center">Page Not Uploaded</span>
                                       )}
                                     </div>
                                     <p className="mt-1 text-[11px] text-slate-500 tabular-nums text-center">

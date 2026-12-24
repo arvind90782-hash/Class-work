@@ -181,7 +181,7 @@ export function PdfStudioModal({
         <div className="px-6 py-4 bg-white border-b border-[#E8E0D5] flex items-center justify-between gap-4">
           <div>
             <h2 id="pdf-studio-title" className="text-lg font-semibold text-[#603132]">
-              A4 PDF Studio &amp; Versioned Archive
+              Compile &amp; Publish A4 Notebook PDF
             </h2>
             <p className="text-xs text-slate-500">
               Compiles only pages explicitly selected in the Digital Notebook — preserving original aspect ratios for portrait &amp; landscape photos.

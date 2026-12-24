@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type {
   AccountStatus,
   AuditLogRecord,
+  ChapterRecord,
   ClassRecord,
   DashboardSummary,
   FeedbackCategory,
@@ -18,20 +19,32 @@ import type {
   ReportCategory,
   ReportRecord,
   ReportStatus,
+  ReservedPageRecord,
   StudentProfile,
+  SubjectNotebookData,
+  SubjectNotebookPageItem,
   SubjectRecord,
+  SubmissionDuplicateReport,
   SubmissionLifecycleStatus,
   SubmissionPageRecord,
   SubmissionRecord,
   TaskRecord,
   TaskStatus,
   UserRole,
-} from '../../src/types/classwork.ts';
+} from '../../src/types/classwork';
 import { formatIstTimestamp, getTodayIstDate } from '../../src/utils/academicDate.ts';
 import { getConfiguredFirebaseProjectId } from '../firebaseAuth.ts';
 import { hashPassword, verifyPassword } from '../security.ts';
 import type { PrivateStorageService } from '../storage.ts';
-import { reorderDisplayPositions, validateLifecycleTransition } from '../../src/utils/pageNumberingEngine.ts';
+import {
+  allocateSubjectPageNumber,
+  chapterTitleKey,
+  computeNonDestructiveShift,
+  findExactFileDuplicates,
+  normalizeChapterTitle,
+  reorderDisplayPositions,
+  validateLifecycleTransition,
+} from '../../src/utils/pageNumberingEngine.ts';
 import type {
   ClassworkRepository,
   CreateSubmissionInput,
@@ -83,6 +96,8 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
   private feedbacks = new Map<string, FeedbackRecord>();
   private taskOrderBySubject = new Map<string, string[]>();
   private pageOrderBySubject = new Map<string, string[]>();
+  private chapters = new Map<string, ChapterRecord>();
+  private reservedPages = new Map<string, ReservedPageRecord>();
   private pdfArchives = new Map<string, PdfArchiveRecord>();
   private auditLogs: AuditLogRecord[] = [];
 
@@ -648,11 +663,343 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     };
   }
 
+  async listChapters(subjectId?: string): Promise<ChapterRecord[]> {
+    const pages = Array.from(this.notebookSelections.values()).filter(
+      (s) => !s.is_archived && s.selected_submission_page_id
+    );
+    return Array.from(this.chapters.values())
+      .filter((c) => !c.is_archived && (!subjectId || c.subject_id === subjectId))
+      .sort((a, b) => a.display_order - b.display_order || a.created_at.localeCompare(b.created_at))
+      .map((c) => ({
+        ...c,
+        page_count: pages.filter((p) => p.chapter_id === c.id).length,
+      }));
+  }
+
+  async ensureChapter(actorId: string, subjectId: string, title: string): Promise<ChapterRecord> {
+    const subj = this.subjects.get(subjectId);
+    if (!subj) throw new Error('Selected subject does not exist.');
+    const clean = normalizeChapterTitle(title);
+    if (!clean) throw new Error('Chapter title is required.');
+    const key = chapterTitleKey(clean);
+    const existing = Array.from(this.chapters.values()).find(
+      (c) => c.subject_id === subjectId && !c.is_archived && c.normalized_title === key
+    );
+    if (existing) return { ...existing };
+    const maxOrder = Array.from(this.chapters.values())
+      .filter((c) => c.subject_id === subjectId && !c.is_archived)
+      .reduce((m, c) => Math.max(m, c.display_order), 0);
+    const now = new Date().toISOString();
+    const ch: ChapterRecord = {
+      id: crypto.randomUUID(),
+      class_id: this.classRecord.id,
+      subject_id: subjectId,
+      title: clean,
+      normalized_title: key,
+      display_order: maxOrder + 1,
+      is_archived: false,
+      created_by: actorId,
+      created_at: now,
+      updated_at: now,
+    };
+    this.chapters.set(ch.id, ch);
+    return { ...ch };
+  }
+
+  async updateChapterByOwner(
+    actorId: string,
+    chapterId: string,
+    updates: { title?: string; display_order?: number; is_archived?: boolean }
+  ): Promise<ChapterRecord> {
+    const ch = this.chapters.get(chapterId);
+    if (!ch) throw new Error('Chapter not found');
+    const now = new Date().toISOString();
+    if (updates.title !== undefined) {
+      const clean = normalizeChapterTitle(updates.title);
+      if (clean.length < 1) throw new Error('Chapter title cannot be empty');
+      const key = chapterTitleKey(clean);
+      const dup = Array.from(this.chapters.values()).find(
+        (c) => c.id !== chapterId && c.subject_id === ch.subject_id && !c.is_archived && c.normalized_title === key
+      );
+      if (dup) throw new Error(`Chapter "${clean}" already exists in this subject.`);
+      ch.title = clean;
+      ch.normalized_title = key;
+    }
+    if (updates.display_order !== undefined) ch.display_order = updates.display_order;
+    if (updates.is_archived !== undefined) ch.is_archived = updates.is_archived;
+    ch.updated_at = now;
+    this.logAudit(actorId, 'chapter_updated', 'chapters', chapterId, null, updates as Record<string, unknown>);
+    return { ...ch };
+  }
+
+  async reorderSubjectChaptersByOwner(
+    actorId: string,
+    subjectId: string,
+    orderedChapterIds: string[]
+  ): Promise<ChapterRecord[]> {
+    const now = new Date().toISOString();
+    orderedChapterIds.forEach((id, idx) => {
+      const ch = this.chapters.get(id);
+      if (ch && ch.subject_id === subjectId && !ch.is_archived) {
+        ch.display_order = idx + 1;
+        ch.updated_at = now;
+      }
+    });
+    this.logAudit(actorId, 'subject_chapters_reordered', 'subjects', subjectId, null, { orderedChapterIds });
+    return this.listChapters(subjectId);
+  }
+
+  async listReservedPages(subjectId?: string): Promise<ReservedPageRecord[]> {
+    return Array.from(this.reservedPages.values())
+      .filter((r) => r.status === 'reserved' && (!subjectId || r.subject_id === subjectId))
+      .sort((a, b) => a.notebook_page_number - b.notebook_page_number);
+  }
+
+  async reserveNotebookPageNumber(
+    actorId: string,
+    input: { subjectId: string; chapterId?: string | null; notebookPageNumber: number; label?: string | null }
+  ): Promise<ReservedPageRecord> {
+    if (!this.subjects.get(input.subjectId)) throw new Error('Subject not found');
+    const num = Math.trunc(input.notebookPageNumber);
+    if (!Number.isInteger(num) || num < 1 || num > 9999) {
+      throw new Error('Page number must be between 1 and 9999.');
+    }
+    if (input.chapterId) {
+      const ch = this.chapters.get(input.chapterId);
+      if (!ch || ch.subject_id !== input.subjectId) throw new Error('Chapter does not belong to selected subject.');
+    }
+    const subjectSelections = Array.from(this.notebookSelections.values()).filter(
+      (s) => (s.subject_id ?? this.tasks.get(s.task_id)?.subject_id) === input.subjectId
+    );
+    if (subjectSelections.some((s) => !s.is_archived && s.selected_submission_page_id && s.notebook_page_number === num)) {
+      throw new Error(`Page #${num} is already published in this subject notebook.`);
+    }
+    if (subjectSelections.some((s) => s.is_archived && s.notebook_page_number === num)) {
+      throw new Error(`Page #${num} was previously archived/deleted and cannot be reused.`);
+    }
+    const alreadyReserved = Array.from(this.reservedPages.values()).find(
+      (r) => r.subject_id === input.subjectId && r.status === 'reserved' && r.notebook_page_number === num
+    );
+    if (alreadyReserved) throw new Error(`Page #${num} is already reserved.`);
+
+    const rec: ReservedPageRecord = {
+      id: crypto.randomUUID(),
+      class_id: this.classRecord.id,
+      subject_id: input.subjectId,
+      chapter_id: input.chapterId ?? null,
+      notebook_page_number: num,
+      status: 'reserved',
+      label: input.label?.trim() || null,
+      reserved_by: actorId,
+      fulfilled_selection_id: null,
+      created_at: new Date().toISOString(),
+      fulfilled_at: null,
+    };
+    this.reservedPages.set(rec.id, rec);
+    this.logAudit(actorId, 'notebook_page_reserved', 'reserved_page_numbers', rec.id, null, {
+      subject_id: input.subjectId,
+      notebook_page_number: num,
+    });
+    return { ...rec };
+  }
+
+  async cancelReservedPageNumber(actorId: string, reservationId: string): Promise<void> {
+    const rec = this.reservedPages.get(reservationId);
+    if (!rec) throw new Error('Reservation not found');
+    rec.status = 'cancelled';
+    this.logAudit(actorId, 'notebook_page_reservation_cancelled', 'reserved_page_numbers', reservationId, null, {
+      notebook_page_number: rec.notebook_page_number,
+    });
+  }
+
+  async getSubmissionDuplicateReport(submissionId: string): Promise<SubmissionDuplicateReport> {
+    const sub = this.submissions.get(submissionId);
+    if (!sub) throw new Error('Submission not found');
+    const task = this.tasks.get(sub.task_id);
+    const subjectId = task?.subject_id;
+
+    const otherPages = Array.from(this.submissionPages.values())
+      .filter((p) => p.submission_id !== submissionId)
+      .map((p) => {
+        const s = this.submissions.get(p.submission_id);
+        return { ...p, contributor_name: s?.contributor_name || 'Student' };
+      });
+    const exactFileMatches = findExactFileDuplicates(sub.pages, otherPages);
+
+    const activeSelections = Array.from(this.notebookSelections.values()).filter(
+      (s) =>
+        !s.is_archived &&
+        s.selected_submission_page_id &&
+        (s.subject_id ?? this.tasks.get(s.task_id)?.subject_id) === subjectId
+    );
+    const reservedList = subjectId ? await this.listReservedPages(subjectId) : [];
+
+    const pageNumberConflicts: SubmissionDuplicateReport['pageNumberConflicts'] = [];
+    const reservedNumberMatches: SubmissionDuplicateReport['reservedNumberMatches'] = [];
+    for (const p of sub.pages) {
+      if (p.notebook_page_number == null) continue;
+      const hit = activeSelections.find((s) => s.notebook_page_number === p.notebook_page_number);
+      if (hit) {
+        const ch = hit.chapter_id ? this.chapters.get(hit.chapter_id) : null;
+        pageNumberConflicts.push({
+          pageId: p.id,
+          requestedNumber: p.notebook_page_number,
+          existingSelectionId: hit.id,
+          existingChapterTitle: ch?.title ?? this.tasks.get(hit.task_id)?.title ?? null,
+        });
+      }
+      const resHit = reservedList.find((r) => r.notebook_page_number === p.notebook_page_number);
+      if (resHit) {
+        reservedNumberMatches.push({
+          pageId: p.id,
+          notebookPageNumber: p.notebook_page_number,
+          reservationId: resHit.id,
+          label: resHit.label,
+        });
+      }
+    }
+    return { exactFileMatches, pageNumberConflicts, reservedNumberMatches };
+  }
+
+  async getSubjectNotebookTree(subjectId: string, _isOwner: boolean): Promise<SubjectNotebookData> {
+    const subject = this.subjects.get(subjectId);
+    if (!subject) throw new Error('Subject not found');
+    const chapters = await this.listChapters(subjectId);
+    const chapterMap = new Map(chapters.map((c) => [c.id, c]));
+    const reservedPages = await this.listReservedPages(subjectId);
+    const selections = Array.from(this.notebookSelections.values())
+      .filter(
+        (s) =>
+          !s.is_archived &&
+          s.selected_submission_page_id &&
+          (s.subject_id ?? this.tasks.get(s.task_id)?.subject_id) === subjectId
+      );
+    const archivedNumbers = Array.from(
+      new Set(
+        Array.from(this.notebookSelections.values())
+          .filter(
+            (s) =>
+              s.is_archived &&
+              s.notebook_page_number != null &&
+              (s.subject_id ?? this.tasks.get(s.task_id)?.subject_id) === subjectId
+          )
+          .map((s) => s.notebook_page_number as number)
+      )
+    );
+
+    const savedOrder = this.pageOrderBySubject.get(subjectId) ?? [];
+    const orderIdx = new Map(savedOrder.map((id, idx) => [id, idx]));
+
+    const pages: SubjectNotebookPageItem[] = selections
+      .sort((a, b) => {
+        const oa = orderIdx.get(a.id);
+        const ob = orderIdx.get(b.id);
+        if (oa !== undefined && ob !== undefined) return oa - ob;
+        if (oa !== undefined) return -1;
+        if (ob !== undefined) return 1;
+        return (a.display_order ?? a.slot_number) - (b.display_order ?? b.slot_number);
+      })
+      .map((s, idx) => {
+        const task = this.tasks.get(s.task_id);
+        const chId = s.chapter_id ?? task?.chapter_id ?? null;
+        const ch = chId ? chapterMap.get(chId) : null;
+        const subPage = s.selected_submission_page_id ? this.submissionPages.get(s.selected_submission_page_id) || null : null;
+        return {
+          selection_id: s.id,
+          task_id: s.task_id,
+          subject_id: subjectId,
+          chapter_id: chId,
+          chapter_title: ch?.title || task?.chapter || task?.title || 'General Notebook',
+          display_order: s.display_order ?? idx + 1,
+          notebook_page_number: s.notebook_page_number,
+          slot_number: s.slot_number,
+          slot_status: s.slot_status,
+          include_in_compilation: s.include_in_compilation,
+          is_archived: Boolean(s.is_archived),
+          rotation: s.rotation_override,
+          note: s.note,
+          version: s.version,
+          selected_submission_page_id: s.selected_submission_page_id,
+          academic_date: task?.academic_date || '',
+          task_title: task?.title || '',
+          page: subPage ? { ...subPage } : null,
+          alternatives: s.alternatives ?? [],
+          version_history: s.version_history ?? [],
+        };
+      });
+
+    const maxEver = Math.max(
+      0,
+      ...pages.map((p) => p.notebook_page_number ?? 0),
+      ...archivedNumbers,
+      ...reservedPages.map((r) => r.notebook_page_number)
+    );
+    return {
+      subject: { ...subject },
+      chapters,
+      pages,
+      reservedPages,
+      nextPageNumber: maxEver + 1,
+      archivedNumbers,
+    };
+  }
+
+  async moveNotebookPageToChapter(
+    actorId: string,
+    selectionId: string,
+    targetChapterId: string
+  ): Promise<NotebookPageSelectionRecord> {
+    const slot = this.notebookSelections.get(selectionId);
+    if (!slot || slot.is_archived) throw new Error('Notebook page not found');
+    const targetChapter = this.chapters.get(targetChapterId);
+    if (!targetChapter || targetChapter.is_archived) throw new Error('Target chapter not found');
+    const currentSubjectId = slot.subject_id ?? this.tasks.get(slot.task_id)?.subject_id;
+    if (currentSubjectId && targetChapter.subject_id !== currentSubjectId) {
+      throw new Error('Cannot move a page to a chapter in another subject.');
+    }
+    const prevChapterId = slot.chapter_id ?? null;
+    slot.chapter_id = targetChapterId;
+    slot.version = (slot.version || 1) + 1;
+    slot.updated_at = new Date().toISOString();
+    // Strictly preserve slot.notebook_page_number!
+    this.logAudit(actorId, 'notebook_page_moved_chapter', 'notebook_page_selections', selectionId,
+      { chapter_id: prevChapterId, notebook_page_number: slot.notebook_page_number },
+      { chapter_id: targetChapterId, notebook_page_number: slot.notebook_page_number });
+    return { ...slot };
+  }
+
+  async archiveNotebookPage(actorId: string, selectionId: string, archived: boolean, reason?: string): Promise<void> {
+    const slot = this.notebookSelections.get(selectionId);
+    if (!slot) throw new Error('Notebook page not found');
+    slot.is_archived = archived;
+    slot.include_in_compilation = !archived;
+    slot.version = (slot.version || 1) + 1;
+    slot.updated_at = new Date().toISOString();
+    this.logAudit(actorId, archived ? 'notebook_page_archived' : 'notebook_page_restored', 'notebook_page_selections', selectionId, null, {
+      notebook_page_number: slot.notebook_page_number,
+      is_archived: archived,
+    }, reason);
+  }
+
   async createTask(input: CreateTaskInput): Promise<TaskRecord> {
     const taskId = crypto.randomUUID();
     const now = new Date().toISOString();
     const subj = this.subjects.get(input.subjectId);
     const creator = this.students.get(input.createdBy);
+
+    let resolvedChapter: ChapterRecord | null = null;
+    if (input.chapterId) {
+      const found = this.chapters.get(input.chapterId);
+      if (!found || found.subject_id !== input.subjectId || found.is_archived) {
+        throw new Error('Selected chapter does not belong to this subject.');
+      }
+      resolvedChapter = found;
+    } else {
+      const chapterLabel = normalizeChapterTitle(input.chapter || input.title);
+      if (chapterLabel) {
+        resolvedChapter = await this.ensureChapter(input.createdBy, input.subjectId, chapterLabel);
+      }
+    }
 
     const task: TaskRecord = {
       id: taskId,
@@ -663,7 +1010,8 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
       subject_code: subj?.code || 'SUB',
       academic_date: input.academicDate,
       title: input.title.trim(),
-      chapter: input.chapter?.trim() || null,
+      chapter: resolvedChapter?.title || input.chapter?.trim() || null,
+      chapter_id: resolvedChapter?.id ?? null,
       exercise: input.exercise?.trim() || null,
       page_numbers: input.pageNumbers?.trim() || null,
       question_numbers: input.questionNumbers?.trim() || null,
@@ -683,29 +1031,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
       missing_pages_count: 0,
     };
     this.tasks.set(taskId, task);
-
-    // Create empty initial notebook slots
-    for (let slot = 1; slot <= task.expected_page_count; slot++) {
-      const slotId = crypto.randomUUID();
-      this.notebookSelections.set(slotId, {
-        id: slotId,
-        task_id: taskId,
-        slot_number: slot,
-        notebook_page_number: slot,
-        version: 1,
-        selected_submission_page_id: null,
-        rotation_override: 0,
-        slot_status: 'awaiting_review',
-        include_in_compilation: true,
-        selected_by: null,
-        selected_by_name: null,
-        note: null,
-        updated_at: now,
-        alternatives: [],
-        version_history: [],
-      });
-    }
-
+    // Never auto-create fake empty notebook slots on task creation.
     return task;
   }
 
@@ -799,12 +1125,25 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
   }
 
   async reorderSubjectPages(
-    _actorId: string,
+    actorId: string,
     subjectId: string,
     orderedSelectionIds: string[]
   ): Promise<string[]> {
     const unique = [...new Set(orderedSelectionIds)];
     this.pageOrderBySubject.set(subjectId, unique);
+    const now = new Date().toISOString();
+    unique.forEach((id, idx) => {
+      const sel = this.notebookSelections.get(id);
+      if (sel && !sel.is_archived) {
+        sel.display_order = idx + 1;
+        sel.version = (sel.version || 1) + 1;
+        sel.updated_at = now;
+        // Strictly preserve sel.notebook_page_number!
+      }
+    });
+    this.logAudit(actorId, 'subject_pages_reordered', 'subjects', subjectId, null, {
+      ordered_selection_ids: unique,
+    });
     return unique;
   }
 
@@ -878,6 +1217,8 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     const submission: SubmissionRecord = {
       id: subId,
       task_id: input.taskId,
+      chapter_id: input.chapterId ?? task?.chapter_id ?? null,
+      chapter_title: (input.chapterId ? this.chapters.get(input.chapterId)?.title : null) ?? task?.chapter ?? task?.title ?? null,
       contributor_id: input.contributorId,
       contributor_name: contributor?.display_name || 'Student',
       contributor_roll: contributor?.roll_number || '',
@@ -913,6 +1254,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
         original_filename: p.originalFilename,
         mime_type: p.mimeType,
         file_size_bytes: p.fileSizeBytes,
+        file_hash: p.fileHash ?? null,
         width: p.width,
         height: p.height,
         rotation: p.rotation,
@@ -931,19 +1273,6 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
       task.submission_count = (task.submission_count || 0) + 1;
       task.total_pages_uploaded = (task.total_pages_uploaded || 0) + pages.length;
       task.updated_at = now;
-
-      // Auto-assign first submission pages to empty slots
-      for (const p of pages) {
-        const slot = Array.from(this.notebookSelections.values()).find(
-          (s) => s.task_id === task.id && s.slot_number === p.page_number && !s.selected_submission_page_id
-        );
-        if (slot) {
-          slot.selected_submission_page_id = p.id;
-          slot.slot_status = 'awaiting_review';
-          slot.selected_page = { ...p };
-          slot.updated_at = now;
-        }
-      }
     }
 
     return submission;
@@ -969,39 +1298,137 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     return list.sort((a, b) => b.submitted_at.localeCompare(a.submitted_at));
   }
 
-  async approveSubmissionByOwner(actorId: string, submissionId: string): Promise<{ taskId: string; finalised: boolean }> {
+  async approveSubmissionByOwner(
+    actorId: string,
+    submissionId: string,
+    options?: {
+      chapterId?: string | null;
+      conflictStrategy?: 'fail' | 'replace' | 'shift';
+      pageNumbers?: Record<string, number | null>;
+    }
+  ): Promise<{ taskId: string; finalised: boolean; publishedSelectionIds?: string[]; fulfilledReservations?: number }> {
     const submission = this.submissions.get(submissionId);
     if (!submission) throw new Error('Submission not found');
     if (submission.is_hidden) throw new Error('Unhide this submission before approving it.');
-    if (!submission.pages.length) throw new Error('This submission has no saved page records to approve.');
+    const activeSubPages = submission.pages.filter((p) => !p.is_excluded);
+    if (!activeSubPages.length) throw new Error('This submission has no active page records to approve.');
 
     const task = this.tasks.get(submission.task_id);
+    if (!task) throw new Error('Related task not found.');
+    const subjectId = task.subject_id;
+    const targetChapterId = options?.chapterId ?? submission.chapter_id ?? task.chapter_id ?? null;
+    if (targetChapterId) {
+      const ch = this.chapters.get(targetChapterId);
+      if (!ch || ch.subject_id !== subjectId || ch.is_archived) {
+        throw new Error('Target chapter does not belong to this subject.');
+      }
+    }
+
+    const conflictStrategy = options?.conflictStrategy ?? 'fail';
     const existingTaskSlots = Array.from(this.notebookSelections.values()).filter(
       (slot) => slot.task_id === submission.task_id
     );
-    const ownPageIds = new Set(submission.pages.map((p) => p.id));
     let maxSlot = existingTaskSlots.reduce((m, s) => Math.max(m, s.slot_number), 0);
+    let maxDisplay = Array.from(this.notebookSelections.values())
+      .filter((s) => (s.subject_id ?? this.tasks.get(s.task_id)?.subject_id) === subjectId && !s.is_archived)
+      .reduce((m, s) => Math.max(m, s.display_order ?? s.slot_number), 0);
 
-    // Find max subject-wide notebook_page_number so unnumbered pages continue forward
-    const subjectTaskIds = task
-      ? new Set(Array.from(this.tasks.values()).filter((t) => t.subject_id === task.subject_id).map((t) => t.id))
-      : new Set([submission.task_id]);
-    let maxSubjectPg = Array.from(this.notebookSelections.values())
-      .filter((s) => subjectTaskIds.has(s.task_id) && s.notebook_page_number != null)
-      .reduce((m, s) => Math.max(m, s.notebook_page_number ?? 0), 0);
-
-    const orderedPages = [...submission.pages].sort(
+    const orderedPages = [...activeSubPages].sort(
       (a, b) => (a.display_position ?? a.page_number) - (b.display_position ?? b.page_number)
     );
+    const publishedSelectionIds: string[] = [];
+    let fulfilledReservations = 0;
+    const now = new Date().toISOString();
+
     for (const page of orderedPages) {
-      const alreadyInSlot = existingTaskSlots.find((s) => s.selected_submission_page_id === page.id);
-      let targetSlotNum = alreadyInSlot?.slot_number ?? page.page_number;
-      const occupant = existingTaskSlots.find((s) => s.slot_number === targetSlotNum);
-      if (occupant && occupant.selected_submission_page_id && !ownPageIds.has(occupant.selected_submission_page_id)) {
-        maxSlot += 1;
-        targetSlotNum = maxSlot;
+      const alreadyPublished = Array.from(this.notebookSelections.values()).find(
+        (s) => !s.is_archived && s.selected_submission_page_id === page.id
+      );
+      if (alreadyPublished) {
+        publishedSelectionIds.push(alreadyPublished.id);
+        continue;
       }
-      const sel = await this.selectNotebookPage(actorId, 'owner', submission.task_id, targetSlotNum, {
+
+      const subjectSels = Array.from(this.notebookSelections.values()).filter(
+        (s) => (s.subject_id ?? this.tasks.get(s.task_id)?.subject_id) === subjectId
+      );
+      const activeNumbers = subjectSels
+        .filter((s) => !s.is_archived && s.selected_submission_page_id && s.notebook_page_number != null)
+        .map((s) => s.notebook_page_number as number);
+      const archivedNumbers = subjectSels
+        .filter((s) => s.is_archived && s.notebook_page_number != null)
+        .map((s) => s.notebook_page_number as number);
+      const activeRes = await this.listReservedPages(subjectId);
+      const reservedNumbers = activeRes.map((r) => r.notebook_page_number);
+
+      const requestedNum =
+        options?.pageNumbers && Object.prototype.hasOwnProperty.call(options.pageNumbers, page.id)
+          ? options.pageNumbers[page.id]
+          : page.notebook_page_number;
+
+      const alloc = allocateSubjectPageNumber({
+        activeNumbers,
+        archivedNumbers,
+        reservedNumbers,
+        requestedNumber: requestedNum,
+      });
+
+      if (alloc.archivedConflict && !alloc.fulfillsReservation) {
+        throw new Error(`Page #${alloc.assignedNumber} was previously deleted/archived and cannot be reused.`);
+      }
+
+      if (alloc.conflict) {
+        const colliding = subjectSels.find(
+          (s) => !s.is_archived && s.selected_submission_page_id && s.notebook_page_number === alloc.assignedNumber
+        );
+        if (conflictStrategy === 'replace' && colliding) {
+          const prevPageId = colliding.selected_submission_page_id;
+          const prevRot = colliding.rotation_override;
+          colliding.selected_submission_page_id = page.id;
+          colliding.selected_page = { ...page };
+          colliding.rotation_override = page.rotation;
+          colliding.chapter_id = targetChapterId ?? colliding.chapter_id;
+          colliding.selected_by = actorId;
+          colliding.version = (colliding.version || 1) + 1;
+          colliding.updated_at = now;
+          this.versionHistory.push({
+            id: crypto.randomUUID(),
+            selection_id: colliding.id,
+            task_id: colliding.task_id,
+            slot_number: colliding.slot_number,
+            previous_submission_page_id: prevPageId,
+            new_submission_page_id: page.id,
+            previous_rotation: prevRot,
+            new_rotation: page.rotation,
+            action_type: 'replace',
+            changed_by: actorId,
+            changed_by_name: this.students.get(actorId)?.display_name || 'Owner',
+            reason: 'Replaced existing page on approval',
+            created_at: now,
+          });
+          publishedSelectionIds.push(colliding.id);
+          continue;
+        } else if (conflictStrategy === 'shift') {
+          const activePairs = subjectSels
+            .filter((s) => !s.is_archived && s.selected_submission_page_id && s.notebook_page_number != null)
+            .map((s) => ({ id: s.id, notebook_page_number: s.notebook_page_number }));
+          const shifts = computeNonDestructiveShift(activePairs, [alloc.assignedNumber]);
+          for (const sh of shifts) {
+            const targetSel = this.notebookSelections.get(sh.id);
+            if (targetSel) {
+              targetSel.notebook_page_number = sh.notebook_page_number;
+              targetSel.version = (targetSel.version || 1) + 1;
+              targetSel.updated_at = now;
+            }
+          }
+        } else {
+          throw new Error(`Page #${alloc.assignedNumber} is already used in this subject notebook.`);
+        }
+      }
+
+      maxSlot += 1;
+      maxDisplay += 1;
+      const sel = await this.selectNotebookPage(actorId, 'owner', submission.task_id, maxSlot, {
         submissionPageId: page.id,
         rotationOverride: page.rotation,
         slotStatus: 'selected',
@@ -1009,23 +1436,69 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
         actionType: 'select',
         reason: `Owner approved submission ${submissionId}`,
       });
-      const targetPgNum = page.notebook_page_number ?? (sel.notebook_page_number ?? ++maxSubjectPg);
-      if (page.notebook_page_number != null || sel.notebook_page_number == null) {
-        await this.updateNotebookSlotNumber(actorId, submission.task_id, sel.id, targetPgNum);
-        maxSubjectPg = Math.max(maxSubjectPg, targetPgNum);
+      sel.subject_id = subjectId;
+      sel.chapter_id = targetChapterId;
+      sel.display_order = maxDisplay;
+      sel.notebook_page_number = alloc.assignedNumber;
+      const storedSel = this.notebookSelections.get(sel.id);
+      if (storedSel) {
+        storedSel.subject_id = subjectId;
+        storedSel.chapter_id = targetChapterId;
+        storedSel.display_order = maxDisplay;
+        storedSel.notebook_page_number = alloc.assignedNumber;
       }
+
+      const matchingRes = activeRes.find((r) => r.notebook_page_number === alloc.assignedNumber);
+      if (matchingRes) {
+        const resObj = this.reservedPages.get(matchingRes.id);
+        if (resObj) {
+          resObj.status = 'fulfilled';
+          resObj.fulfilled_selection_id = sel.id;
+          resObj.fulfilled_at = now;
+          fulfilledReservations += 1;
+        }
+      }
+      publishedSelectionIds.push(sel.id);
     }
 
-    const selections = Array.from(this.notebookSelections.values()).filter((slot) => slot.task_id === submission.task_id);
-    const hasMissingIncluded = selections.some((slot) => slot.include_in_compilation && !slot.selected_submission_page_id);
-    const finalised = !hasMissingIncluded && selections.length > 0;
-    if (task) {
-      task.status = finalised ? 'finalised' : 'in_progress';
-      task.finalised_by = finalised ? actorId : null;
-      task.finalised_at = finalised ? new Date().toISOString() : null;
-      task.updated_at = new Date().toISOString();
+    submission.status = 'approved';
+    submission.chapter_id = targetChapterId;
+    submission.reviewed_by = actorId;
+    submission.reviewed_at = now;
+    submission.version = (submission.version || 1) + 1;
+    submission.updated_at = now;
+
+    task.status = 'finalised';
+    task.chapter_id = targetChapterId;
+    task.finalised_by = actorId;
+    task.finalised_at = now;
+    task.updated_at = now;
+
+    return {
+      taskId: submission.task_id,
+      finalised: true,
+      publishedSelectionIds,
+      fulfilledReservations,
+    };
+  }
+
+  async bulkApproveSubmissionsByOwner(
+    actorId: string,
+    submissionIds: string[],
+    options?: { conflictStrategy?: 'fail' | 'replace' | 'shift' }
+  ): Promise<{ approvedCount: number; results: Array<{ submissionId: string; ok: boolean; error?: string }> }> {
+    const results: Array<{ submissionId: string; ok: boolean; error?: string }> = [];
+    let approvedCount = 0;
+    for (const id of [...new Set(submissionIds)]) {
+      try {
+        await this.approveSubmissionByOwner(actorId, id, { conflictStrategy: options?.conflictStrategy ?? 'fail' });
+        approvedCount += 1;
+        results.push({ submissionId: id, ok: true });
+      } catch (err) {
+        results.push({ submissionId: id, ok: false, error: err instanceof Error ? err.message : 'Approval failed' });
+      }
     }
-    return { taskId: submission.task_id, finalised };
+    return { approvedCount, results };
   }
 
   async moderateSubmissionByOwner(
@@ -1220,6 +1693,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     sub.updated_at = now;
     if (actorRole === 'owner' && (updates.status === 'approved' || updates.status === 'finalized') && sub.pages.length > 0) {
       await this.approveSubmissionByOwner(actorId, submissionId);
+      sub.status = updates.status;
     }
     this.logAudit(actorId, `submission_${updates.status}`, 'submissions', submissionId, null, {
       status: sub.status,
@@ -1263,6 +1737,19 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
   ): Promise<NotebookPageSelectionRecord> {
     const slot = this.notebookSelections.get(selectionId);
     if (!slot || slot.task_id !== taskId) throw new Error('Notebook page slot not found');
+    if (notebookPageNumber !== null) {
+      const subjectId = slot.subject_id ?? this.tasks.get(taskId)?.subject_id;
+      const num = Math.trunc(notebookPageNumber);
+      const subjectSels = Array.from(this.notebookSelections.values()).filter(
+        (s) => s.id !== selectionId && (s.subject_id ?? this.tasks.get(s.task_id)?.subject_id) === subjectId
+      );
+      if (subjectSels.some((s) => !s.is_archived && s.selected_submission_page_id && s.notebook_page_number === num)) {
+        throw new Error(`Page #${num} is already assigned to another page in this subject notebook.`);
+      }
+      if (subjectSels.some((s) => s.is_archived && s.notebook_page_number === num)) {
+        throw new Error(`Page #${num} was deleted/archived and cannot be reused.`);
+      }
+    }
     slot.notebook_page_number = notebookPageNumber;
     slot.version = (slot.version || 1) + 1;
     slot.updated_at = new Date().toISOString();

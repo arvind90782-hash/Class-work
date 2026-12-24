@@ -8,16 +8,16 @@ export const MANDATORY_UPLOAD_CHECKBOX_LABEL =
 
 export const SLOT_STATUS_LABELS: Record<PageSlotStatus, string> = {
   awaiting_review: 'Awaiting review',
-  available_alternatives: 'Available alternatives',
-  selected: 'Selected',
+  available_alternatives: 'Other Uploaded Photos',
+  selected: 'Published',
   needs_replacement: 'Needs replacement',
-  missing: 'Missing',
+  missing: 'Page Not Uploaded',
   finalised: 'Finalised',
 };
 
 export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   awaiting_review: 'Awaiting review',
-  in_progress: 'In curation',
+  in_progress: 'In progress',
   needs_attention: 'Needs pages',
   finalised: 'Finalised',
 };

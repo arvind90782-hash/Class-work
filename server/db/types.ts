@@ -1,6 +1,7 @@
 import type {
   AccountStatus,
   AuditLogRecord,
+  ChapterRecord,
   ClassRecord,
   DashboardSummary,
   FeedbackCategory,
@@ -16,8 +17,11 @@ import type {
   ReportCategory,
   ReportRecord,
   ReportStatus,
+  ReservedPageRecord,
   StudentProfile,
+  SubjectNotebookData,
   SubjectRecord,
+  SubmissionDuplicateReport,
   SubmissionLifecycleStatus,
   SubmissionRecord,
   TaskRecord,
@@ -31,6 +35,7 @@ export interface StoredAuthUser extends StudentProfile {
 export interface CreateTaskInput {
   classId: string;
   subjectId: string;
+  chapterId?: string | null;
   academicDate: string;
   title: string;
   chapter?: string | null;
@@ -54,10 +59,12 @@ export interface CreateSubmissionPageInput {
   rotation: number;
   displayPosition?: number;
   notebookPageNumber?: number | null;
+  fileHash?: string | null;
 }
 
 export interface CreateSubmissionInput {
   taskId: string;
+  chapterId?: string | null;
   contributorId: string;
   academicDate: string;
   notes?: string | null;
@@ -187,7 +194,40 @@ export interface ClassworkRepository {
     submissionId: string,
     updates: { is_hidden: boolean; hidden_reason?: string | null }
   ): Promise<SubmissionRecord>;
-  approveSubmissionByOwner(actorId: string, submissionId: string): Promise<{ taskId: string; finalised: boolean }>;
+  approveSubmissionByOwner(
+    actorId: string,
+    submissionId: string,
+    options?: {
+      chapterId?: string | null;
+      conflictStrategy?: 'fail' | 'replace' | 'shift';
+      pageNumbers?: Record<string, number | null>;
+    }
+  ): Promise<{ taskId: string; finalised: boolean; publishedSelectionIds?: string[]; fulfilledReservations?: number }>;
+  bulkApproveSubmissionsByOwner?(
+    actorId: string,
+    submissionIds: string[],
+    options?: { conflictStrategy?: 'fail' | 'replace' | 'shift' }
+  ): Promise<{ approvedCount: number; results: Array<{ submissionId: string; ok: boolean; error?: string }> }>;
+  getSubmissionDuplicateReport?(submissionId: string): Promise<SubmissionDuplicateReport>;
+
+  // Chapters, Subject Notebook Tree & Reserved Page Numbers
+  listChapters?(subjectId?: string): Promise<ChapterRecord[]>;
+  ensureChapter?(actorId: string, subjectId: string, title: string): Promise<ChapterRecord>;
+  updateChapterByOwner?(
+    actorId: string,
+    chapterId: string,
+    updates: { title?: string; display_order?: number; is_archived?: boolean }
+  ): Promise<ChapterRecord>;
+  reorderSubjectChaptersByOwner?(actorId: string, subjectId: string, orderedChapterIds: string[]): Promise<ChapterRecord[]>;
+  getSubjectNotebookTree?(subjectId: string, isOwner: boolean): Promise<SubjectNotebookData>;
+  moveNotebookPageToChapter?(actorId: string, selectionId: string, targetChapterId: string): Promise<NotebookPageSelectionRecord>;
+  archiveNotebookPage?(actorId: string, selectionId: string, archived: boolean, reason?: string): Promise<void>;
+  listReservedPages?(subjectId?: string): Promise<ReservedPageRecord[]>;
+  reserveNotebookPageNumber?(
+    actorId: string,
+    input: { subjectId: string; chapterId?: string | null; notebookPageNumber: number; label?: string | null }
+  ): Promise<ReservedPageRecord>;
+  cancelReservedPageNumber?(actorId: string, reservationId: string): Promise<void>;
   deleteSubmissionByOwner(actorId: string, submissionId: string, reason?: string): Promise<void>;
   permanentlyDeleteSubmissionsByOwner(actorId: string, submissionIds: string[], reason?: string): Promise<number>;
   appendSubmissionPages(

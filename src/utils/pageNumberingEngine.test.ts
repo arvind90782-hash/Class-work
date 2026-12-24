@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  allocateSubjectPageNumber,
+  chapterTitleKey,
   computeNonDestructiveShift,
   computeSequentialRenumbering,
   detectPageNumberAnomalies,
+  findExactFileDuplicates,
+  normalizeChapterTitle,
   reconcileSubjectPageOrder,
   reorderDisplayPositions,
   validateLifecycleTransition,
-} from './pageNumberingEngine.ts';
+} from './pageNumberingEngine';
 
 test('detectPageNumberAnomalies finds duplicate, missing, and unnumbered active pages', () => {
   const report = detectPageNumberAnomalies([
@@ -99,4 +103,68 @@ test('reconcileSubjectPageOrder preserves existing 1-14 order and appends newly 
     ]
   );
   assert.deepEqual(reconciled, ['s1', 's2', 's15', 's16']);
+});
+
+test('normalizeChapterTitle and chapterTitleKey prevent duplicate chapter names', () => {
+  assert.equal(normalizeChapterTitle('  Chapter 4:   Fractions '), 'Chapter 4: Fractions');
+  assert.equal(
+    chapterTitleKey('Chapter 4:   Fractions'),
+    chapterTitleKey('chapter 4: fractions')
+  );
+});
+
+test('allocateSubjectPageNumber continues across chapters, never reuses archived numbers, and fulfills reservations', () => {
+  // Continuous auto-allocation across active, archived, and reserved numbers
+  const autoNext = allocateSubjectPageNumber({
+    activeNumbers: [1, 2, 3],
+    archivedNumbers: [4],
+    reservedNumbers: [5],
+    requestedNumber: null,
+  });
+  assert.equal(autoNext.assignedNumber, 6);
+  assert.equal(autoNext.conflict, false);
+
+  // Fulfilling a reserved page number
+  const fulfillRes = allocateSubjectPageNumber({
+    activeNumbers: [1, 2, 3],
+    archivedNumbers: [4],
+    reservedNumbers: [5],
+    requestedNumber: 5,
+  });
+  assert.equal(fulfillRes.assignedNumber, 5);
+  assert.equal(fulfillRes.fulfillsReservation, true);
+  assert.equal(fulfillRes.conflict, false);
+
+  // Guarding against reusing archived numbers
+  const archivedHit = allocateSubjectPageNumber({
+    activeNumbers: [1, 2, 3],
+    archivedNumbers: [4],
+    reservedNumbers: [],
+    requestedNumber: 4,
+  });
+  assert.equal(archivedHit.archivedConflict, true);
+
+  // Guarding against active collisions
+  const activeHit = allocateSubjectPageNumber({
+    activeNumbers: [1, 2, 3],
+    archivedNumbers: [],
+    reservedNumbers: [],
+    requestedNumber: 2,
+  });
+  assert.equal(activeHit.conflict, true);
+});
+
+test('findExactFileDuplicates detects identical SHA-256 hashes non-destructively', () => {
+  const hits = findExactFileDuplicates(
+    [
+      { id: 'np-1', original_filename: 'cam1.jpg', file_hash: 'abc123' },
+      { id: 'np-2', original_filename: 'cam2.jpg', file_hash: 'def456' },
+    ],
+    [
+      { id: 'old-1', submission_id: 'sub-old', file_hash: 'ABC123', contributor_name: 'Aarav' },
+    ]
+  );
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].pageId, 'np-1');
+  assert.equal(hits[0].matchingContributorName, 'Aarav');
 });

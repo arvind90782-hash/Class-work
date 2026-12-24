@@ -94,6 +94,7 @@ export interface SubmissionPageRecord {
   rotation: number;
   created_at: string;
   updated_at?: string;
+  file_hash?: string | null;
   signed_url?: string;
   contributor_id?: string;
   contributor_name?: string;
@@ -101,9 +102,62 @@ export interface SubmissionPageRecord {
   submitted_at?: string;
 }
 
+export interface ChapterRecord {
+  id: string;
+  class_id: string;
+  subject_id: string;
+  title: string;
+  normalized_title: string;
+  display_order: number;
+  is_archived: boolean;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+  page_count?: number;
+}
+
+export interface ReservedPageRecord {
+  id: string;
+  class_id: string;
+  subject_id: string;
+  chapter_id: string | null;
+  notebook_page_number: number;
+  status: 'reserved' | 'fulfilled' | 'cancelled';
+  label: string | null;
+  reserved_by: string | null;
+  fulfilled_selection_id: string | null;
+  created_at: string;
+  fulfilled_at: string | null;
+}
+
+export interface SubmissionDuplicateReport {
+  exactFileMatches: Array<{
+    pageId: string;
+    originalFilename: string;
+    fileHash: string;
+    matchingPageId: string;
+    matchingSubmissionId: string;
+    matchingContributorName: string;
+  }>;
+  pageNumberConflicts: Array<{
+    pageId: string;
+    requestedNumber: number;
+    existingSelectionId: string;
+    existingChapterTitle: string | null;
+  }>;
+  reservedNumberMatches: Array<{
+    pageId: string;
+    notebookPageNumber: number;
+    reservationId: string;
+    label: string | null;
+  }>;
+}
+
 export interface SubmissionRecord {
   id: string;
   task_id: string;
+  chapter_id?: string | null;
+  chapter_title?: string | null;
   contributor_id: string;
   contributor_name: string;
   contributor_roll: string;
@@ -153,8 +207,12 @@ export interface PageVersionHistoryRecord {
 export interface NotebookPageSelectionRecord {
   id: string;
   task_id: string;
+  subject_id?: string;
+  chapter_id?: string | null;
   slot_number: number;
+  display_order?: number;
   notebook_page_number: number | null;
+  is_archived?: boolean;
   version: number;
   selected_submission_page_id: string | null;
   rotation_override: number;
@@ -179,6 +237,7 @@ export interface TaskRecord {
   academic_date: string;
   title: string;
   chapter: string | null;
+  chapter_id?: string | null;
   exercise: string | null;
   page_numbers: string | null;
   question_numbers: string | null;
@@ -358,4 +417,36 @@ export interface PdfCompilationPayload {
   warnings: string[];
   totalSelectedPages: number;
   totalMissingPages: number;
+}
+
+export interface SubjectNotebookPageItem {
+  selection_id: string;
+  task_id: string;
+  subject_id: string;
+  chapter_id: string | null;
+  chapter_title: string;
+  display_order: number;
+  notebook_page_number: number | null;
+  slot_number: number;
+  slot_status: PageSlotStatus;
+  include_in_compilation: boolean;
+  is_archived: boolean;
+  rotation: number;
+  note: string | null;
+  version: number;
+  selected_submission_page_id: string | null;
+  academic_date: string;
+  task_title: string;
+  page: SubmissionPageRecord | null;
+  alternatives: SubmissionPageRecord[];
+  version_history: PageVersionHistoryRecord[];
+}
+
+export interface SubjectNotebookData {
+  subject: SubjectRecord;
+  chapters: ChapterRecord[];
+  pages: SubjectNotebookPageItem[];
+  reservedPages: ReservedPageRecord[];
+  nextPageNumber: number;
+  archivedNumbers: number[];
 }

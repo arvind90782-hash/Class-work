@@ -220,3 +220,124 @@ export function reconcileSubjectPageOrder(
 
   return [...kept, ...newlyAdded];
 }
+
+/**
+ * Normalizes a chapter title for display and duplicate comparison so
+ * "Chapter 1:  Fractions " and "chapter 1: fractions" map to one chapter entity.
+ */
+export function normalizeChapterTitle(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ');
+}
+
+export function chapterTitleKey(raw: string): string {
+  return normalizeChapterTitle(raw).toLowerCase();
+}
+
+export interface SubjectPageAllocationResult {
+  assignedNumber: number;
+  conflict: boolean;
+  archivedConflict: boolean;
+  fulfillsReservation: boolean;
+}
+
+/**
+ * Allocates a subject-wide permanent notebook_page_number.
+ * - Never restarts per chapter.
+ * - Never reuses archived/deleted numbers.
+ * - Fulfills matching reserved numbers instead of creating extra pages.
+ */
+export function allocateSubjectPageNumber(params: {
+  activeNumbers: number[];
+  archivedNumbers: number[];
+  reservedNumbers: number[];
+  requestedNumber: number | null | undefined;
+}): SubjectPageAllocationResult {
+  const activeSet = new Set(params.activeNumbers.filter((n) => Number.isInteger(n) && n >= 1));
+  const archivedSet = new Set(params.archivedNumbers.filter((n) => Number.isInteger(n) && n >= 1));
+  const reservedSet = new Set(params.reservedNumbers.filter((n) => Number.isInteger(n) && n >= 1));
+
+  const maxEver = Math.max(
+    0,
+    ...activeSet,
+    ...archivedSet,
+    ...reservedSet
+  );
+
+  if (params.requestedNumber === null || params.requestedNumber === undefined) {
+    return {
+      assignedNumber: maxEver + 1,
+      conflict: false,
+      archivedConflict: false,
+      fulfillsReservation: false,
+    };
+  }
+
+  const req = Math.trunc(params.requestedNumber);
+  if (req < 1) {
+    return {
+      assignedNumber: maxEver + 1,
+      conflict: false,
+      archivedConflict: false,
+      fulfillsReservation: false,
+    };
+  }
+
+  return {
+    assignedNumber: req,
+    conflict: activeSet.has(req),
+    archivedConflict: archivedSet.has(req),
+    fulfillsReservation: !activeSet.has(req) && !archivedSet.has(req) && reservedSet.has(req),
+  };
+}
+
+/**
+ * Lightweight exact SHA-256 file-hash duplicate detector. Never deletes files;
+ * returns pairs for non-destructive warning banners.
+ */
+export function findExactFileDuplicates<
+  T extends { id: string; original_filename: string; file_hash?: string | null },
+  U extends { id: string; submission_id: string; file_hash?: string | null; contributor_name?: string }
+>(
+  candidatePages: T[],
+  existingPages: U[]
+): Array<{
+  pageId: string;
+  originalFilename: string;
+  fileHash: string;
+  matchingPageId: string;
+  matchingSubmissionId: string;
+  matchingContributorName: string;
+}> {
+  const byHash = new Map<string, U>();
+  for (const ex of existingPages) {
+    const h = ex.file_hash?.trim().toLowerCase();
+    if (h && !byHash.has(h)) {
+      byHash.set(h, ex);
+    }
+  }
+  const matches: Array<{
+    pageId: string;
+    originalFilename: string;
+    fileHash: string;
+    matchingPageId: string;
+    matchingSubmissionId: string;
+    matchingContributorName: string;
+  }> = [];
+
+  for (const cand of candidatePages) {
+    const h = cand.file_hash?.trim().toLowerCase();
+    if (!h) continue;
+    const hit = byHash.get(h);
+    if (hit && hit.id !== cand.id) {
+      matches.push({
+        pageId: cand.id,
+        originalFilename: cand.original_filename,
+        fileHash: h,
+        matchingPageId: hit.id,
+        matchingSubmissionId: hit.submission_id,
+        matchingContributorName: hit.contributor_name || 'Student',
+      });
+    }
+  }
+  return matches;
+}

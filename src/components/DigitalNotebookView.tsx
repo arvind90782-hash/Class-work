@@ -9,13 +9,17 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
   Eye,
   EyeOff,
   FileDown,
+  FileText,
   Flag,
+  Folder,
+  FolderOpen,
   FolderSearch,
   GripVertical,
   History,
@@ -35,10 +39,13 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type {
+  ChapterRecord,
   NotebookPageSelectionRecord,
   PdfCompilationPayload,
   PdfCompilationTaskEntry,
+  ReservedPageRecord,
   StudentProfile,
+  SubjectNotebookData,
   SubjectRecord,
   SubmissionPageRecord,
   SubmissionRecord,
@@ -174,6 +181,14 @@ export function DigitalNotebookView({
   const [batchSelectedPages, setBatchSelectedPages] = useState<SubmissionPageRecord[]>([]);
   const [batchFilling, setBatchFilling] = useState(false);
 
+  // Hierarchy Tree & Separate Reserved Pages state
+  const [notebookTree, setNotebookTree] = useState<SubjectNotebookData | null>(null);
+  const [expandedSubjects, setExpandedSubjects] = useState<Record<string, boolean>>({});
+  const [expandedChapters, setExpandedChapters] = useState<Record<string, boolean>>({});
+  const [reservePageInput, setReservePageInput] = useState('');
+  const [reserveLabelInput, setReserveLabelInput] = useState('');
+  const [reservingPage, setReservingPage] = useState(false);
+
   // Modals
   const [pdfStudioOpen, setPdfStudioOpen] = useState(false);
   const [lightbox, setLightbox] = useState<{
@@ -268,12 +283,22 @@ export function DigitalNotebookView({
   async function loadReaderNotebook(subjectId: string, jumpToTaskId?: string) {
     if (!subjectId) return;
     setLoadingReader(true);
+    setExpandedSubjects((prev) => ({ ...prev, [subjectId]: true }));
     try {
-      const payload = await api.getPdfCompilationPayload({
-        pdfType: 'subject_notebook',
-        subjectId,
-      });
+      const [payload, tree] = await Promise.all([
+        api.getPdfCompilationPayload({
+          pdfType: 'subject_notebook',
+          subjectId,
+        }),
+        api.getSubjectNotebookTree(subjectId).catch(() => null),
+      ]);
       setReaderPayload(payload);
+      if (tree) {
+        setNotebookTree(tree);
+        if (tree.chapters.length > 0) {
+          setExpandedChapters((prev) => ({ ...prev, [tree.chapters[0].id]: true }));
+        }
+      }
       if (jumpToTaskId) {
         let idx = 0;
         let found = false;
@@ -300,10 +325,12 @@ export function DigitalNotebookView({
     if (!subjectId || !isOwner) return;
     setLoadingSubjectPages(true);
     try {
-      const [tasksRes, payloadRes] = await Promise.all([
+      const [tasksRes, payloadRes, treeRes] = await Promise.all([
         api.listTasks({ subjectId }),
         api.getPdfCompilationPayload({ pdfType: 'subject_notebook', subjectId }).catch(() => null),
+        api.getSubjectNotebookTree(subjectId).catch(() => null),
       ]);
+      if (treeRes) setNotebookTree(treeRes);
       const details = await Promise.all(
         tasksRes.tasks.map((t) => api.getTaskDetail(t.id).then((r) => r.task).catch(() => null))
       );
@@ -672,29 +699,22 @@ export function DigitalNotebookView({
 
   async function handleCreateEmptyChapter() {
     if (!selectedSubjectId) return;
-    const title = window.prompt('New empty chapter / folder name:');
+    const title = window.prompt('Chapter name (existing chapters with the same name are reused):');
     if (!title || title.trim().length < 2) return;
     setSavingSlotOrder(true);
     try {
-      const res = await api.createTask({
-        subjectId: selectedSubjectId,
-        academicDate: quickDate || getTodayIstDate(),
-        title: title.trim(),
-        expectedPageCount: 1,
+      const chRes = await api.createChapter(selectedSubjectId, title.trim()).catch(async () => {
+        const res = await api.createTask({
+          subjectId: selectedSubjectId,
+          academicDate: quickDate || getTodayIstDate(),
+          title: title.trim(),
+          chapter: title.trim(),
+          expectedPageCount: 1,
+        });
+        return { chapter: { id: res.task.id, title: res.task.title } as ChapterRecord };
       });
-      // Reserve next global Pg # instead of resetting to 1
-      const currentMaxPg = subjectPages.reduce(
-        (m, p) => Math.max(m, p.slot.notebook_page_number ?? 0),
-        0
-      );
-      const det = await api.getTaskDetail(res.task.id);
-      const firstSlot = det.task.selections?.[0];
-      if (firstSlot) {
-        await api.updateNotebookSlotNumber(res.task.id, firstSlot.id, currentMaxPg + 1);
-      }
-      setTargetChapterId(res.task.id);
-      onToast('success', `Created chapter "${res.task.title}" starting at Pg #${currentMaxPg + 1}.`);
-      await Promise.all([loadTasksList(), loadSubjectStudioPages(selectedSubjectId)]);
+      onToast('success', `Chapter "${chRes.chapter.title}" ready (no duplicate created).`);
+      await Promise.all([loadTasksList(), loadSubjectStudioPages(selectedSubjectId), loadReaderNotebook(selectedSubjectId)]);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to create chapter');
     } finally {
@@ -702,22 +722,73 @@ export function DigitalNotebookView({
     }
   }
 
-  async function handleMoveSlotToChapter(slot: NotebookPageSelectionRecord, newTaskId: string) {
-    if (!newTaskId || newTaskId === slot.task_id) return;
-    const targetTask = tasks.find((t) => t.id === newTaskId);
-    if (!targetTask) return;
+  async function handleReservePageSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedSubjectId) return;
+    const num = Math.trunc(Number(reservePageInput));
+    if (!Number.isInteger(num) || num < 1 || num > 9999) {
+      onToast('error', 'Enter a valid page number between 1 and 9999.');
+      return;
+    }
+    setReservingPage(true);
+    try {
+      await api.reserveNotebookPageNumber(selectedSubjectId, {
+        chapterId: chapterFilterId || null,
+        notebookPageNumber: num,
+        label: reserveLabelInput.trim() || null,
+      });
+      setReservePageInput('');
+      setReserveLabelInput('');
+      onToast('success', `Reserved Page #${num}. Future uploads for #${num} will fill it automatically.`);
+      const tree = await api.getSubjectNotebookTree(selectedSubjectId).catch(() => null);
+      if (tree) setNotebookTree(tree);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to reserve page number');
+    } finally {
+      setReservingPage(false);
+    }
+  }
+
+  async function handleCancelReservation(reservation: ReservedPageRecord) {
+    try {
+      await api.cancelReservedPageNumber(reservation.id);
+      onToast('success', `Reservation for Page #${reservation.notebook_page_number} cancelled.`);
+      const tree = await api.getSubjectNotebookTree(selectedSubjectId).catch(() => null);
+      if (tree) setNotebookTree(tree);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to cancel reservation');
+    }
+  }
+
+  async function handleMoveSlotToChapter(slot: NotebookPageSelectionRecord, newTargetId: string) {
+    if (!newTargetId || (newTargetId === slot.task_id && newTargetId === slot.chapter_id)) return;
     setBusySlot(slot.id);
     try {
-      await api.moveNotebookSlot(slot.id, newTaskId);
-      setSubjectPages((prev) =>
-        prev.map((p) =>
-          p.slot.id === slot.id
-            ? { ...p, task: targetTask, slot: { ...p.slot, task_id: newTaskId } }
-            : p
-        )
-      );
-      onToast('success', `Moved page to "${targetTask.title}" (Pg #${slot.notebook_page_number ?? slot.slot_number} preserved).`);
-      void loadReaderNotebook(selectedSubjectId);
+      const targetChapter = notebookTree?.chapters.find((c) => c.id === newTargetId);
+      if (targetChapter) {
+        await api.moveNotebookPageToChapter(slot.id, newTargetId);
+        setSubjectPages((prev) =>
+          prev.map((p) =>
+            p.slot.id === slot.id
+              ? { ...p, slot: { ...p.slot, chapter_id: newTargetId } }
+              : p
+          )
+        );
+        onToast('success', `Moved page to "${targetChapter.title}" (Pg #${slot.notebook_page_number ?? slot.slot_number} preserved).`);
+      } else {
+        const targetTask = tasks.find((t) => t.id === newTargetId);
+        if (!targetTask) return;
+        await api.moveNotebookSlot(slot.id, newTargetId);
+        setSubjectPages((prev) =>
+          prev.map((p) =>
+            p.slot.id === slot.id
+              ? { ...p, task: targetTask, slot: { ...p.slot, task_id: newTargetId } }
+              : p
+          )
+        );
+        onToast('success', `Moved page to "${targetTask.title}" (Pg #${slot.notebook_page_number ?? slot.slot_number} preserved).`);
+      }
+      await Promise.all([loadReaderNotebook(selectedSubjectId), loadSubjectStudioPages(selectedSubjectId)]);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to move page');
     } finally {
@@ -1370,7 +1441,7 @@ export function DigitalNotebookView({
                   }`}
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>Studio</span>
+                  <span>Manage Notebook</span>
                 </button>
               </div>
 
@@ -1381,7 +1452,7 @@ export function DigitalNotebookView({
                   className="h-9 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-white bg-[#603132] hover:bg-[#4A2526] rounded-lg transition-colors"
                 >
                   <FileDown className="w-3.5 h-3.5" />
-                  <span>PDF Studio</span>
+                  <span>Compile PDF</span>
                 </button>
               ) : null}
             </>
@@ -1454,43 +1525,161 @@ export function DigitalNotebookView({
           />
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* Clean Chapter Rail */}
+            {/* Left Expandable Hierarchy Sidebar: Class -> Subject -> Chapter -> Notebook Pages */}
             <aside className="lg:col-span-3 rounded-2xl border border-zinc-200/80 bg-white overflow-hidden">
               <div className="px-4 py-3 border-b border-zinc-100 flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                  Chapters
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                  Class 5E Notebook
                 </span>
-                <span className="text-[11px] font-medium text-zinc-500 tabular-nums">
-                  {chapterIndex.length}
+                <span className="text-[11px] font-medium text-zinc-400 tabular-nums">
+                  {subjects.length} subjects
                 </span>
               </div>
-              <div className="divide-y divide-zinc-100 max-h-[70vh] overflow-y-auto">
-                {chapterIndex.map((item, idx) => {
-                  const isCurrent = activeReaderItem?.task.id === item.task.id;
+              <div className="divide-y divide-zinc-100 max-h-[72vh] overflow-y-auto text-xs">
+                {subjects.map((subj) => {
+                  const isActiveSubj = subj.id === selectedSubjectId;
+                  const isSubjExpanded = isActiveSubj || Boolean(expandedSubjects[subj.id]);
+                  const chaptersForSubj = isActiveSubj
+                    ? (notebookTree?.chapters?.length
+                        ? notebookTree.chapters.map((ch) => ({
+                            id: ch.id,
+                            title: ch.title,
+                            pages: readerPages.filter(
+                              (rp) =>
+                                rp.task.chapter_id === ch.id ||
+                                (rp.task.chapter || rp.task.title).trim().toLowerCase() === ch.normalized_title
+                            ),
+                          }))
+                        : chapterIndex.map((ci) => ({
+                            id: ci.task.id,
+                            title: ci.task.chapter || ci.task.title,
+                            pages: readerPages.slice(ci.startIndex, ci.startIndex + ci.pageCount),
+                          })))
+                    : [];
+                  const reservationsForSubj = isActiveSubj ? (notebookTree?.reservedPages ?? []) : [];
+
                   return (
-                    <button
-                      key={item.task.id}
-                      type="button"
-                      onClick={() => {
-                        setCurrentPageIndex(item.startIndex);
-                        setReaderLayout('flip');
-                      }}
-                      className={`w-full text-left px-4 py-3 transition-colors ${
-                        isCurrent ? 'bg-zinc-900 text-white' : 'hover:bg-zinc-50 text-zinc-800'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 text-[11px] opacity-70 tabular-nums">
-                        <span>{String(idx + 1).padStart(2, '0')} · {formatAcademicDate(item.task.academic_date)}</span>
-                        <span>
-                          {item.startPage === item.endPage
-                            ? `p.${item.startPage}`
-                            : `p.${item.startPage}–${item.endPage}`}
+                    <div key={subj.id} className="bg-white">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!isActiveSubj) {
+                            setSelectedSubjectId(subj.id);
+                            setExpandedSubjects((prev) => ({ ...prev, [subj.id]: true }));
+                          } else {
+                            setExpandedSubjects((prev) => ({ ...prev, [subj.id]: !isSubjExpanded }));
+                          }
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors ${
+                          isActiveSubj ? 'bg-zinc-900 text-white font-semibold' : 'hover:bg-zinc-50 text-zinc-800 font-medium'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          {isSubjExpanded ? (
+                            <FolderOpen className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                          ) : (
+                            <Folder className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                          )}
+                          <span className="truncate">{subj.name}</span>
                         </span>
-                      </div>
-                      <p className="mt-1 text-xs font-semibold leading-snug truncate">
-                        {item.task.title}
-                      </p>
-                    </button>
+                        {isSubjExpanded ? (
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                        )}
+                      </button>
+
+                      {isActiveSubj && isSubjExpanded ? (
+                        <div className="bg-zinc-50/70 border-t border-zinc-100 py-1">
+                          {chaptersForSubj.length === 0 ? (
+                            <p className="px-6 py-2 text-[11px] text-zinc-400">No chapters yet</p>
+                          ) : (
+                            chaptersForSubj.map((ch) => {
+                              const isChOpen = expandedChapters[ch.id] ?? true;
+                              return (
+                                <div key={ch.id} className="border-b border-zinc-100/70 last:border-b-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedChapters((prev) => ({ ...prev, [ch.id]: !isChOpen }))
+                                    }
+                                    className="w-full flex items-center justify-between gap-2 pl-6 pr-3 py-2 text-left text-zinc-800 hover:bg-zinc-100/80"
+                                  >
+                                    <span className="flex items-center gap-1.5 min-w-0 font-medium">
+                                      {isChOpen ? (
+                                        <ChevronDown className="w-3 h-3 shrink-0 text-zinc-400" />
+                                      ) : (
+                                        <ChevronRight className="w-3 h-3 shrink-0 text-zinc-400" />
+                                      )}
+                                      <span className="truncate">{ch.title}</span>
+                                    </span>
+                                    <span className="text-[10px] font-mono text-zinc-400 shrink-0 tabular-nums">
+                                      {ch.pages.length}
+                                    </span>
+                                  </button>
+                                  {isChOpen && ch.pages.length > 0 ? (
+                                    <div className="pb-1 space-y-0.5">
+                                      {ch.pages.map((rp) => {
+                                        const rpIdx = rp.globalPage - 1;
+                                        const activePg = currentPageIndex === rpIdx;
+                                        const treePg = notebookTree?.pages.find(
+                                          (tp) => tp.selection_id === rp.page.selection_id
+                                        );
+                                        const pgNum = treePg?.notebook_page_number ?? rp.globalPage;
+                                        return (
+                                          <button
+                                            key={`${rp.task.id}-${rp.page.selection_id || rp.globalPage}`}
+                                            type="button"
+                                            onClick={() => {
+                                              setCurrentPageIndex(rpIdx);
+                                              setReaderLayout('flip');
+                                            }}
+                                            className={`w-full flex items-center justify-between gap-2 pl-10 pr-3 py-1.5 text-left text-[11px] transition-colors ${
+                                              activePg
+                                                ? 'bg-[#603132] text-white font-semibold'
+                                                : 'text-zinc-600 hover:bg-zinc-100'
+                                            }`}
+                                          >
+                                            <span className="flex items-center gap-1.5 min-w-0 truncate">
+                                              <FileText className="w-3 h-3 shrink-0 opacity-70" />
+                                              <span className="truncate">
+                                                Page {pgNum}{treePg?.note ? ` · ${treePg.note}` : ''}
+                                              </span>
+                                            </span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              );
+                            })
+                          )}
+
+                          {reservationsForSubj.length > 0 ? (
+                            <div className="px-4 py-2 border-t border-amber-200/70 bg-amber-50/70 space-y-1.5">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                                Page Not Uploaded ({reservationsForSubj.length})
+                              </p>
+                              {reservationsForSubj.map((r) => (
+                                <div key={r.id} className="flex items-center justify-between gap-2 text-[11px] text-amber-950">
+                                  <span className="truncate font-mono">
+                                    Pg #{r.notebook_page_number}{r.label ? ` · ${r.label}` : ''}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => onUploadForTask(selectedSubjectId, '', getTodayIstDate())}
+                                    className="px-2 py-0.5 rounded bg-amber-700 text-white text-[10px] font-semibold hover:bg-amber-800 shrink-0"
+                                  >
+                                    Upload
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
                   );
                 })}
               </div>
@@ -1759,8 +1948,74 @@ export function DigitalNotebookView({
               className="h-7 px-2.5 rounded-lg border border-dashed border-zinc-400 bg-white hover:bg-zinc-50 text-xs font-semibold text-zinc-800 inline-flex items-center gap-1"
             >
               <Plus className="w-3 h-3" />
-              <span>New Empty Chapter</span>
+              <span>Add Chapter</span>
             </button>
+          </div>
+
+          {/* Separate Reserved / Missing Page Numbers Manager */}
+          <div className="rounded-2xl border border-zinc-200/80 bg-white px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-500 mr-1">
+                Reserved Pages:
+              </span>
+              {(notebookTree?.reservedPages ?? []).length === 0 ? (
+                <span className="text-[11px] text-zinc-400">
+                  No reserved missing numbers (next continuous page: #{notebookTree?.nextPageNumber ?? 1})
+                </span>
+              ) : (
+                (notebookTree?.reservedPages ?? []).map((r) => (
+                  <span
+                    key={r.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-950"
+                  >
+                    <span className="font-mono font-semibold">Pg #{r.notebook_page_number}</span>
+                    {r.label ? <span className="text-amber-800">({r.label})</span> : null}
+                    <button
+                      type="button"
+                      onClick={() => onUploadForTask(selectedSubjectId, '', getTodayIstDate())}
+                      className="text-[10px] font-semibold underline text-[#603132]"
+                    >
+                      Upload for Missing Pages
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCancelReservation(r)}
+                      aria-label={`Cancel reservation for Page ${r.notebook_page_number}`}
+                      className="text-amber-700 hover:text-red-700"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+            <form onSubmit={handleReservePageSubmit} className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min={1}
+                max={9999}
+                value={reservePageInput}
+                onChange={(e) => setReservePageInput(e.target.value)}
+                placeholder="Pg #"
+                aria-label="Reserve page number"
+                className="w-16 h-7 px-2 text-xs font-mono border border-zinc-200 rounded-md bg-zinc-50"
+              />
+              <input
+                type="text"
+                maxLength={80}
+                value={reserveLabelInput}
+                onChange={(e) => setReserveLabelInput(e.target.value)}
+                placeholder="Optional note (e.g. Map page)"
+                className="w-36 sm:w-44 h-7 px-2 text-xs border border-zinc-200 rounded-md bg-zinc-50"
+              />
+              <button
+                type="submit"
+                disabled={reservingPage || !reservePageInput}
+                className="h-7 px-2.5 text-[11px] font-semibold bg-zinc-900 text-white rounded-md hover:bg-zinc-800 disabled:opacity-45"
+              >
+                {reservingPage ? 'Saving…' : 'Reserve Pg #'}
+              </button>
+            </form>
           </div>
 
           {/* Inline Quick Uploader (adds pages directly to subject) */}
@@ -2002,7 +2257,7 @@ export function DigitalNotebookView({
                         onClick={() => void openBatchFillPicker()}
                         className="h-7 px-2 text-[11px] font-semibold border border-amber-300 rounded-lg bg-amber-50 text-amber-900 hover:bg-amber-100"
                       >
-                        Fill Empty ({subjectPages.filter((p) => !p.slot.selected_page).length})
+                        Upload for Missing Pages ({subjectPages.filter((p) => !p.slot.selected_page).length})
                       </button>
                     ) : null}
                   </div>
@@ -2259,12 +2514,12 @@ export function DigitalNotebookView({
                           {slot.include_in_compilation ? (
                             <>
                               <EyeOff className="w-3 h-3" />
-                              <span>Exclude</span>
+                              <span>Hide from Notebook</span>
                             </>
                           ) : (
                             <>
                               <Eye className="w-3 h-3" />
-                              <span>Include</span>
+                              <span>Show in Notebook</span>
                             </>
                           )}
                         </button>
@@ -2275,7 +2530,7 @@ export function DigitalNotebookView({
                           className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-amber-200 bg-amber-50 rounded-md text-amber-800 hover:bg-amber-100"
                         >
                           <AlertTriangle className="w-3 h-3" />
-                          <span>Missing</span>
+                          <span>Page Not Uploaded</span>
                         </button>
                         <button
                           type="button"
@@ -2284,7 +2539,7 @@ export function DigitalNotebookView({
                           className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium border border-zinc-200 bg-white rounded-md text-zinc-800 hover:bg-zinc-50"
                         >
                           <FolderSearch className="w-3 h-3" />
-                          <span>Replace</span>
+                          <span>Replace Photo</span>
                         </button>
                       </div>
                     </div>
@@ -2633,7 +2888,7 @@ export function DigitalNotebookView({
                 <div className="px-5 py-3.5 border-b border-zinc-100 flex items-center justify-between">
                   <div>
                     <h3 className="text-sm font-bold text-zinc-900">
-                      Fill {subjectPages.filter((p) => !p.slot.selected_page).length} Empty Notebook Pages
+                      Upload for Missing Pages ({subjectPages.filter((p) => !p.slot.selected_page).length} slots)
                     </h3>
                     <p className="text-xs text-zinc-500">
                       Click multiple uploaded pages in order, then assign them all in one step.

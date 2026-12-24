@@ -13,6 +13,7 @@ const submissionPageSchema = z.object({
   rotation: z.number().finite(),
   displayPosition: z.number().int().positive().max(200).optional(),
   notebookPageNumber: z.number().int().positive().max(9999).nullable().optional(),
+  fileHash: z.string().trim().regex(/^[a-fA-F0-9]{64}$/).nullable().optional(),
 });
 
 export type ValidSubmissionPage = z.infer<typeof submissionPageSchema> & {
@@ -61,6 +62,7 @@ export function validateUploadPageMetadata(value: unknown, expectedCount: number
     rotation: z.number().finite(),
     displayPosition: z.number().int().positive().max(200).optional(),
     notebookPageNumber: z.number().int().positive().max(9999).nullable().optional(),
+    fileHash: z.string().trim().regex(/^[a-fA-F0-9]{64}$/).nullable().optional(),
   })).length(expectedCount).max(60);
   const metadata = schema.parse(value);
   return metadata.map((page) => {
@@ -70,6 +72,7 @@ export function validateUploadPageMetadata(value: unknown, expectedCount: number
       rotation: 0 | 90 | 180 | 270;
       displayPosition?: number;
       notebookPageNumber?: number | null;
+      fileHash?: string | null;
     } = {
       width: page.width,
       height: page.height,
@@ -77,6 +80,7 @@ export function validateUploadPageMetadata(value: unknown, expectedCount: number
     };
     if (page.displayPosition !== undefined) out.displayPosition = page.displayPosition;
     if (page.notebookPageNumber !== undefined) out.notebookPageNumber = page.notebookPageNumber;
+    if (page.fileHash !== undefined) out.fileHash = page.fileHash;
     return out;
   });
 }

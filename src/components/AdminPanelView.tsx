@@ -18,6 +18,7 @@ import type {
   ReportRecord,
   StudentProfile,
   SubjectRecord,
+  SubmissionDuplicateReport,
   SubmissionRecord,
   TaskRecord,
 } from '../types/classwork';
@@ -117,6 +118,10 @@ export function AdminPanelView({
   const [confirmBulkDeleteSubs, setConfirmBulkDeleteSubs] = useState(false);
   const [deletingSubs, setDeletingSubs] = useState(false);
   const [approvingSubmissionId, setApprovingSubmissionId] = useState<string | null>(null);
+  const [bulkApproving, setBulkApproving] = useState(false);
+  const [expandedSubId, setExpandedSubId] = useState<string | null>(null);
+  const [duplicateReports, setDuplicateReports] = useState<Record<string, SubmissionDuplicateReport>>({});
+  const [conflictSub, setConflictSub] = useState<{ submission: SubmissionRecord; message: string } | null>(null);
   const [pdfStudioOpen, setPdfStudioOpen] = useState(false);
 
   useEffect(() => {
@@ -358,22 +363,83 @@ export function AdminPanelView({
     }
   }
 
-  async function handleApproveSubmission(submission: SubmissionRecord) {
+  async function handleToggleExpandSubmission(submission: SubmissionRecord) {
+    if (expandedSubId === submission.id) {
+      setExpandedSubId(null);
+      return;
+    }
+    setExpandedSubId(submission.id);
+    if (!duplicateReports[submission.id]) {
+      try {
+        const rep = await api.getSubmissionDuplicates(submission.id);
+        setDuplicateReports((prev) => ({ ...prev, [submission.id]: rep }));
+      } catch {
+        // non-blocking
+      }
+    }
+  }
+
+  async function handleApproveSubmission(
+    submission: SubmissionRecord,
+    conflictStrategy: 'fail' | 'replace' | 'shift' = 'fail'
+  ) {
     setApprovingSubmissionId(submission.id);
     try {
-      const result = await api.approveSubmission(submission.id);
+      const result = await api.approveSubmission(submission.id, { conflictStrategy });
+      setConflictSub(null);
+      const resNote = result.fulfilledReservations
+        ? ` Fulfilled ${result.fulfilledReservations} reserved missing page${result.fulfilledReservations === 1 ? '' : 's'}.`
+        : '';
       onToast(
         'success',
-        result.finalised
-          ? 'Work approved and published in the Digital Notebook. The task is fully finalised.'
-          : 'Work approved and its pages are now selected in the Digital Notebook. Review any remaining page slots to finish the task.'
+        `Approved and automatically published into the Digital Notebook.${resNote}`
       );
       await loadAllAdminData();
       onOpenTaskInNotebook(submission.task_id);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to approve work');
+      const msg = err instanceof Error ? err.message : 'Failed to approve work';
+      if (/already (exists|used)|conflict/i.test(msg) && conflictStrategy === 'fail') {
+        setConflictSub({ submission, message: msg });
+      }
+      onToast('error', msg);
     } finally {
       setApprovingSubmissionId(null);
+    }
+  }
+
+  async function handleBulkApproveSubmissions() {
+    if (selectedSubmissionIds.length === 0) return;
+    setBulkApproving(true);
+    try {
+      const res = await api.bulkApproveSubmissions(selectedSubmissionIds, 'fail');
+      const failed = res.results.filter((r) => !r.ok);
+      onToast(
+        failed.length > 0 ? 'info' : 'success',
+        failed.length > 0
+          ? `Approved ${res.approvedCount} submission(s). ${failed.length} skipped due to page conflicts: ${failed[0]?.error}`
+          : `Approved & auto-published ${res.approvedCount} submission(s) to the notebook.`
+      );
+      setSelectedSubmissionIds([]);
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Bulk approval failed');
+    } finally {
+      setBulkApproving(false);
+    }
+  }
+
+  async function handleRequestCorrections(submission: SubmissionRecord) {
+    const note = window.prompt('Describe what needs to be fixed or re-photographed:', submission.review_note || '');
+    if (note === null) return;
+    try {
+      await api.updateSubmissionLifecycle(submission.id, {
+        status: 'changes_requested',
+        review_note: note.trim() || 'Please check page clarity or page numbers and resubmit.',
+      });
+      onToast('success', 'Correction request sent to student.');
+      await loadAllAdminData();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to request corrections');
     }
   }
 
@@ -398,6 +464,7 @@ export function AdminPanelView({
 
   const pendingCount = students.filter((s) => s.status === 'pending').length;
   const openReportsCount = reports.filter((r) => r.status === 'open').length;
+  const pendingInboxCount = submissions.filter((s) => !s.is_hidden && s.status !== 'approved' && s.status !== 'finalized').length;
   const allTasksSelected = tasks.length > 0 && selectedTaskIds.length === tasks.length;
   const allSubmissionsSelected = submissions.length > 0 && selectedSubmissionIds.length === submissions.length;
 
@@ -429,7 +496,7 @@ export function AdminPanelView({
           [
             ['students', `Students (${pendingCount} pending)`],
             ['tasks', `Tasks & Merge (${tasks.length})`],
-            ['moderation', `Reports & Moderation (${openReportsCount} open)`],
+            ['moderation', `Upload Inbox & Reports (${pendingInboxCount + openReportsCount})`],
             ['class_subjects', 'Class 5 & Subjects'],
             ['audit', `Audit History (${auditLogs.length})`],
           ] as const
@@ -857,91 +924,201 @@ export function AdminPanelView({
           <div className="rounded-xl border border-[#E8E0D5] bg-white overflow-hidden">
             <div className="px-5 py-4 border-b border-[#F2ECE3]">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <h3 className="text-sm font-semibold text-[#603132]">All Submissions Moderation ({submissions.length})</h3>
-                <div className="flex flex-wrap items-center gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#603132]">
+                    Upload Inbox ({pendingInboxCount} awaiting review · {submissions.length} total)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Preview uploaded pages, check exact photo duplicates or page conflicts, and approve to auto-publish into the notebook.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
                   <label className="inline-flex items-center gap-2 text-xs text-slate-600">
                     <input type="checkbox" aria-label="Select all submissions" checked={allSubmissionsSelected} onChange={(event) => setSelectedSubmissionIds(event.target.checked ? submissions.map((sub) => sub.id) : [])} className="h-4 w-4 accent-[#603132]" />
                     Select all
                   </label>
                   {selectedSubmissionIds.length > 0 ? (
-                    <button type="button" onClick={() => setConfirmBulkDeleteSubs(true)} disabled={selectedSubmissionIds.length > 100} className="min-h-[36px] inline-flex items-center gap-2 rounded-lg bg-red-700 px-3 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50">
-                      <Trash2 className="w-3.5 h-3.5" /> Delete selected ({selectedSubmissionIds.length})
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleBulkApproveSubmissions()}
+                        disabled={bulkApproving || selectedSubmissionIds.length > 50}
+                        className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-[#128807] px-3 text-xs font-semibold text-white hover:bg-[#0E6E05] disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>{bulkApproving ? 'Publishing…' : `Bulk Approve (${selectedSubmissionIds.length})`}</span>
+                      </button>
+                      <button type="button" onClick={() => setConfirmBulkDeleteSubs(true)} disabled={selectedSubmissionIds.length > 100} className="min-h-[36px] inline-flex items-center gap-2 rounded-lg bg-red-700 px-3 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50">
+                        <Trash2 className="w-3.5 h-3.5" /> Delete selected ({selectedSubmissionIds.length})
+                      </button>
+                    </>
                   ) : null}
                 </div>
               </div>
+              {conflictSub ? (
+                <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-amber-950">
+                  <div>
+                    <strong>Page Conflict on {conflictSub.submission.contributor_name}&apos;s upload:</strong> {conflictSub.message}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleApproveSubmission(conflictSub.submission, 'shift')}
+                      className="px-2.5 py-1 rounded bg-[#603132] text-white font-semibold hover:bg-[#4A2526]"
+                    >
+                      Shift Existing Forward
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleApproveSubmission(conflictSub.submission, 'replace')}
+                      className="px-2.5 py-1 rounded bg-amber-700 text-white font-semibold hover:bg-amber-800"
+                    >
+                      Replace Existing Photo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConflictSub(null)}
+                      className="px-2 py-1 rounded border border-amber-300 bg-white text-amber-900"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
             {submissions.length === 0 ? (
               <p className="p-6 text-sm text-slate-500">No submissions recorded yet.</p>
             ) : (
               <div className="divide-y divide-[#F2ECE3]">
-                {submissions.map((sub) => (
-                  <div
-                    key={sub.id}
-                    className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                  >
-                    <div className="flex items-start gap-3 min-w-0">
-                      <input type="checkbox" aria-label={`Select submission from ${sub.contributor_name}`} checked={selectedSubmissionIds.includes(sub.id)} onChange={(event) => setSelectedSubmissionIds((current) => event.target.checked ? [...new Set([...current, sub.id])] : current.filter((id) => id !== sub.id))} className="mt-1 h-4 w-4 shrink-0 accent-[#603132]" />
-                      <div>
-                      <p className="text-sm font-semibold text-[#603132]">
-                        {sub.subject_short_name} · {sub.task_title}
-                        {sub.is_hidden ? (
-                          <span className="ml-2 text-xs text-red-700 font-medium">(Hidden)</span>
-                        ) : null}
-                      </p>
-                      <p className="text-xs text-slate-500 tabular-nums">
-                        {sub.contributor_name} (Roll {sub.contributor_roll}) · {sub.pages.length} pages ·{' '}
-                        {formatIstTimestamp(sub.submitted_at)}
-                      </p>
-                      <p className="mt-1 text-[11px] text-slate-500">Review page choices in Digital Notebook, then finalise the task to confirm the curated set.</p>
+                {submissions.map((sub) => {
+                  const isExpanded = expandedSubId === sub.id;
+                  const dupRep = duplicateReports[sub.id];
+                  return (
+                  <div key={sub.id} className="p-4 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <input type="checkbox" aria-label={`Select submission from ${sub.contributor_name}`} checked={selectedSubmissionIds.includes(sub.id)} onChange={(event) => setSelectedSubmissionIds((current) => event.target.checked ? [...new Set([...current, sub.id])] : current.filter((id) => id !== sub.id))} className="mt-1 h-4 w-4 shrink-0 accent-[#603132]" />
+                        <div>
+                          <p className="text-sm font-semibold text-[#603132] flex flex-wrap items-center gap-2">
+                            <span>{sub.subject_short_name} · {sub.chapter_title || sub.task_title}</span>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
+                              sub.status === 'approved' || sub.status === 'finalized'
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : sub.status === 'changes_requested'
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}>
+                              {sub.status.replace(/_/g, ' ')}
+                            </span>
+                            {sub.is_hidden ? (
+                              <span className="text-xs text-red-700 font-medium">(Hidden)</span>
+                            ) : null}
+                          </p>
+                          <p className="text-xs text-slate-500 tabular-nums">
+                            {sub.contributor_name} (Roll {sub.contributor_roll}) · {sub.pages.length} pages ·{' '}
+                            {formatIstTimestamp(sub.submitted_at)}
+                          </p>
+                          {sub.review_note ? (
+                            <p className="mt-1 text-xs text-amber-800">Note: {sub.review_note}</p>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleExpandSubmission(sub)}
+                          className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#603132] border border-[#E8E0D5] hover:bg-[#FAF8F5] rounded-lg"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>{isExpanded ? 'Hide Preview' : 'Preview & Check'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={approvingSubmissionId === sub.id || sub.is_hidden || sub.pages.length === 0}
+                          title={sub.pages.length === 0 ? 'No saved page records are available for this submission.' : undefined}
+                          onClick={() => void handleApproveSubmission(sub)}
+                          className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-[#128807] hover:bg-[#0E6E05] rounded-lg disabled:opacity-45"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{approvingSubmissionId === sub.id ? 'Publishing…' : 'Approve & Publish'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRequestCorrections(sub)}
+                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-800 border border-amber-200 hover:bg-amber-50 rounded-lg"
+                        >
+                          <span>Request Fix</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleHideSubmission(sub)}
+                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-[#E8E0D5] hover:bg-slate-50 rounded-lg"
+                        >
+                          {sub.is_hidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                          <span>{sub.is_hidden ? 'Unhide' : 'Hide'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteSub(sub)}
+                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 border border-red-200 hover:bg-red-50 rounded-lg"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={approvingSubmissionId === sub.id || sub.is_hidden || sub.pages.length === 0}
-                        title={sub.pages.length === 0 ? 'No saved page records are available for this submission.' : undefined}
-                        onClick={() => handleApproveSubmission(sub)}
-                        className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-[#128807] hover:bg-[#0E6E05] rounded-lg disabled:opacity-45"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>{approvingSubmissionId === sub.id ? 'Approving…' : 'Approve to notebook'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenTaskInNotebook(sub.task_id)}
-                        className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 border border-[#E8E0D5] hover:bg-slate-50 rounded-lg"
-                      >
-                        <span>Review pages</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleHideSubmission(sub)}
-                        className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 border border-[#E8E0D5] hover:bg-slate-50 rounded-lg"
-                      >
-                        {sub.is_hidden ? (
-                          <>
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Unhide</span>
-                          </>
+
+                    {isExpanded ? (
+                      <div className="rounded-xl border border-[#E8E0D5] bg-[#FAF8F5] p-3.5 space-y-3">
+                        {dupRep && (dupRep.exactFileMatches.length > 0 || dupRep.pageNumberConflicts.length > 0 || dupRep.reservedNumberMatches.length > 0) ? (
+                          <div className="space-y-1.5 text-xs">
+                            {dupRep.exactFileMatches.map((m) => (
+                              <div key={m.pageId} className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-red-900">
+                                <strong>Exact Photo Duplicate:</strong> {m.originalFilename} matches an earlier upload by {m.matchingContributorName}.
+                              </div>
+                            ))}
+                            {dupRep.pageNumberConflicts.map((c) => (
+                              <div key={c.pageId} className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-amber-900">
+                                <strong>Page Conflict:</strong> Requested Pg #{c.requestedNumber} already exists in this subject{c.existingChapterTitle ? ` (${c.existingChapterTitle})` : ''}.
+                              </div>
+                            ))}
+                            {dupRep.reservedNumberMatches.map((r) => (
+                              <div key={r.pageId} className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-emerald-900">
+                                <strong>Fulfills Reservation:</strong> Matches reserved Pg #{r.notebookPageNumber}{r.label ? ` (${r.label})` : ''}.
+                              </div>
+                            ))}
+                          </div>
+                        ) : dupRep ? (
+                          <p className="text-xs text-emerald-700 font-medium">No exact photo duplicates or page-number conflicts detected.</p>
                         ) : (
-                          <>
-                            <EyeOff className="w-3.5 h-3.5" />
-                            <span>Hide</span>
-                          </>
+                          <p className="text-xs text-slate-500">Checking duplicates and page numbers…</p>
                         )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteSub(sub)}
-                        className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-red-700 border border-red-200 hover:bg-red-50 rounded-lg"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Remove</span>
-                      </button>
-                    </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
+                          {sub.pages.map((pg, idx) => (
+                            <div key={pg.id} className="rounded-lg border border-[#E8E0D5] bg-white p-1.5 space-y-1">
+                              <div className="aspect-[3/4] rounded bg-slate-50 overflow-hidden flex items-center justify-center">
+                                {pg.signed_url ? (
+                                  <img
+                                    src={pg.signed_url}
+                                    alt={`Page ${idx + 1}`}
+                                    style={{ transform: `rotate(${pg.rotation}deg)` }}
+                                    className="max-h-full max-w-full object-contain"
+                                  />
+                                ) : (
+                                  <span className="text-[10px] text-slate-400">No preview</span>
+                                )}
+                              </div>
+                              <p className="text-[10px] font-mono text-center text-[#603132]">
+                                {pg.notebook_page_number ? `Pg #${pg.notebook_page_number}` : `Upload #${idx + 1}`}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
-                ))}
+                );
+                })}
               </div>
             )}
           </div>

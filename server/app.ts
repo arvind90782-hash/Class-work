@@ -975,6 +975,7 @@ export function createApiApp(): express.Express {
         submissionId: z.string().trim().optional(),
         taskId: z.string().trim().optional(),
         subjectId: z.string().trim().optional(),
+        chapterId: z.string().trim().nullable().optional(),
         academicDate: z.string().trim(),
         title: z.string().trim().optional(),
         chapter: z.string().trim().nullable().optional(),
@@ -999,17 +1000,19 @@ export function createApiApp(): express.Express {
 
       let taskId = body.taskId || '';
       if (!taskId) {
-        if (!body.subjectId || !body.title || body.title.length < 2) {
-          res.status(400).json({ error: 'Select an existing task or provide a subject and clear task title.' });
+        const effectiveTitle = body.title?.trim() || body.chapter?.trim() || '';
+        if (!body.subjectId || effectiveTitle.length < 2) {
+          res.status(400).json({ error: 'Select an existing chapter/work item or provide a subject and title.' });
           return;
         }
         const cls = await repo.getClassRecord();
         const createdTask = await repo.createTask({
           classId: cls.id,
           subjectId: body.subjectId,
+          chapterId: body.chapterId ?? null,
           academicDate: body.academicDate,
-          title: body.title,
-          chapter: body.chapter ?? null,
+          title: effectiveTitle,
+          chapter: body.chapter ?? effectiveTitle,
           exercise: body.exercise ?? null,
           pageNumbers: body.pageNumbers ?? null,
           questionNumbers: body.questionNumbers ?? null,
@@ -1058,6 +1061,7 @@ export function createApiApp(): express.Express {
         originalFilename: z.string().trim().min(1).max(160),
         mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']),
         fileSizeBytes: z.number().int().positive().max(15 * 1024 * 1024),
+        fileHash: z.string().trim().regex(/^[a-fA-F0-9]{64}$/).nullable().optional(),
         width: z.number().int().positive().max(12000),
         height: z.number().int().positive().max(12000),
         rotation: z.number().int().optional(),
@@ -1066,6 +1070,7 @@ export function createApiApp(): express.Express {
       const finalizeSchema = z.object({
         submissionId: z.string().trim().optional(),
         taskId: z.string().trim().min(1),
+        chapterId: z.string().trim().nullable().optional(),
         academicDate: z.string().trim(),
         notes: z.string().max(500).nullable().optional(),
         confirmationChecked: z.literal(true),
@@ -1102,46 +1107,11 @@ export function createApiApp(): express.Express {
         originalFilename: p.originalFilename.slice(0, 140),
         mimeType: p.mimeType,
         fileSizeBytes: p.fileSizeBytes,
+        fileHash: p.fileHash ?? null,
         width: p.width,
         height: p.height,
         rotation: normalizeRotation(p.rotation ?? 0),
       }));
-
-      const incomingNumbers = uploadedPages
-        .map((p) => p.notebookPageNumber)
-        .filter((n): n is number => typeof n === 'number' && n >= 1);
-
-      if (body.status === 'submitted' && incomingNumbers.length > 0) {
-        try {
-          const fastRepo = repo as {
-            getTaskSubjectId?: (tid: string) => Promise<string | null>;
-            getSubjectSelectionNumbers?: (sid: string) => Promise<Array<{ id: string; taskId: string; notebook_page_number: number | null }>>;
-          };
-          let existingNumbered: Array<{ id: string; taskId: string; notebook_page_number: number | null }> = [];
-          if (fastRepo.getTaskSubjectId && fastRepo.getSubjectSelectionNumbers) {
-            const sid = await fastRepo.getTaskSubjectId(body.taskId);
-            if (sid) existingNumbered = await fastRepo.getSubjectSelectionNumbers(sid);
-          }
-          if (existingNumbered.length > 0) {
-            const shifts = computeNonDestructiveShift(existingNumbered, incomingNumbers);
-            if (shifts.length > 0) {
-              const taskBySel = new Map(existingNumbered.map((e) => [e.id, e.taskId]));
-              await Promise.all(
-                shifts.map((sh) =>
-                  repo.updateNotebookSlotNumber(
-                    req.authUser!.id,
-                    taskBySel.get(sh.id) || body.taskId,
-                    sh.id,
-                    sh.notebook_page_number
-                  )
-                )
-              );
-            }
-          }
-        } catch (shiftErr) {
-          console.warn('[non-destructive shift] Skipped auto-shift:', shiftErr);
-        }
-      }
 
       if (body.submissionId) {
         const submission = await repo.appendSubmissionPages(
@@ -1162,6 +1132,7 @@ export function createApiApp(): express.Express {
 
       const submission = await repo.createSubmission({
         taskId: body.taskId,
+        chapterId: body.chapterId ?? null,
         contributorId: req.authUser!.id,
         academicDate: body.academicDate,
         notes: body.notes?.trim() || null,
@@ -1671,11 +1642,73 @@ export function createApiApp(): express.Express {
 
   app.post('/api/submissions/:id/approve', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
     try {
+      const schema = z.object({
+        chapterId: z.string().trim().nullable().optional(),
+        conflictStrategy: z.enum(['fail', 'replace', 'shift']).optional(),
+        pageNumbers: z.record(z.string(), z.number().int().min(1).max(9999).nullable()).optional(),
+      });
+      const parsed = schema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid approval payload' });
+        return;
+      }
       const { repo } = getBackendServices();
-      const result = await repo.approveSubmissionByOwner(req.authUser!.id, String(req.params.id));
+      const result = await repo.approveSubmissionByOwner(req.authUser!.id, String(req.params.id), parsed.data);
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: safeApiError(err, 'Failed to approve work') });
+    }
+  });
+
+  app.post('/api/submissions/bulk-approve', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        submissionIds: z.array(z.string().uuid()).min(1).max(50),
+        conflictStrategy: z.enum(['fail', 'replace', 'shift']).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Select between 1 and 50 valid submissions to approve.' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      if (repo.bulkApproveSubmissionsByOwner) {
+        const result = await repo.bulkApproveSubmissionsByOwner(req.authUser!.id, parsed.data.submissionIds, {
+          conflictStrategy: parsed.data.conflictStrategy,
+        });
+        res.json(result);
+        return;
+      }
+      const results: Array<{ submissionId: string; ok: boolean; error?: string }> = [];
+      let approvedCount = 0;
+      for (const sid of parsed.data.submissionIds) {
+        try {
+          await repo.approveSubmissionByOwner(req.authUser!.id, sid, {
+            conflictStrategy: parsed.data.conflictStrategy,
+          });
+          approvedCount += 1;
+          results.push({ submissionId: sid, ok: true });
+        } catch (err) {
+          results.push({ submissionId: sid, ok: false, error: err instanceof Error ? err.message : 'Approval failed' });
+        }
+      }
+      res.json({ approvedCount, results });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Bulk approval failed') });
+    }
+  });
+
+  app.get('/api/submissions/:id/duplicates', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      if (!repo.getSubmissionDuplicateReport) {
+        res.json({ exactFileMatches: [], pageNumberConflicts: [], reservedNumberMatches: [] });
+        return;
+      }
+      const report = await repo.getSubmissionDuplicateReport(String(req.params.id));
+      res.json(report);
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Could not run duplicate check') });
     }
   });
 
@@ -1933,37 +1966,28 @@ export function createApiApp(): express.Express {
       try {
         const subjectId = String(req.params.subjectId);
         const { repo } = getBackendServices();
-        const subjectTasks = await repo.listTasks({ subjectId }, false);
-        const details = await Promise.all(
-          subjectTasks.map((t) => repo.getTaskDetail(t.id, false).catch(() => null))
-        );
-        const reservedPages: Array<{
-          notebook_page_number: number;
-          task_id: string;
-          task_title: string;
-          academic_date: string;
-          selection_id: string;
-          contributor_name: string;
-        }> = [];
-        for (const d of details) {
-          if (!d) continue;
-          for (const sel of d.selections ?? []) {
-            if (!sel.include_in_compilation || !sel.selected_page) continue;
-            const num = sel.notebook_page_number ?? sel.selected_page.notebook_page_number ?? sel.slot_number;
-            if (num >= 1) {
-              reservedPages.push({
-                notebook_page_number: num,
-                task_id: d.id,
-                task_title: d.title,
-                academic_date: d.academic_date,
-                selection_id: sel.id,
-                contributor_name: sel.selected_page.contributor_name || 'Student',
-              });
-            }
-          }
+        if (repo.getSubjectNotebookTree) {
+          const tree = await repo.getSubjectNotebookTree(subjectId, req.authUser!.role === 'owner');
+          const reservedPages = tree.pages
+            .filter((p) => p.notebook_page_number != null && p.notebook_page_number >= 1)
+            .map((p) => ({
+              notebook_page_number: p.notebook_page_number as number,
+              task_id: p.task_id,
+              task_title: p.chapter_title || p.task_title,
+              academic_date: p.academic_date,
+              selection_id: p.selection_id,
+              contributor_name: p.page?.contributor_name || 'Student',
+            }))
+            .sort((a, b) => a.notebook_page_number - b.notebook_page_number);
+          res.json({
+            reservedPages,
+            openReservations: tree.reservedPages,
+            nextPageNumber: tree.nextPageNumber,
+            archivedNumbers: tree.archivedNumbers,
+          });
+          return;
         }
-        reservedPages.sort((a, b) => a.notebook_page_number - b.notebook_page_number);
-        res.json({ reservedPages });
+        res.json({ reservedPages: [], openReservations: [], nextPageNumber: 1, archivedNumbers: [] });
       } catch (err) {
         res.status(500).json({ error: safeApiError(err, 'Failed to check reserved pages') });
       }
@@ -2017,6 +2041,201 @@ export function createApiApp(): express.Express {
       }
     }
   );
+
+  // --------------------------------------------------------------------------
+  // Chapters, Subject Notebook Tree, Reservations & Page Organization
+  // --------------------------------------------------------------------------
+  app.get('/api/chapters', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const subjectId = typeof req.query.subjectId === 'string' ? req.query.subjectId : undefined;
+      const chapters = repo.listChapters ? await repo.listChapters(subjectId) : [];
+      res.json({ chapters });
+    } catch (err) {
+      res.status(500).json({ error: safeApiError(err, 'Failed to load chapters') });
+    }
+  });
+
+  app.post('/api/chapters', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        subjectId: z.string().trim().min(1),
+        title: z.string().trim().min(1).max(180),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Provide subject and chapter title.' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      if (!repo.ensureChapter) {
+        res.status(400).json({ error: 'Chapters endpoint unavailable' });
+        return;
+      }
+      const chapter = await repo.ensureChapter(req.authUser!.id, parsed.data.subjectId, parsed.data.title);
+      res.status(201).json({ chapter });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Unable to create chapter') });
+    }
+  });
+
+  app.patch('/api/chapters/:id', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        title: z.string().trim().min(1).max(180).optional(),
+        display_order: z.number().int().min(1).optional(),
+        is_archived: z.boolean().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid chapter update' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      if (!repo.updateChapterByOwner) {
+        res.status(400).json({ error: 'Chapter update unavailable' });
+        return;
+      }
+      const chapter = await repo.updateChapterByOwner(req.authUser!.id, String(req.params.id), parsed.data);
+      res.json({ chapter });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to update chapter') });
+    }
+  });
+
+  app.put('/api/notebook/subjects/:subjectId/chapters/reorder', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({ orderedChapterIds: z.array(z.string().min(1)).min(1) });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Provide ordered chapter IDs.' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      if (!repo.reorderSubjectChaptersByOwner) {
+        res.json({ chapters: [] });
+        return;
+      }
+      const chapters = await repo.reorderSubjectChaptersByOwner(
+        req.authUser!.id,
+        String(req.params.subjectId),
+        parsed.data.orderedChapterIds
+      );
+      res.json({ chapters });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to reorder chapters') });
+    }
+  });
+
+  app.get('/api/notebook/subjects/:subjectId/tree', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      if (!repo.getSubjectNotebookTree) {
+        res.status(400).json({ error: 'Notebook tree unavailable' });
+        return;
+      }
+      const tree = await repo.getSubjectNotebookTree(
+        String(req.params.subjectId),
+        req.authUser!.role === 'owner'
+      );
+      res.json(tree);
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to load subject notebook') });
+    }
+  });
+
+  app.post('/api/notebook/pages/:selectionId/move-chapter', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({ targetChapterId: z.string().trim().min(1) });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Select a destination chapter.' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      if (!repo.moveNotebookPageToChapter) {
+        res.status(400).json({ error: 'Move chapter unavailable' });
+        return;
+      }
+      const selection = await repo.moveNotebookPageToChapter(
+        req.authUser!.id,
+        String(req.params.selectionId),
+        parsed.data.targetChapterId
+      );
+      res.json({ selection });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to move page to chapter') });
+    }
+  });
+
+  app.post('/api/notebook/pages/:selectionId/archive', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        archived: z.boolean().default(true),
+        reason: z.string().trim().max(300).optional(),
+      });
+      const parsed = schema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid archive request.' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      if (!repo.archiveNotebookPage) {
+        res.status(400).json({ error: 'Archive unavailable' });
+        return;
+      }
+      await repo.archiveNotebookPage(
+        req.authUser!.id,
+        String(req.params.selectionId),
+        parsed.data.archived,
+        parsed.data.reason
+      );
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to archive page') });
+    }
+  });
+
+  app.post('/api/notebook/subjects/:subjectId/reservations', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        chapterId: z.string().trim().nullable().optional(),
+        notebookPageNumber: z.number().int().min(1).max(9999),
+        label: z.string().trim().max(160).nullable().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Provide a valid page number to reserve.' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      if (!repo.reserveNotebookPageNumber) {
+        res.status(400).json({ error: 'Page reservation unavailable' });
+        return;
+      }
+      const reservation = await repo.reserveNotebookPageNumber(req.authUser!.id, {
+        subjectId: String(req.params.subjectId),
+        chapterId: parsed.data.chapterId ?? null,
+        notebookPageNumber: parsed.data.notebookPageNumber,
+        label: parsed.data.label ?? null,
+      });
+      res.status(201).json({ reservation });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to reserve page number') });
+    }
+  });
+
+  app.delete('/api/notebook/reservations/:id', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      if (repo.cancelReservedPageNumber) {
+        await repo.cancelReservedPageNumber(req.authUser!.id, String(req.params.id));
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to cancel reservation') });
+    }
+  });
 
   app.post(
     '/api/notebook/history/:historyId/restore',

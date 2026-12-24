@@ -2,6 +2,7 @@ import type {
   AccountStatus,
   AuditLogRecord,
   AuthSessionResponse,
+  ChapterRecord,
   ClassRecord,
   DashboardSummary,
   FeedbackCategory,
@@ -16,13 +17,29 @@ import type {
   ReportCategory,
   ReportRecord,
   ReportStatus,
+  ReservedPageRecord,
   SimilarTaskSuggestion,
   StudentProfile,
+  SubjectNotebookData,
   SubjectRecord,
+  SubmissionDuplicateReport,
   SubmissionLifecycleStatus,
   SubmissionRecord,
   TaskRecord,
 } from '../types/classwork';
+
+export async function computeFileSha256(file: Blob): Promise<string | null> {
+  try {
+    if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+    const buf = await file.arrayBuffer();
+    const digest = await crypto.subtle.digest('SHA-256', buf);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return null;
+  }
+}
 
 // Held strictly in JS memory (never localStorage or sessionStorage)
 let memoryBearerToken: string | null = null;
@@ -299,10 +316,6 @@ export const api = {
   },
 
   // Submissions
-  approveSubmission(submissionId: string): Promise<{ taskId: string; finalised: boolean }> {
-    return requestJson(`/api/submissions/${encodeURIComponent(submissionId)}/approve`, { method: 'POST' });
-  },
-
   listSubmissions(
     params: Record<string, string | undefined> = {}
   ): Promise<{ submissions: SubmissionRecord[] }> {
@@ -319,6 +332,7 @@ export const api = {
       submissionId?: string;
       taskId?: string;
       subjectId?: string;
+      chapterId?: string | null;
       academicDate: string;
       title?: string;
       chapter?: string | null;
@@ -335,43 +349,48 @@ export const api = {
         rotation: 0 | 90 | 180 | 270;
         displayPosition: number;
         notebookPageNumber: number | null;
+        fileHash?: string | null;
       }>;
     },
     onProgress: (percent: number) => void
   ): Promise<{ supported: true; submission: SubmissionRecord; taskId: string } | { supported: false }> {
     onProgress(10);
-    const prep = await requestJson<
-      | { directUpload: false }
-      | {
-          directUpload: true;
-          taskId: string;
-          targets: Array<{ index: number; storagePath: string; signedUrl: string }>;
-        }
-    >('/api/submissions/prepare-upload', {
-      method: 'POST',
-      body: JSON.stringify({
-        submissionId: input.submissionId,
-        taskId: input.taskId,
-        subjectId: input.subjectId,
-        academicDate: input.academicDate,
-        title: input.title,
-        chapter: input.chapter,
-        exercise: input.exercise,
-        pageNumbers: input.pageNumbers,
-        questionNumbers: input.questionNumbers,
-        instructions: input.instructions,
-        files: input.files.map((f) => ({
-          originalFilename: f.file.name,
-          mimeType: f.file.type || 'image/jpeg',
-          fileSizeBytes: f.file.size,
-          width: f.width,
-          height: f.height,
-          rotation: f.rotation,
-          displayPosition: f.displayPosition,
-          notebookPageNumber: f.notebookPageNumber,
-        })),
+    const [hashes, prep] = await Promise.all([
+      Promise.all(input.files.map((f) => f.fileHash ?? computeFileSha256(f.file))),
+      requestJson<
+        | { directUpload: false }
+        | {
+            directUpload: true;
+            taskId: string;
+            targets: Array<{ index: number; storagePath: string; signedUrl: string }>;
+          }
+      >('/api/submissions/prepare-upload', {
+        method: 'POST',
+        body: JSON.stringify({
+          submissionId: input.submissionId,
+          taskId: input.taskId,
+          subjectId: input.subjectId,
+          chapterId: input.chapterId ?? null,
+          academicDate: input.academicDate,
+          title: input.title,
+          chapter: input.chapter,
+          exercise: input.exercise,
+          pageNumbers: input.pageNumbers,
+          questionNumbers: input.questionNumbers,
+          instructions: input.instructions,
+          files: input.files.map((f) => ({
+            originalFilename: f.file.name,
+            mimeType: f.file.type || 'image/jpeg',
+            fileSizeBytes: f.file.size,
+            width: f.width,
+            height: f.height,
+            rotation: f.rotation,
+            displayPosition: f.displayPosition,
+            notebookPageNumber: f.notebookPageNumber,
+          })),
+        }),
       }),
-    });
+    ]);
 
     if (!prep.directUpload) {
       return { supported: false };
@@ -442,6 +461,7 @@ export const api = {
         body: JSON.stringify({
           submissionId: input.submissionId,
           taskId: prep.taskId,
+          chapterId: input.chapterId ?? null,
           academicDate: input.academicDate,
           notes: input.notes ?? null,
           confirmationChecked: true,
@@ -456,6 +476,7 @@ export const api = {
               originalFilename: item.file.name,
               mimeType: item.file.type || 'image/jpeg',
               fileSizeBytes: item.file.size,
+              fileHash: hashes[t.index] ?? null,
               width: item.width,
               height: item.height,
               rotation: item.rotation,
@@ -714,8 +735,106 @@ export const api = {
       selection_id: string;
       contributor_name: string;
     }>;
+    openReservations?: ReservedPageRecord[];
+    nextPageNumber?: number;
+    archivedNumbers?: number[];
   }> {
     return requestJson(`/api/notebook/subjects/${encodeURIComponent(subjectId)}/reserved-pages`);
+  },
+
+  // Chapters, Reservations, Duplicates & Auto-Publish Approval
+  listChapters(subjectId?: string): Promise<{ chapters: ChapterRecord[] }> {
+    const q = subjectId ? `?subjectId=${encodeURIComponent(subjectId)}` : '';
+    return requestJson(`/api/chapters${q}`);
+  },
+
+  createChapter(subjectId: string, title: string): Promise<{ chapter: ChapterRecord }> {
+    return requestJson('/api/chapters', {
+      method: 'POST',
+      body: JSON.stringify({ subjectId, title }),
+    });
+  },
+
+  updateChapter(
+    chapterId: string,
+    updates: { title?: string; display_order?: number; is_archived?: boolean }
+  ): Promise<{ chapter: ChapterRecord }> {
+    return requestJson(`/api/chapters/${encodeURIComponent(chapterId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  },
+
+  reorderSubjectChapters(subjectId: string, orderedChapterIds: string[]): Promise<{ chapters: ChapterRecord[] }> {
+    return requestJson(`/api/notebook/subjects/${encodeURIComponent(subjectId)}/chapters/reorder`, {
+      method: 'PUT',
+      body: JSON.stringify({ orderedChapterIds }),
+    });
+  },
+
+  getSubjectNotebookTree(subjectId: string): Promise<SubjectNotebookData> {
+    return requestJson(`/api/notebook/subjects/${encodeURIComponent(subjectId)}/tree`);
+  },
+
+  moveNotebookPageToChapter(
+    selectionId: string,
+    targetChapterId: string
+  ): Promise<{ selection: NotebookPageSelectionRecord }> {
+    return requestJson(`/api/notebook/pages/${encodeURIComponent(selectionId)}/move-chapter`, {
+      method: 'POST',
+      body: JSON.stringify({ targetChapterId }),
+    });
+  },
+
+  archiveNotebookPage(selectionId: string, archived: boolean = true, reason?: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/notebook/pages/${encodeURIComponent(selectionId)}/archive`, {
+      method: 'POST',
+      body: JSON.stringify({ archived, reason }),
+    });
+  },
+
+  reserveNotebookPageNumber(
+    subjectId: string,
+    input: { chapterId?: string | null; notebookPageNumber: number; label?: string | null }
+  ): Promise<{ reservation: ReservedPageRecord }> {
+    return requestJson(`/api/notebook/subjects/${encodeURIComponent(subjectId)}/reservations`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  cancelReservedPageNumber(reservationId: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/notebook/reservations/${encodeURIComponent(reservationId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getSubmissionDuplicates(submissionId: string): Promise<SubmissionDuplicateReport> {
+    return requestJson(`/api/submissions/${encodeURIComponent(submissionId)}/duplicates`);
+  },
+
+  approveSubmission(
+    submissionId: string,
+    options?: {
+      chapterId?: string | null;
+      conflictStrategy?: 'fail' | 'replace' | 'shift';
+      pageNumbers?: Record<string, number | null>;
+    }
+  ): Promise<{ taskId: string; finalised: boolean; publishedSelectionIds?: string[]; fulfilledReservations?: number }> {
+    return requestJson(`/api/submissions/${encodeURIComponent(submissionId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    });
+  },
+
+  bulkApproveSubmissions(
+    submissionIds: string[],
+    conflictStrategy?: 'fail' | 'replace' | 'shift'
+  ): Promise<{ approvedCount: number; results: Array<{ submissionId: string; ok: boolean; error?: string }> }> {
+    return requestJson('/api/submissions/bulk-approve', {
+      method: 'POST',
+      body: JSON.stringify({ submissionIds, conflictStrategy }),
+    });
   },
 
   createTask(input: {

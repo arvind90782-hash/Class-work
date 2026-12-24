@@ -317,3 +317,156 @@ test('submission lifecycle, append, replace, reorder, and independent notebook n
   else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
 });
 
+
+
+test('re-engineered hierarchy: chapter deduplication, continuous numbering, reservations, duplicates, move, and archive non-reuse', async () => {
+  const previousOwnerPassword = process.env.OWNER_INITIAL_PASSWORD;
+  process.env.OWNER_INITIAL_PASSWORD = 'MemoryTestOwnerPass6!';
+  const storage = new LocalPrivateStorageService();
+  const repo = new InMemoryClassworkRepository(storage, []);
+  const cls = await repo.getClassRecord();
+  const owner = await repo.authenticateUser('owner@example.invalid', 'MemoryTestOwnerPass6!');
+  assert.ok(owner);
+  const evs = (await repo.listSubjects()).find((s) => s.code === 'EVS')!;
+
+  const ch1a = await repo.ensureChapter(owner.id, evs.id, '  Chapter 1:   Plants  ');
+  const ch1b = await repo.ensureChapter(owner.id, evs.id, 'chapter 1: plants');
+  assert.equal(ch1a.id, ch1b.id);
+  const ch2 = await repo.ensureChapter(owner.id, evs.id, 'Chapter 2: Water');
+  assert.notEqual(ch1a.id, ch2.id);
+
+  const t1 = await repo.createTask({
+    classId: cls.id,
+    subjectId: evs.id,
+    chapterId: ch1a.id,
+    academicDate: '2026-04-01',
+    title: 'Plants Notes',
+    expectedPageCount: 3,
+    createdBy: owner.id,
+  });
+  const detailBeforeApproval = await repo.getTaskDetail(t1.id, true);
+  assert.equal(detailBeforeApproval?.selections?.length, 0);
+
+  const hashA = 'a'.repeat(64);
+  const sub1 = await repo.createSubmission({
+    taskId: t1.id,
+    chapterId: ch1a.id,
+    contributorId: owner.id,
+    academicDate: t1.academic_date,
+    confirmationChecked: true,
+    pages: [
+      {
+        pageNumber: 1,
+        storageBucket: 'notebook-pages',
+        storagePath: t1.id + '/p1.jpg',
+        originalFilename: 'p1.jpg',
+        mimeType: 'image/jpeg',
+        fileSizeBytes: 120,
+        fileHash: hashA,
+        width: 1000,
+        height: 1400,
+        rotation: 0,
+      },
+      {
+        pageNumber: 2,
+        storageBucket: 'notebook-pages',
+        storagePath: t1.id + '/p2.jpg',
+        originalFilename: 'p2.jpg',
+        mimeType: 'image/jpeg',
+        fileSizeBytes: 140,
+        width: 1000,
+        height: 1400,
+        rotation: 0,
+      },
+    ],
+  });
+
+  const ap1 = await repo.approveSubmissionByOwner(owner.id, sub1.id);
+  assert.equal(ap1.publishedSelectionIds?.length, 2);
+
+  const res3 = await repo.reserveNotebookPageNumber(owner.id, {
+    subjectId: evs.id,
+    chapterId: ch1a.id,
+    notebookPageNumber: 3,
+    label: 'Leaf diagram',
+  });
+  assert.equal(res3.status, 'reserved');
+
+  const t2 = await repo.createTask({
+    classId: cls.id,
+    subjectId: evs.id,
+    chapterId: ch2.id,
+    academicDate: '2026-04-02',
+    title: 'Water Cycle',
+    expectedPageCount: 1,
+    createdBy: owner.id,
+  });
+  const sub2 = await repo.createSubmission({
+    taskId: t2.id,
+    chapterId: ch2.id,
+    contributorId: owner.id,
+    academicDate: t2.academic_date,
+    confirmationChecked: true,
+    pages: [{
+      pageNumber: 1,
+      storageBucket: 'notebook-pages',
+      storagePath: t2.id + '/p1.jpg',
+      originalFilename: 'p1.jpg',
+      mimeType: 'image/jpeg',
+      fileSizeBytes: 150,
+      fileHash: hashA,
+      width: 1000,
+      height: 1400,
+      rotation: 0,
+    }],
+  });
+
+  const dupRep = await repo.getSubmissionDuplicateReport(sub2.id);
+  assert.equal(dupRep.exactFileMatches.length, 1);
+
+  await repo.approveSubmissionByOwner(owner.id, sub2.id);
+  let tree = await repo.getSubjectNotebookTree(evs.id, true);
+  const ch2Page = tree.pages.find((p) => p.task_id === t2.id);
+  assert.equal(ch2Page?.notebook_page_number, 4);
+
+  const sub3 = await repo.createSubmission({
+    taskId: t1.id,
+    chapterId: ch1a.id,
+    contributorId: owner.id,
+    academicDate: t1.academic_date,
+    confirmationChecked: true,
+    pages: [{
+      pageNumber: 1,
+      notebookPageNumber: 3,
+      storageBucket: 'notebook-pages',
+      storagePath: t1.id + '/leaf.jpg',
+      originalFilename: 'leaf.jpg',
+      mimeType: 'image/jpeg',
+      fileSizeBytes: 160,
+      width: 1000,
+      height: 1400,
+      rotation: 0,
+    }],
+  });
+  const ap3 = await repo.approveSubmissionByOwner(owner.id, sub3.id);
+  assert.equal(ap3.fulfilledReservations, 1);
+  assert.equal((await repo.listReservedPages(evs.id)).length, 0);
+
+  tree = await repo.getSubjectNotebookTree(evs.id, true);
+  const page4Id = tree.pages.find((p) => p.notebook_page_number === 4)!.selection_id;
+  await repo.reorderSubjectPages(owner.id, evs.id, [page4Id, ...tree.pages.filter((p) => p.selection_id !== page4Id).map((p) => p.selection_id)]);
+  await repo.moveNotebookPageToChapter(owner.id, page4Id, ch1a.id);
+  tree = await repo.getSubjectNotebookTree(evs.id, true);
+  const movedPage4 = tree.pages.find((p) => p.selection_id === page4Id);
+  assert.equal(movedPage4?.chapter_id, ch1a.id);
+  assert.equal(movedPage4?.notebook_page_number, 4);
+
+  await repo.archiveNotebookPage(owner.id, page4Id, true, 'Archive test');
+  await assert.rejects(
+    () => repo.reserveNotebookPageNumber(owner.id, { subjectId: evs.id, notebookPageNumber: 4 }),
+    /archived\/deleted and cannot be reused/i
+  );
+
+  if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
+  else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
+});
