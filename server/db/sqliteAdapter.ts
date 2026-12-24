@@ -1541,10 +1541,50 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       historyBySelection.set(selId, list);
     }
 
-    const selections: NotebookPageSelectionRecord[] = selectionRows.map((s) => {
+    const selections: NotebookPageSelectionRecord[] = await Promise.all(selectionRows.map(async (s) => {
       const slotNum = Number(s.slot_number);
       const selectedId = s.selected_submission_page_id ? String(s.selected_submission_page_id) : null;
-      const selectedPage = selectedId ? pageById.get(selectedId) ?? null : null;
+      let selectedPage = selectedId ? pageById.get(selectedId) ?? null : null;
+      if (selectedId && !selectedPage) {
+        const crossRow = this.db
+          .prepare(
+            `SELECT sp.*, s.contributor_id, st.display_name AS contributor_name
+             FROM submission_pages sp
+             JOIN submissions s ON s.id = sp.submission_id
+             JOIN students st ON st.id = s.contributor_id
+             WHERE sp.id = ?`
+          )
+          .get(selectedId) as Record<string, unknown> | undefined;
+        if (crossRow) {
+          const signedUrl = await this.storage
+            .getSignedUrl('notebook-pages', String(crossRow.storage_path), 3600)
+            .catch(() => '');
+          selectedPage = {
+            id: String(crossRow.id),
+            submission_id: String(crossRow.submission_id),
+            page_number: Number(crossRow.page_number),
+            display_position: crossRow.display_position !== undefined && crossRow.display_position !== null
+              ? Number(crossRow.display_position)
+              : Number(crossRow.page_number),
+            notebook_page_number: crossRow.notebook_page_number !== undefined && crossRow.notebook_page_number !== null
+              ? Number(crossRow.notebook_page_number)
+              : Number(crossRow.page_number),
+            is_excluded: Boolean(crossRow.is_excluded),
+            storage_bucket: String(crossRow.storage_bucket),
+            storage_path: String(crossRow.storage_path),
+            original_filename: String(crossRow.original_filename),
+            mime_type: String(crossRow.mime_type),
+            file_size_bytes: Number(crossRow.file_size_bytes),
+            width: Number(crossRow.width),
+            height: Number(crossRow.height),
+            rotation: Number(crossRow.rotation),
+            created_at: String(crossRow.created_at),
+            signed_url: signedUrl,
+            contributor_id: crossRow.contributor_id ? String(crossRow.contributor_id) : undefined,
+            contributor_name: crossRow.contributor_name ? String(crossRow.contributor_name) : undefined,
+          };
+        }
+      }
 
       // Candidate pages matching this slot number first, plus any other uploaded pages in this task for flexible cross-slot curation
       const slotMatchingPages: SubmissionPageRecord[] = [];
@@ -1589,7 +1629,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         alternatives,
         version_history: historyBySelection.get(String(s.id)) ?? [],
       };
-    });
+    }));
 
     return {
       ...task,
@@ -4092,9 +4132,12 @@ export class SqliteClassworkRepository implements ClassworkRepository {
   }
 
   async saveLiveAppConfig(actorId: string, config: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const now = new Date().toISOString();
     this.db
-      .prepare("INSERT INTO app_meta (key, value) VALUES ('live_app_config', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-      .run(JSON.stringify(config));
+      .prepare(
+        "INSERT INTO app_meta (key, value, updated_at) VALUES ('live_app_config', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+      )
+      .run(JSON.stringify(config), now);
     this.logAudit(actorId, 'app_config_updated', 'app_config', 'global', null, config);
     return config;
   }

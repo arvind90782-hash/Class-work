@@ -425,7 +425,7 @@ export function AuthGate({
                     type="text"
                     required
                     maxLength={254}
-                    pattern="(?:[^\s@]+@[^\s@]+\.[^\s@]+|\+?[1-9][0-9\s()-]{6,20})"
+                    pattern="([^\s@]+@[^\s@]+\.[^\s@]+|\+?[1-9][0-9 ()\-]{6,20})"
                     title="Enter a valid email address or phone number with 8 to 15 digits"
                     autoComplete="email"
                     value={pendingFirebaseJoin.contact}
@@ -822,7 +822,7 @@ export function AuthGate({
                           type="text"
                           required
                           maxLength={254}
-                          pattern="(?:[^\s@]+@[^\s@]+\.[^\s@]+|\+?[1-9][0-9\s()-]{6,20})"
+                          pattern="([^\s@]+@[^\s@]+\.[^\s@]+|\+?[1-9][0-9 ()\-]{6,20})"
                           title="Enter a valid email address or phone number with 8 to 15 digits"
                           autoComplete="email"
                           value={studentContact}

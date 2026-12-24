@@ -182,7 +182,7 @@ export function DashboardView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="bg-[#FFFDF9] text-[#1E1414] rounded-full px-1.5 py-0.5 border-[1.5px] border-[#1E1414] shadow-[2px_2px_0px_#1E1414] max-w-full overflow-x-auto no-scrollbar">
+            <div className="bg-[#FFFDF9] text-[#1E1414] rounded-full px-1 py-0.5 border-[1.5px] border-[#1E1414] shadow-[2px_2px_0px_#1E1414] shrink-0">
               <DateNavigator date={selectedDate} onChange={onChangeDate} label="Dashboard academic date" />
             </div>
             {cfg.visibility.show_upload_button ? (

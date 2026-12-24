@@ -346,10 +346,10 @@ export function DigitalNotebookView({
       const flat: Array<{ task: TaskRecord; slot: NotebookPageSelectionRecord }> = [];
       for (const detail of details) {
         if (!detail) continue;
-        const hasNotebookSlots = (detail.selections?.length ?? 0) > 0;
-        // Hide unapproved student-created uploads from Work Management until Admin creates or approves them
+        const hasSelectedPages = (detail.selections ?? []).some((s) => Boolean(s.selected_submission_page_id));
+        // Hide unapproved student-created uploads from Work Management until Admin creates a chapter or selects pages into it
         const isUnapprovedStudentUpload =
-          detail.status === 'awaiting_review' && detail.created_by !== user.id && !hasNotebookSlots;
+          detail.status === 'awaiting_review' && detail.created_by !== user.id && !hasSelectedPages;
         if (isUnapprovedStudentUpload) continue;
         studioTasks.push(detail);
         for (const slot of detail.selections ?? []) {

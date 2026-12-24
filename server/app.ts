@@ -660,7 +660,7 @@ export function createApiApp(): express.Express {
       const exp = String(req.query.exp || '');
       const sig = String(req.query.sig || '');
 
-      if (bucket !== 'notebook-pages' && bucket !== 'pdf-archives') {
+      if (bucket !== 'notebook-pages' && bucket !== 'pdf-archives' && bucket !== 'student-avatars') {
         res.status(400).json({ error: 'Invalid bucket' });
         return;
       }
