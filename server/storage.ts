@@ -20,6 +20,10 @@ export interface PrivateStorageService {
     storagePaths: string[],
     ttlSeconds?: number
   ): Promise<Record<string, string>>;
+  createSignedUploadUrls?(
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
+    storagePaths: string[]
+  ): Promise<Record<string, string>>;
   readLocalObject(
     bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars' | 'student-avatars',
     storagePath: string
@@ -224,6 +228,24 @@ export class SupabasePrivateStorageService implements PrivateStorageService {
 
   async readLocalObject(): Promise<Buffer | null> {
     return null;
+  }
+
+  async createSignedUploadUrls(
+    bucket: 'notebook-pages' | 'pdf-archives' | 'student-avatars',
+    storagePaths: string[]
+  ): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    const unique = [...new Set(storagePaths.filter(Boolean))];
+    await Promise.all(
+      unique.map(async (p) => {
+        const { data, error } = await this.client.storage.from(bucket).createSignedUploadUrl(p);
+        if (error || !data?.signedUrl) {
+          throw new Error(`Failed to create signed upload URL: ${error?.message ?? 'unknown error'}`);
+        }
+        out[p] = data.signedUrl;
+      })
+    );
+    return out;
   }
 
   async deleteObject(

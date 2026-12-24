@@ -494,17 +494,38 @@ export function UploadWorkView({
       // If resuming an existing server draft / changes_requested submission:
       if (activeSubmissionId) {
         if (images.length > 0) {
-          const appendFd = new FormData();
-          const appendMeta = images.map((img, idx) => ({
-            width: img.width,
-            height: img.height,
-            rotation: img.rotation,
-            displayPosition: (activeEditableSubmission?.pages.length ?? 0) + idx + 1,
-            notebookPageNumber: img.notebookPageNumber ?? null,
-          }));
-          appendFd.append('pageMeta', JSON.stringify(appendMeta));
-          for (const img of images) appendFd.append('files', img.file, img.file.name);
-          await api.appendSubmissionPages(activeSubmissionId, appendFd, (pct) => setUploadProgress(pct));
+          const basePos = activeEditableSubmission?.pages.length ?? 0;
+          const directAppend = await api.fastUploadSubmission(
+            {
+              submissionId: activeSubmissionId,
+              taskId: activeEditableSubmission?.task_id || selectedTaskId,
+              subjectId,
+              academicDate: effectiveDate,
+              status: targetStatus,
+              files: images.map((img, idx) => ({
+                file: img.file,
+                width: img.width,
+                height: img.height,
+                rotation: img.rotation,
+                displayPosition: basePos + idx + 1,
+                notebookPageNumber: img.notebookPageNumber ?? null,
+              })),
+            },
+            (pct) => setUploadProgress(pct)
+          );
+          if (!directAppend.supported) {
+            const appendFd = new FormData();
+            const appendMeta = images.map((img, idx) => ({
+              width: img.width,
+              height: img.height,
+              rotation: img.rotation,
+              displayPosition: basePos + idx + 1,
+              notebookPageNumber: img.notebookPageNumber ?? null,
+            }));
+            appendFd.append('pageMeta', JSON.stringify(appendMeta));
+            for (const img of images) appendFd.append('files', img.file, img.file.name);
+            await api.appendSubmissionPages(activeSubmissionId, appendFd, (pct) => setUploadProgress(pct));
+          }
         }
 
         if (targetStatus === 'submitted') {
@@ -528,83 +549,114 @@ export function UploadWorkView({
         return;
       }
 
-      const BATCH_SIZE = 10;
-      const firstBatch = images.slice(0, BATCH_SIZE);
-      const hasMoreBatches = images.length > BATCH_SIZE;
-
-      const fd = new FormData();
-      fd.append('subjectId', subjectId);
-      fd.append('academicDate', effectiveDate);
-      fd.append('confirmationChecked', 'true');
-      fd.append('status', hasMoreBatches ? 'draft' : targetStatus);
       const pageLabelsSummary = images
         .map((img, idx) => (img.pageLabel?.trim() ? `P${idx + 1}: ${img.pageLabel.trim()}` : ''))
         .filter(Boolean)
         .join(' | ');
       const combinedNotes = [notes.trim(), pageLabelsSummary].filter(Boolean).join(' — ');
-      if (combinedNotes) fd.append('notes', combinedNotes.slice(0, 500));
+      const effectiveChapter = chapter.trim() || (isUndatedWork ? 'Index / Drawing' : '');
 
-      if (taskMode === 'existing') {
-        fd.append('taskId', selectedTaskId);
+      // Fast Direct-to-Storage upload path (bypasses Vercel body limits & double-hop)
+      const directResult = await api.fastUploadSubmission(
+        {
+          taskId: taskMode === 'existing' ? selectedTaskId : undefined,
+          subjectId,
+          academicDate: effectiveDate,
+          title: taskMode === 'new' ? title.trim() : undefined,
+          chapter: taskMode === 'new' && effectiveChapter ? effectiveChapter : undefined,
+          exercise: taskMode === 'new' && exercise.trim() ? exercise.trim() : undefined,
+          pageNumbers: taskMode === 'new' && pageNumbers.trim() ? pageNumbers.trim() : undefined,
+          questionNumbers: taskMode === 'new' && questionNumbers.trim() ? questionNumbers.trim() : undefined,
+          instructions: taskMode === 'new' && instructions.trim() ? instructions.trim() : undefined,
+          notes: combinedNotes ? combinedNotes.slice(0, 500) : null,
+          status: targetStatus,
+          files: images.map((img, idx) => ({
+            file: img.file,
+            width: img.width,
+            height: img.height,
+            rotation: img.rotation,
+            displayPosition: idx + 1,
+            notebookPageNumber: img.notebookPageNumber ?? null,
+          })),
+        },
+        (pct) => setUploadProgress(pct)
+      );
+
+      let result: { submission: SubmissionRecord; taskId: string };
+      if (directResult.supported) {
+        result = { submission: directResult.submission, taskId: directResult.taskId };
       } else {
-        fd.append('title', title.trim());
-        const effectiveChapter = chapter.trim() || (isUndatedWork ? 'Index / Drawing' : '');
-        if (effectiveChapter) fd.append('chapter', effectiveChapter);
-        if (exercise.trim()) fd.append('exercise', exercise.trim());
-        if (pageNumbers.trim()) fd.append('pageNumbers', pageNumbers.trim());
-        if (questionNumbers.trim()) fd.append('questionNumbers', questionNumbers.trim());
-        if (instructions.trim()) fd.append('instructions', instructions.trim());
-      }
+        const BATCH_SIZE = 10;
+        const firstBatch = images.slice(0, BATCH_SIZE);
+        const hasMoreBatches = images.length > BATCH_SIZE;
 
-      const firstMeta = firstBatch.map((img, idx) => ({
-        width: img.width,
-        height: img.height,
-        rotation: img.rotation,
-        displayPosition: idx + 1,
-        notebookPageNumber: img.notebookPageNumber ?? null,
-      }));
-      fd.append('pageMeta', JSON.stringify(firstMeta));
+        const fd = new FormData();
+        fd.append('subjectId', subjectId);
+        fd.append('academicDate', effectiveDate);
+        fd.append('confirmationChecked', 'true');
+        fd.append('status', hasMoreBatches ? 'draft' : targetStatus);
+        if (combinedNotes) fd.append('notes', combinedNotes.slice(0, 500));
 
-      for (const img of firstBatch) {
-        fd.append('files', img.file, img.file.name);
-      }
-
-      const totalBatches = Math.ceil(images.length / BATCH_SIZE);
-      let result = await api.uploadSubmissionWithProgress(fd, (pct) => {
-        setUploadProgress(Math.round(pct / totalBatches));
-      });
-
-      // Upload remaining pages in safe batches of 6 to avoid HTTP 413/417 payload limits
-      if (hasMoreBatches) {
-        for (let batchIdx = 1; batchIdx < totalBatches; batchIdx += 1) {
-          const start = batchIdx * BATCH_SIZE;
-          const chunk = images.slice(start, start + BATCH_SIZE);
-          const chunkFd = new FormData();
-          chunkFd.append(
-            'pageMeta',
-            JSON.stringify(
-              chunk.map((img, offset) => ({
-                width: img.width,
-                height: img.height,
-                rotation: img.rotation,
-                displayPosition: start + offset + 1,
-                notebookPageNumber: img.notebookPageNumber ?? null,
-              }))
-            )
-          );
-          for (const img of chunk) {
-            chunkFd.append('files', img.file, img.file.name);
-          }
-          const appRes = await api.appendSubmissionPages(result.submission.id, chunkFd, (pct) => {
-            const basePct = Math.round((batchIdx / totalBatches) * 100);
-            const spanPct = Math.round((pct / totalBatches));
-            setUploadProgress(Math.min(98, basePct + spanPct));
-          });
-          result = { submission: appRes.submission, taskId: result.taskId };
+        if (taskMode === 'existing') {
+          fd.append('taskId', selectedTaskId);
+        } else {
+          fd.append('title', title.trim());
+          if (effectiveChapter) fd.append('chapter', effectiveChapter);
+          if (exercise.trim()) fd.append('exercise', exercise.trim());
+          if (pageNumbers.trim()) fd.append('pageNumbers', pageNumbers.trim());
+          if (questionNumbers.trim()) fd.append('questionNumbers', questionNumbers.trim());
+          if (instructions.trim()) fd.append('instructions', instructions.trim());
         }
-        if (targetStatus === 'submitted') {
-          const fin = await api.updateSubmissionLifecycle(result.submission.id, { status: 'submitted' });
-          result = { submission: fin.submission, taskId: result.taskId };
+
+        const firstMeta = firstBatch.map((img, idx) => ({
+          width: img.width,
+          height: img.height,
+          rotation: img.rotation,
+          displayPosition: idx + 1,
+          notebookPageNumber: img.notebookPageNumber ?? null,
+        }));
+        fd.append('pageMeta', JSON.stringify(firstMeta));
+
+        for (const img of firstBatch) {
+          fd.append('files', img.file, img.file.name);
+        }
+
+        const totalBatches = Math.ceil(images.length / BATCH_SIZE);
+        result = await api.uploadSubmissionWithProgress(fd, (pct) => {
+          setUploadProgress(Math.round(pct / totalBatches));
+        });
+
+        if (hasMoreBatches) {
+          for (let batchIdx = 1; batchIdx < totalBatches; batchIdx += 1) {
+            const start = batchIdx * BATCH_SIZE;
+            const chunk = images.slice(start, start + BATCH_SIZE);
+            const chunkFd = new FormData();
+            chunkFd.append(
+              'pageMeta',
+              JSON.stringify(
+                chunk.map((img, offset) => ({
+                  width: img.width,
+                  height: img.height,
+                  rotation: img.rotation,
+                  displayPosition: start + offset + 1,
+                  notebookPageNumber: img.notebookPageNumber ?? null,
+                }))
+              )
+            );
+            for (const img of chunk) {
+              chunkFd.append('files', img.file, img.file.name);
+            }
+            const appRes = await api.appendSubmissionPages(result.submission.id, chunkFd, (pct) => {
+              const basePct = Math.round((batchIdx / totalBatches) * 100);
+              const spanPct = Math.round((pct / totalBatches));
+              setUploadProgress(Math.min(98, basePct + spanPct));
+            });
+            result = { submission: appRes.submission, taskId: result.taskId };
+          }
+          if (targetStatus === 'submitted') {
+            const fin = await api.updateSubmissionLifecycle(result.submission.id, { status: 'submitted' });
+            result = { submission: fin.submission, taskId: result.taskId };
+          }
         }
       }
 

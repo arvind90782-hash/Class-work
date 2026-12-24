@@ -952,6 +952,237 @@ export function createApiApp(): express.Express {
     }
   });
 
+  app.post('/api/submissions/prepare-upload', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo, storage } = getBackendServices();
+      if (!storage.createSignedUploadUrls) {
+        res.json({ directUpload: false });
+        return;
+      }
+
+      const fileMetaSchema = z.object({
+        originalFilename: z.string().trim().min(1).max(160),
+        mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']),
+        fileSizeBytes: z.number().int().positive().max(15 * 1024 * 1024),
+        width: z.number().int().positive().max(12000),
+        height: z.number().int().positive().max(12000),
+        rotation: z.number().int().optional(),
+        displayPosition: z.number().int().min(1).optional(),
+        notebookPageNumber: z.number().int().min(1).max(9999).nullable().optional(),
+      });
+
+      const prepareSchema = z.object({
+        submissionId: z.string().trim().optional(),
+        taskId: z.string().trim().optional(),
+        subjectId: z.string().trim().optional(),
+        academicDate: z.string().trim(),
+        title: z.string().trim().optional(),
+        chapter: z.string().trim().nullable().optional(),
+        exercise: z.string().trim().nullable().optional(),
+        pageNumbers: z.string().trim().nullable().optional(),
+        questionNumbers: z.string().trim().nullable().optional(),
+        instructions: z.string().trim().nullable().optional(),
+        files: z.array(fileMetaSchema).min(1).max(60),
+      });
+
+      const parsed = prepareSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid upload prepare payload.' });
+        return;
+      }
+
+      const body = parsed.data;
+      if (!isValidAcademicDate(body.academicDate)) {
+        res.status(400).json({ error: 'Provide a valid academic work date (YYYY-MM-DD).' });
+        return;
+      }
+
+      let taskId = body.taskId || '';
+      if (!taskId) {
+        if (!body.subjectId || !body.title || body.title.length < 2) {
+          res.status(400).json({ error: 'Select an existing task or provide a subject and clear task title.' });
+          return;
+        }
+        const cls = await repo.getClassRecord();
+        const createdTask = await repo.createTask({
+          classId: cls.id,
+          subjectId: body.subjectId,
+          academicDate: body.academicDate,
+          title: body.title,
+          chapter: body.chapter ?? null,
+          exercise: body.exercise ?? null,
+          pageNumbers: body.pageNumbers ?? null,
+          questionNumbers: body.questionNumbers ?? null,
+          instructions: body.instructions ?? null,
+          expectedPageCount: body.files.length,
+          createdBy: req.authUser!.id,
+        });
+        taskId = createdTask.id;
+      }
+
+      const batchId = crypto.randomUUID();
+      const targets = body.files.map((f, idx) => {
+        const ext = extFromMime(f.mimeType);
+        return {
+          index: idx,
+          storagePath: `class5/${body.academicDate}/${taskId}/${batchId}_p${idx + 1}.${ext}`,
+        };
+      });
+
+      const urlMap = await storage.createSignedUploadUrls(
+        'notebook-pages',
+        targets.map((t) => t.storagePath)
+      );
+
+      res.json({
+        directUpload: true,
+        taskId,
+        targets: targets.map((t) => ({
+          index: t.index,
+          storagePath: t.storagePath,
+          signedUrl: urlMap[t.storagePath],
+        })),
+      });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Could not prepare direct upload.') });
+    }
+  });
+
+  app.post('/api/submissions/finalize-upload', requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const pageInputSchema = z.object({
+        pageNumber: z.number().int().min(1),
+        displayPosition: z.number().int().min(1).optional(),
+        notebookPageNumber: z.number().int().min(1).max(9999).nullable().optional(),
+        storagePath: z.string().trim().min(5).max(300),
+        originalFilename: z.string().trim().min(1).max(160),
+        mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']),
+        fileSizeBytes: z.number().int().positive().max(15 * 1024 * 1024),
+        width: z.number().int().positive().max(12000),
+        height: z.number().int().positive().max(12000),
+        rotation: z.number().int().optional(),
+      });
+
+      const finalizeSchema = z.object({
+        submissionId: z.string().trim().optional(),
+        taskId: z.string().trim().min(1),
+        academicDate: z.string().trim(),
+        notes: z.string().max(500).nullable().optional(),
+        confirmationChecked: z.literal(true),
+        status: z.enum(['draft', 'submitted']).default('submitted'),
+        pages: z.array(pageInputSchema).min(1).max(60),
+      });
+
+      const parsed = finalizeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid finalize payload.' });
+        return;
+      }
+
+      const body = parsed.data;
+      if (!isValidAcademicDate(body.academicDate)) {
+        res.status(400).json({ error: 'Provide a valid academic work date (YYYY-MM-DD).' });
+        return;
+      }
+
+      for (const p of body.pages) {
+        if (!p.storagePath.startsWith('class5/') || p.storagePath.includes('..')) {
+          res.status(400).json({ error: 'Invalid uploaded storage path.' });
+          return;
+        }
+      }
+
+      const { repo } = getBackendServices();
+      const uploadedPages = body.pages.map((p, idx) => ({
+        pageNumber: p.pageNumber ?? idx + 1,
+        displayPosition: p.displayPosition ?? idx + 1,
+        notebookPageNumber: p.notebookPageNumber ?? null,
+        storageBucket: 'notebook-pages' as const,
+        storagePath: p.storagePath,
+        originalFilename: p.originalFilename.slice(0, 140),
+        mimeType: p.mimeType,
+        fileSizeBytes: p.fileSizeBytes,
+        width: p.width,
+        height: p.height,
+        rotation: normalizeRotation(p.rotation ?? 0),
+      }));
+
+      const incomingNumbers = uploadedPages
+        .map((p) => p.notebookPageNumber)
+        .filter((n): n is number => typeof n === 'number' && n >= 1);
+
+      if (body.status === 'submitted' && incomingNumbers.length > 0) {
+        try {
+          const fastRepo = repo as {
+            getTaskSubjectId?: (tid: string) => Promise<string | null>;
+            getSubjectSelectionNumbers?: (sid: string) => Promise<Array<{ id: string; taskId: string; notebook_page_number: number | null }>>;
+          };
+          let existingNumbered: Array<{ id: string; taskId: string; notebook_page_number: number | null }> = [];
+          if (fastRepo.getTaskSubjectId && fastRepo.getSubjectSelectionNumbers) {
+            const sid = await fastRepo.getTaskSubjectId(body.taskId);
+            if (sid) existingNumbered = await fastRepo.getSubjectSelectionNumbers(sid);
+          }
+          if (existingNumbered.length > 0) {
+            const shifts = computeNonDestructiveShift(existingNumbered, incomingNumbers);
+            if (shifts.length > 0) {
+              const taskBySel = new Map(existingNumbered.map((e) => [e.id, e.taskId]));
+              await Promise.all(
+                shifts.map((sh) =>
+                  repo.updateNotebookSlotNumber(
+                    req.authUser!.id,
+                    taskBySel.get(sh.id) || body.taskId,
+                    sh.id,
+                    sh.notebook_page_number
+                  )
+                )
+              );
+            }
+          }
+        } catch (shiftErr) {
+          console.warn('[non-destructive shift] Skipped auto-shift:', shiftErr);
+        }
+      }
+
+      if (body.submissionId) {
+        const submission = await repo.appendSubmissionPages(
+          req.authUser!.id,
+          req.authUser!.role === 'owner' ? 'owner' : 'student',
+          body.submissionId,
+          uploadedPages
+        );
+        await notifyAdminsOfActivity({
+          event: 'More Pages Added to Submission',
+          actor: `${req.authUser!.display_name} (Roll ${req.authUser!.roll_number})`,
+          summary: `Added ${uploadedPages.length} ${uploadedPages.length === 1 ? 'page' : 'pages'} via fast direct upload.`,
+          details: { SubmissionId: body.submissionId, AddedPages: uploadedPages.length },
+        });
+        res.status(200).json({ submission, taskId: body.taskId });
+        return;
+      }
+
+      const submission = await repo.createSubmission({
+        taskId: body.taskId,
+        contributorId: req.authUser!.id,
+        academicDate: body.academicDate,
+        notes: body.notes?.trim() || null,
+        confirmationChecked: true,
+        status: body.status,
+        pages: uploadedPages,
+      });
+
+      await notifyAdminsOfActivity({
+        event: 'New Notebook Work Uploaded',
+        actor: `${req.authUser!.display_name} (Roll ${req.authUser!.roll_number})`,
+        summary: `Uploaded ${uploadedPages.length} ${uploadedPages.length === 1 ? 'page' : 'pages'} for ${body.academicDate}.`,
+        details: { Date: body.academicDate, Pages: uploadedPages.length, Status: body.status },
+      });
+
+      res.status(201).json({ submission, taskId: body.taskId });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to save uploaded pages.') });
+    }
+  });
+
   app.post(
     '/api/submissions',
     requireApproved,

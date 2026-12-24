@@ -314,6 +314,160 @@ export const api = {
     return requestJson(`/api/submissions${qs ? `?${qs}` : ''}`);
   },
 
+  async fastUploadSubmission(
+    input: {
+      submissionId?: string;
+      taskId?: string;
+      subjectId?: string;
+      academicDate: string;
+      title?: string;
+      chapter?: string | null;
+      exercise?: string | null;
+      pageNumbers?: string | null;
+      questionNumbers?: string | null;
+      instructions?: string | null;
+      notes?: string | null;
+      status: 'draft' | 'submitted';
+      files: Array<{
+        file: File;
+        width: number;
+        height: number;
+        rotation: 0 | 90 | 180 | 270;
+        displayPosition: number;
+        notebookPageNumber: number | null;
+      }>;
+    },
+    onProgress: (percent: number) => void
+  ): Promise<{ supported: true; submission: SubmissionRecord; taskId: string } | { supported: false }> {
+    onProgress(10);
+    const prep = await requestJson<
+      | { directUpload: false }
+      | {
+          directUpload: true;
+          taskId: string;
+          targets: Array<{ index: number; storagePath: string; signedUrl: string }>;
+        }
+    >('/api/submissions/prepare-upload', {
+      method: 'POST',
+      body: JSON.stringify({
+        submissionId: input.submissionId,
+        taskId: input.taskId,
+        subjectId: input.subjectId,
+        academicDate: input.academicDate,
+        title: input.title,
+        chapter: input.chapter,
+        exercise: input.exercise,
+        pageNumbers: input.pageNumbers,
+        questionNumbers: input.questionNumbers,
+        instructions: input.instructions,
+        files: input.files.map((f) => ({
+          originalFilename: f.file.name,
+          mimeType: f.file.type || 'image/jpeg',
+          fileSizeBytes: f.file.size,
+          width: f.width,
+          height: f.height,
+          rotation: f.rotation,
+          displayPosition: f.displayPosition,
+          notebookPageNumber: f.notebookPageNumber,
+        })),
+      }),
+    });
+
+    if (!prep.directUpload) {
+      return { supported: false };
+    }
+
+    onProgress(18);
+    const totalBytes = Math.max(
+      1,
+      input.files.reduce((sum, f) => sum + f.file.size, 0)
+    );
+    const loadedPerFile = new Array<number>(input.files.length).fill(0);
+    const emitByteProgress = () => {
+      const uploadedBytes = loadedPerFile.reduce((a, b) => a + b, 0);
+      const pct = 18 + Math.round((uploadedBytes / totalBytes) * 74);
+      onProgress(Math.min(92, pct));
+    };
+
+    const uploadSingle = (signedUrl: string, file: File, idx: number): Promise<void> => {
+      const attemptUpload = (attempt: number): Promise<void> =>
+        new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('PUT', signedUrl);
+          xhr.withCredentials = false;
+          xhr.timeout = 45_000;
+          xhr.upload.onprogress = (evt) => {
+            if (evt.lengthComputable) {
+              loadedPerFile[idx] = Math.min(file.size, evt.loaded);
+              emitByteProgress();
+            }
+          };
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              loadedPerFile[idx] = file.size;
+              emitByteProgress();
+              resolve();
+            } else {
+              reject(new Error(`Storage upload error (${xhr.status})`));
+            }
+          };
+          xhr.onerror = () => reject(new Error('Network error during storage upload.'));
+          xhr.ontimeout = () => reject(new Error('Storage upload timed out.'));
+          const fd = new FormData();
+          fd.append('cacheControl', '3600');
+          fd.append('', file);
+          xhr.send(fd);
+        }).catch((err) => {
+          if (attempt < 2) {
+            return new Promise<void>((r) => setTimeout(r, 300 * (attempt + 1))).then(() => attemptUpload(attempt + 1));
+          }
+          throw err;
+        });
+      return attemptUpload(0);
+    };
+
+    const CONCURRENCY = 6;
+    for (let i = 0; i < prep.targets.length; i += CONCURRENCY) {
+      const wave = prep.targets.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        wave.map((t) => uploadSingle(t.signedUrl, input.files[t.index].file, t.index))
+      );
+    }
+
+    onProgress(95);
+    const fin = await requestJson<{ submission: SubmissionRecord; taskId: string }>(
+      '/api/submissions/finalize-upload',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          submissionId: input.submissionId,
+          taskId: prep.taskId,
+          academicDate: input.academicDate,
+          notes: input.notes ?? null,
+          confirmationChecked: true,
+          status: input.status,
+          pages: prep.targets.map((t) => {
+            const item = input.files[t.index];
+            return {
+              pageNumber: t.index + 1,
+              displayPosition: item.displayPosition,
+              notebookPageNumber: item.notebookPageNumber,
+              storagePath: t.storagePath,
+              originalFilename: item.file.name,
+              mimeType: item.file.type || 'image/jpeg',
+              fileSizeBytes: item.file.size,
+              width: item.width,
+              height: item.height,
+              rotation: item.rotation,
+            };
+          }),
+        }),
+      }
+    );
+    onProgress(100);
+    return { supported: true, submission: fin.submission, taskId: fin.taskId };
+  },
+
   uploadSubmissionWithProgress(
     formData: FormData,
     onProgress: (percent: number) => void
