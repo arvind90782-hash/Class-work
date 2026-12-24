@@ -619,7 +619,7 @@ export function UploadWorkView({
       if (directResult.supported) {
         result = { submission: directResult.submission, taskId: directResult.taskId };
       } else {
-        const BATCH_SIZE = 10;
+        const BATCH_SIZE = 3;
         const firstBatch = images.slice(0, BATCH_SIZE);
         const hasMoreBatches = images.length > BATCH_SIZE;
 

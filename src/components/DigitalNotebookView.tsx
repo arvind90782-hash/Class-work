@@ -1110,45 +1110,115 @@ export function DigitalNotebookView({
       return;
     }
     setQuickUploading(true);
-    setQuickProgress(10);
+    setQuickProgress(5);
     try {
-      const fd = new FormData();
-      fd.append('confirmationChecked', 'true');
-      fd.append(
-        'academicDate',
-        quickUploadMode === 'existing' && taskDetail ? taskDetail.academic_date : quickDate
-      );
-      if (quickUploadMode === 'existing' && taskDetail) {
-        fd.append('taskId', taskDetail.id);
-      } else {
-        fd.append('subjectId', selectedSubjectId);
-        fd.append('title', quickTitle.trim());
-      }
-      fd.append(
-        'pageMeta',
-        JSON.stringify(
-          quickImages.map((img) => ({
-            width: img.width,
-            height: img.height,
-            rotation: img.rotation,
-          }))
+      const effectiveDate =
+        quickUploadMode === 'existing' && taskDetail ? taskDetail.academic_date : quickDate;
+      const existingTaskId =
+        quickUploadMode === 'existing' && taskDetail ? taskDetail.id : undefined;
+
+      // 1. Try fast direct-to-storage upload (supports up to 60 images cleanly)
+      const directRes = await api
+        .fastUploadSubmission(
+          {
+            taskId: existingTaskId,
+            subjectId: existingTaskId ? undefined : selectedSubjectId,
+            academicDate: effectiveDate,
+            title: existingTaskId ? undefined : quickTitle.trim(),
+            status: 'submitted',
+            files: quickImages.map((img, idx) => ({
+              file: img.file,
+              width: img.width,
+              height: img.height,
+              rotation: img.rotation,
+              displayPosition: idx + 1,
+              notebookPageNumber: null,
+            })),
+          },
+          setQuickProgress
         )
-      );
-      for (const img of quickImages) {
-        fd.append('files', img.file);
+        .catch(() => ({ supported: false as const }));
+
+      let finalTaskId = '';
+      if (directRes.supported) {
+        finalTaskId = directRes.taskId;
+      } else {
+        // 2. Chunked server upload fallback (3 images per chunk keeps every request safely under Vercel's 4.5 MB limit)
+        const BATCH_SIZE = 3;
+        const firstBatch = quickImages.slice(0, BATCH_SIZE);
+        const hasMore = quickImages.length > BATCH_SIZE;
+        const totalBatches = Math.ceil(quickImages.length / BATCH_SIZE);
+
+        const fd = new FormData();
+        fd.append('confirmationChecked', 'true');
+        fd.append('academicDate', effectiveDate);
+        fd.append('status', hasMore ? 'draft' : 'submitted');
+        if (existingTaskId) {
+          fd.append('taskId', existingTaskId);
+        } else {
+          fd.append('subjectId', selectedSubjectId);
+          fd.append('title', quickTitle.trim());
+        }
+        fd.append(
+          'pageMeta',
+          JSON.stringify(
+            firstBatch.map((img, idx) => ({
+              width: img.width,
+              height: img.height,
+              rotation: img.rotation,
+              displayPosition: idx + 1,
+            }))
+          )
+        );
+        for (const img of firstBatch) {
+          fd.append('files', img.file, img.file.name);
+        }
+
+        const firstRes = await api.uploadSubmissionWithProgress(fd, (pct) =>
+          setQuickProgress(Math.round(pct / totalBatches))
+        );
+        finalTaskId = firstRes.taskId;
+
+        if (hasMore) {
+          for (let batchIdx = 1; batchIdx < totalBatches; batchIdx += 1) {
+            const start = batchIdx * BATCH_SIZE;
+            const chunk = quickImages.slice(start, start + BATCH_SIZE);
+            const chunkFd = new FormData();
+            chunkFd.append(
+              'pageMeta',
+              JSON.stringify(
+                chunk.map((img, offset) => ({
+                  width: img.width,
+                  height: img.height,
+                  rotation: img.rotation,
+                  displayPosition: start + offset + 1,
+                }))
+              )
+            );
+            for (const img of chunk) {
+              chunkFd.append('files', img.file, img.file.name);
+            }
+            await api.appendSubmissionPages(firstRes.submission.id, chunkFd, (pct) => {
+              const basePct = Math.round((batchIdx / totalBatches) * 100);
+              setQuickProgress(Math.min(98, basePct + Math.round(pct / totalBatches)));
+            });
+          }
+          await api.updateSubmissionLifecycle(firstRes.submission.id, { status: 'submitted' });
+        }
       }
 
-      const res = await api.uploadSubmissionWithProgress(fd, setQuickProgress);
+      const uploadedCount = quickImages.length;
       quickImages.forEach((img) => URL.revokeObjectURL(img.previewUrl));
       setQuickImages([]);
       setQuickTitle('');
       setQuickUploadMode('closed');
-      setSelectedTaskId(res.taskId);
-      onToast('success', 'Pages uploaded.');
+      setSelectedTaskId(finalTaskId);
+      onToast('success', `Uploaded all ${uploadedCount} ${uploadedCount === 1 ? 'page' : 'pages'} successfully.`);
       await Promise.all([
         loadTasksList(),
-        loadTaskDetail(res.taskId),
-        loadReaderNotebook(selectedSubjectId, res.taskId),
+        loadTaskDetail(finalTaskId),
+        loadSubjectStudioPages(selectedSubjectId),
+        loadReaderNotebook(selectedSubjectId, finalTaskId),
       ]);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Upload failed');

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Eye,
   EyeOff,
@@ -6,18 +6,48 @@ import {
   LayoutGrid,
   Palette,
   Plus,
+  RotateCcw,
   Save,
   Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
 import type { SubjectRecord } from '../types/classwork';
+import kvsEmblem from '../assets/images/kvs_emblem.jpg';
+import userSchoolHero from '../assets/images/user_school_hero.png';
+import emptyArchiveBooks from '../assets/images/empty_archive_books_1796037651926.jpg';
+import kvsCampusHero from '../assets/images/kvs_campus_hero_1796037651996.jpg';
+import studentNotebookDesk from '../assets/images/student_notebook_desk_1796037650764.jpg';
+import coverEng from '../assets/subjects/eng.jpg';
+import coverEvs from '../assets/subjects/evs.jpg';
+import coverMat from '../assets/subjects/mat.jpg';
+import coverCmp from '../assets/subjects/cmp.jpg';
 import { api, resolveApiUrl } from '../services/api';
+import { prepareNotebookImage } from '../utils/imageCompressor';
 import {
   DEFAULT_LIVE_APP_CONFIG,
   type CustomHomeSection,
   type LiveAppConfig,
 } from '../utils/appConfig';
+
+function getDefaultSubjectCover(code: string): string {
+  switch (code.toUpperCase()) {
+    case 'ENG':
+      return coverEng;
+    case 'EVS':
+      return coverEvs;
+    case 'HIN':
+      return studentNotebookDesk;
+    case 'MAT':
+      return coverMat;
+    case 'CMP':
+      return coverCmp;
+    case 'MUS':
+      return kvsCampusHero;
+    default:
+      return emptyArchiveBooks;
+  }
+}
 
 export function LiveControlPanel({
   config,
@@ -33,14 +63,23 @@ export function LiveControlPanel({
   const [draft, setDraft] = useState<LiveAppConfig>(() => config);
   const [saving, setSaving] = useState(false);
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
+  const [panelError, setPanelError] = useState<string | null>(null);
+  const [panelSuccess, setPanelSuccess] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pendingUploadTarget = useRef<string>('');
+
+  useEffect(() => {
+    setDraft(config);
+  }, [config.version]);
 
   async function handleUploadImage(file: File | null, targetKey: string) {
     if (!file) return;
     setUploadingKey(targetKey);
+    setPanelError(null);
+    setPanelSuccess(null);
     try {
-      const res = await api.uploadAppConfigImage(file);
+      const prepared = await prepareNotebookImage(file);
+      const res = await api.uploadAppConfigImage(prepared.file);
       const url = resolveApiUrl(res.url);
       if (targetKey === 'logo') {
         setDraft((p) => ({ ...p, logo_url: url }));
@@ -61,9 +100,12 @@ export function LiveControlPanel({
           ),
         }));
       }
+      setPanelSuccess('Image uploaded! Preview updated below — click "Save & Go Live" to publish.');
       onToast('success', 'Image uploaded! Click "Save & Go Live" to publish.');
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Image upload failed');
+      const msg = err instanceof Error ? err.message : 'Image upload failed';
+      setPanelError(msg);
+      onToast('error', msg);
     } finally {
       setUploadingKey(null);
     }
@@ -90,13 +132,35 @@ export function LiveControlPanel({
 
   async function handleSave() {
     setSaving(true);
+    setPanelError(null);
+    setPanelSuccess(null);
     try {
-      const res = await api.updateAppConfig(draft);
+      const cleanPayload: LiveAppConfig = {
+        ...draft,
+        brand_name: draft.brand_name.trim() || 'संग्रह',
+        brand_subtitle: draft.brand_subtitle.trim() || 'KV New Cantt · Class 5E',
+        hero_greeting_prefix: draft.hero_greeting_prefix.trim() || 'Namaste,',
+        hero_tagline: draft.hero_tagline.trim(),
+        logo_url: draft.logo_url?.trim() || null,
+        hero_banner_url: draft.hero_banner_url?.trim() || null,
+        custom_sections: draft.custom_sections.map((s) => ({
+          ...s,
+          title: s.title.trim() || 'Notice',
+          body: s.body.trim(),
+          button_label: s.button_label?.trim() || null,
+          button_url: s.button_url?.trim() || null,
+          image_url: s.image_url?.trim() || null,
+        })),
+      };
+      const res = await api.updateAppConfig(cleanPayload);
       setDraft(res.config);
       onConfigSaved(res.config);
+      setPanelSuccess('Live changes published! All users update automatically without redeploying.');
       onToast('success', 'Live changes published! All users update in real time.');
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to save live config');
+      const msg = err instanceof Error ? err.message : 'Failed to save live config';
+      setPanelError(msg);
+      onToast('error', msg);
     } finally {
       setSaving(false);
     }
@@ -123,7 +187,7 @@ export function LiveControlPanel({
             <span>Live App &amp; Website Control (No Redeploy Needed)</span>
           </h3>
           <p className="text-xs text-[#6B5E58] mt-0.5">
-            Change text, logo, subject covers, buttons, sections, theme, or push an in-app update banner in real time.
+            Preview current active images and edit text, logo, subject covers, buttons, sections, theme, or updates live.
           </p>
         </div>
         <button
@@ -137,9 +201,20 @@ export function LiveControlPanel({
         </button>
       </div>
 
-      {/* 1. Brand, Logo, Greeting & Hero Banner */}
+      {panelError ? (
+        <div role="alert" className="rounded-xl border-[1.5px] border-red-800 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-900">
+          {panelError}
+        </div>
+      ) : null}
+      {panelSuccess ? (
+        <div role="status" className="rounded-xl border-[1.5px] border-[#128807] bg-[#D9F2D0] px-4 py-2.5 text-xs font-semibold text-[#123E10]">
+          {panelSuccess}
+        </div>
+      ) : null}
+
+      {/* 1. Brand, Logo, Greeting & Hero Banner (with LIVE CURRENT PREVIEWS) */}
       <div className="bento-card p-5 space-y-4">
-        <h4 className="font-display text-sm font-bold text-[#1E1414]">1. Brand, Greeting &amp; Logo</h4>
+        <h4 className="font-display text-sm font-bold text-[#1E1414]">1. Brand, Greeting, Logo &amp; Hero Image</h4>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-bold text-[#4A3634] mb-1">App / Site Title</label>
@@ -181,45 +256,101 @@ export function LiveControlPanel({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-          <div className="rounded-xl border border-[#E8E0D5] p-3 space-y-2 bg-[#FAF8F5]">
-            <label className="block text-xs font-bold text-[#4A3634]">Custom Logo URL</label>
+          {/* Current Logo Preview + Upload */}
+          <div className="rounded-xl border-[1.5px] border-[#1E1414] p-3 space-y-2.5 bg-[#FAF8F5]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <img
+                  src={draft.logo_url || kvsEmblem}
+                  alt="Current app logo"
+                  className="w-12 h-12 rounded-xl object-cover border-[1.5px] border-[#1E1414] bg-white shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#1E1414]">Current Logo</p>
+                  <span
+                    className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      draft.logo_url ? 'bg-[#D9F2D0] text-[#123E10]' : 'bg-[#E6E0F8] text-[#2D2246]'
+                    }`}
+                  >
+                    {draft.logo_url ? 'Custom Live' : 'Default KVS Emblem'}
+                  </span>
+                </div>
+              </div>
+              {draft.logo_url ? (
+                <button
+                  type="button"
+                  onClick={() => setDraft((p) => ({ ...p, logo_url: null }))}
+                  className="text-[11px] font-bold text-red-700 inline-flex items-center gap-1"
+                >
+                  <RotateCcw className="w-3 h-3" /> Reset
+                </button>
+              ) : null}
+            </div>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={draft.logo_url || ''}
                 onChange={(e) => setDraft((p) => ({ ...p, logo_url: e.target.value.trim() || null }))}
-                placeholder="Default KVS Emblem"
-                className="flex-1 min-w-0 h-9 rounded-lg border border-[#D8CBB8] px-2.5 text-xs bg-white"
+                placeholder="Or paste image URL"
+                className="flex-1 min-w-0 h-8 rounded-lg border border-[#D8CBB8] px-2.5 text-xs bg-white"
               />
               <button
                 type="button"
                 disabled={uploadingKey === 'logo'}
                 onClick={() => triggerUpload('logo')}
-                className="bento-pill px-3 h-9 bg-white text-xs font-bold inline-flex items-center gap-1 shrink-0"
+                className="bento-pill px-3 h-8 bg-white text-xs font-bold inline-flex items-center gap-1 shrink-0"
               >
-                <Upload className="w-3.5 h-3.5" />
+                <Upload className="w-3 h-3" />
                 <span>{uploadingKey === 'logo' ? '…' : 'Upload'}</span>
               </button>
             </div>
           </div>
 
-          <div className="rounded-xl border border-[#E8E0D5] p-3 space-y-2 bg-[#FAF8F5]">
-            <label className="block text-xs font-bold text-[#4A3634]">Hero Background Image</label>
+          {/* Current Hero Banner Preview + Upload */}
+          <div className="rounded-xl border-[1.5px] border-[#1E1414] p-3 space-y-2.5 bg-[#FAF8F5]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <img
+                  src={draft.hero_banner_url || userSchoolHero}
+                  alt="Current hero banner"
+                  className="w-16 h-12 rounded-xl object-cover border-[1.5px] border-[#1E1414] bg-white shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#1E1414]">Current Hero Banner</p>
+                  <span
+                    className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      draft.hero_banner_url ? 'bg-[#D9F2D0] text-[#123E10]' : 'bg-[#E6E0F8] text-[#2D2246]'
+                    }`}
+                  >
+                    {draft.hero_banner_url ? 'Custom Live' : 'Default School Photo'}
+                  </span>
+                </div>
+              </div>
+              {draft.hero_banner_url ? (
+                <button
+                  type="button"
+                  onClick={() => setDraft((p) => ({ ...p, hero_banner_url: null }))}
+                  className="text-[11px] font-bold text-red-700 inline-flex items-center gap-1"
+                >
+                  <RotateCcw className="w-3 h-3" /> Reset
+                </button>
+              ) : null}
+            </div>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={draft.hero_banner_url || ''}
                 onChange={(e) => setDraft((p) => ({ ...p, hero_banner_url: e.target.value.trim() || null }))}
-                placeholder="Default school facade"
-                className="flex-1 min-w-0 h-9 rounded-lg border border-[#D8CBB8] px-2.5 text-xs bg-white"
+                placeholder="Or paste image URL"
+                className="flex-1 min-w-0 h-8 rounded-lg border border-[#D8CBB8] px-2.5 text-xs bg-white"
               />
               <button
                 type="button"
                 disabled={uploadingKey === 'hero'}
                 onClick={() => triggerUpload('hero')}
-                className="bento-pill px-3 h-9 bg-white text-xs font-bold inline-flex items-center gap-1 shrink-0"
+                className="bento-pill px-3 h-8 bg-white text-xs font-bold inline-flex items-center gap-1 shrink-0"
               >
-                <ImagePlus className="w-3.5 h-3.5" />
+                <ImagePlus className="w-3 h-3" />
                 <span>{uploadingKey === 'hero' ? '…' : 'Upload'}</span>
               </button>
             </div>
@@ -296,7 +427,7 @@ export function LiveControlPanel({
         </div>
       </div>
 
-      {/* 3. Subject Cover Images */}
+      {/* 3. Subject Cover Images (WITH LIVE CURRENT THUMBNAILS) */}
       <div className="bento-card p-5 space-y-3">
         <h4 className="font-display text-sm font-bold text-[#1E1414] flex items-center gap-2">
           <Palette className="w-4 h-4 text-[#523A78]" />
@@ -319,20 +450,54 @@ export function LiveControlPanel({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {subjects.map((s) => {
             const key = `subject:${s.code}`;
+            const customUrl = draft.subject_covers[s.code];
+            const previewSrc = customUrl || getDefaultSubjectCover(s.code);
             return (
-              <div key={s.id} className="rounded-xl border border-[#E8E0D5] bg-[#FAF8F5] p-3 space-y-2">
-                <p className="text-xs font-bold text-[#1E1414]">{s.short_name || s.name} ({s.code})</p>
+              <div key={s.id} className="rounded-xl border-[1.5px] border-[#1E1414] bg-[#FAF8F5] p-3 space-y-2.5">
+                <div className="flex items-center gap-2.5">
+                  <img
+                    src={previewSrc}
+                    alt={`${s.short_name || s.name} cover`}
+                    className="w-12 h-14 rounded-lg object-cover border-[1.5px] border-[#1E1414] shrink-0 bg-white"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-[#1E1414] truncate">{s.short_name || s.name} ({s.code})</p>
+                    <span
+                      className={`inline-flex mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        customUrl ? 'bg-[#D9F2D0] text-[#123E10]' : 'bg-[#E6E0F8] text-[#2D2246]'
+                      }`}
+                    >
+                      {customUrl ? 'Custom Live' : 'Default Cover'}
+                    </span>
+                  </div>
+                  {customUrl ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((p) => {
+                          const next = { ...p.subject_covers };
+                          delete next[s.code];
+                          return { ...p, subject_covers: next };
+                        })
+                      }
+                      aria-label={`Reset ${s.name} cover`}
+                      className="text-red-700 p-1"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  ) : null}
+                </div>
                 <div className="flex gap-1.5">
                   <input
                     type="text"
-                    value={draft.subject_covers[s.code] || ''}
+                    value={customUrl || ''}
                     onChange={(e) =>
                       setDraft((p) => ({
                         ...p,
                         subject_covers: { ...p.subject_covers, [s.code]: e.target.value },
                       }))
                     }
-                    placeholder="Default cover"
+                    placeholder="Or paste URL"
                     className="flex-1 min-w-0 h-8 rounded-lg border border-[#D8CBB8] px-2 text-xs bg-white"
                   />
                   <button
@@ -408,6 +573,27 @@ export function LiveControlPanel({
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
+                {sec.image_url ? (
+                  <div className="flex items-center gap-2">
+                    <img
+                      src={sec.image_url}
+                      alt={sec.title}
+                      className="w-16 h-12 rounded-lg object-cover border border-[#1E1414]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((p) => ({
+                          ...p,
+                          custom_sections: p.custom_sections.map((x) => (x.id === sec.id ? { ...x, image_url: null } : x)),
+                        }))
+                      }
+                      className="text-[11px] font-bold text-red-700 underline"
+                    >
+                      Remove image
+                    </button>
+                  </div>
+                ) : null}
                 <textarea
                   rows={2}
                   value={sec.body}
@@ -463,7 +649,7 @@ export function LiveControlPanel({
         <h4 className="font-display text-sm font-bold text-[#1E1414]">5. In-App Version Update Banner</h4>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
-            <label className="block text-[11px] font-bold text-[#4A3634] mb-1">Latest Version (e.g. 1.0.17)</label>
+            <label className="block text-[11px] font-bold text-[#4A3634] mb-1">Latest Version (e.g. 1.0.18)</label>
             <input
               type="text"
               value={draft.app_release.latest_version}
