@@ -450,3 +450,23 @@ export interface SubjectNotebookData {
   nextPageNumber: number;
   archivedNumbers: number[];
 }
+
+export interface ScoreboardEntry {
+  rank: number;
+  student_id: string;
+  public_name: string;
+  score_points: number;
+  approved_pages_count: number;
+  approved_submissions_count: number;
+  badge_title: string | null;
+  profile_photo_url: string | null;
+  updated_at: string;
+}
+
+export interface AdminScoreboardEntry extends ScoreboardEntry {
+  display_name: string;
+  roll_number: string;
+  display_alias: string | null;
+  admin_note: string | null;
+  status: AccountStatus;
+}

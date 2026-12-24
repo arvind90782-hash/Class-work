@@ -704,7 +704,11 @@ export function createApiApp(): express.Express {
       const { repo } = getBackendServices();
       const requestedDate = typeof req.query.date === 'string' ? req.query.date : getTodayIstDate();
       const selectedDate = isValidAcademicDate(requestedDate) ? requestedDate : getTodayIstDate();
-      const summary = await repo.getDashboardSummary(selectedDate, req.authUser!.role === 'owner');
+      const summary = await repo.getDashboardSummary(
+        selectedDate,
+        req.authUser!.role === 'owner',
+        req.authUser!.id
+      );
       res.json(summary);
     } catch (err) {
       res.status(500).json({ error: safeApiError(err, 'Failed to load dashboard') });
@@ -2103,6 +2107,26 @@ export function createApiApp(): express.Express {
     }
   });
 
+  app.delete('/api/chapters/:id', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({ reason: z.string().trim().max(300).optional() }).optional();
+      const parsed = schema.safeParse(req.body ?? {});
+      const { repo } = getBackendServices();
+      if (!repo.deleteChapterByOwner) {
+        res.status(400).json({ error: 'Chapter deletion unavailable' });
+        return;
+      }
+      const result = await repo.deleteChapterByOwner(
+        req.authUser!.id,
+        String(req.params.id),
+        parsed.success ? parsed.data?.reason : undefined
+      );
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to delete chapter') });
+    }
+  });
+
   app.put('/api/notebook/subjects/:subjectId/chapters/reorder', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const schema = z.object({ orderedChapterIds: z.array(z.string().min(1)).min(1) });
@@ -2602,6 +2626,55 @@ export function createApiApp(): express.Express {
       res.json({ feedback });
     } catch (err) {
       res.status(400).json({ error: safeApiError(err, 'Failed to update feedback') });
+    }
+  });
+
+  app.get('/api/scoreboard', requireApproved, async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const scoreboard = repo.listScoreboard ? await repo.listScoreboard() : [];
+      res.json({ scoreboard });
+    } catch (err) {
+      res.status(500).json({ error: safeApiError(err, 'Failed to load scoreboard') });
+    }
+  });
+
+  app.get('/api/admin/scoreboard', requireOwner, async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { repo } = getBackendServices();
+      const scoreboard = repo.listAdminScoreboard ? await repo.listAdminScoreboard() : [];
+      res.json({ scoreboard });
+    } catch (err) {
+      res.status(500).json({ error: safeApiError(err, 'Failed to load admin scoreboard') });
+    }
+  });
+
+  app.patch('/api/admin/scoreboard/:studentId', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const schema = z.object({
+        display_alias: z.string().trim().max(80).nullable().optional(),
+        score_points: z.number().int().min(0).max(1_000_000).optional(),
+        badge_title: z.string().trim().max(60).nullable().optional(),
+        admin_note: z.string().trim().max(300).nullable().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid scoreboard update' });
+        return;
+      }
+      const { repo } = getBackendServices();
+      if (!repo.updateStudentScoreByOwner) {
+        res.status(400).json({ error: 'Scoreboard updates unavailable' });
+        return;
+      }
+      const entry = await repo.updateStudentScoreByOwner(
+        req.authUser!.id,
+        String(req.params.studentId),
+        parsed.data
+      );
+      res.json({ entry });
+    } catch (err) {
+      res.status(400).json({ error: safeApiError(err, 'Failed to update student score') });
     }
   });
 

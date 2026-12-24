@@ -1,5 +1,6 @@
 import type {
   AccountStatus,
+  AdminScoreboardEntry,
   AuditLogRecord,
   AuthSessionResponse,
   ChapterRecord,
@@ -18,6 +19,7 @@ import type {
   ReportRecord,
   ReportStatus,
   ReservedPageRecord,
+  ScoreboardEntry,
   SimilarTaskSuggestion,
   StudentProfile,
   SubjectNotebookData,
@@ -765,6 +767,13 @@ export const api = {
     });
   },
 
+  deleteChapter(chapterId: string, reason?: string): Promise<{ deletedChapterId: string; detachedPages: number }> {
+    return requestJson(`/api/chapters/${encodeURIComponent(chapterId)}`, {
+      method: 'DELETE',
+      body: JSON.stringify(reason ? { reason } : {}),
+    });
+  },
+
   reorderSubjectChapters(subjectId: string, orderedChapterIds: string[]): Promise<{ chapters: ChapterRecord[] }> {
     return requestJson(`/api/notebook/subjects/${encodeURIComponent(subjectId)}/chapters/reorder`, {
       method: 'PUT',
@@ -1012,6 +1021,29 @@ export const api = {
     invite_code?: string;
   }): Promise<{ classInfo: ClassRecord }> {
     return requestJson('/api/admin/class', {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  },
+
+  listScoreboard(): Promise<{ scoreboard: ScoreboardEntry[] }> {
+    return requestJson('/api/scoreboard');
+  },
+
+  listAdminScoreboard(): Promise<{ scoreboard: AdminScoreboardEntry[] }> {
+    return requestJson('/api/admin/scoreboard');
+  },
+
+  updateStudentScore(
+    studentId: string,
+    updates: {
+      display_alias?: string | null;
+      score_points?: number;
+      badge_title?: string | null;
+      admin_note?: string | null;
+    }
+  ): Promise<{ entry: AdminScoreboardEntry }> {
+    return requestJson(`/api/admin/scoreboard/${encodeURIComponent(studentId)}`, {
       method: 'PATCH',
       body: JSON.stringify(updates),
     });

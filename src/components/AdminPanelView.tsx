@@ -9,10 +9,12 @@ import {
   Pencil,
   ShieldAlert,
   Trash2,
+  Trophy,
   UserCheck,
   UserX,
 } from 'lucide-react';
 import type {
+  AdminScoreboardEntry,
   AuditLogRecord,
   ClassRecord,
   ReportRecord,
@@ -27,7 +29,7 @@ import { formatAcademicDate, formatIstTimestamp } from '../utils/academicDate';
 import { PdfStudioModal } from './PdfStudioModal';
 import { ConfirmDialog, TaskStatusText } from './ui/CommonUI';
 
-type AdminTab = 'students' | 'tasks' | 'moderation' | 'class_subjects' | 'audit';
+type AdminTab = 'students' | 'scoreboard' | 'tasks' | 'moderation' | 'class_subjects' | 'audit';
 
 export function AdminPanelView({
   user,
@@ -124,6 +126,15 @@ export function AdminPanelView({
   const [conflictSub, setConflictSub] = useState<{ submission: SubmissionRecord; message: string } | null>(null);
   const [pdfStudioOpen, setPdfStudioOpen] = useState(false);
 
+  // Scoreboard Admin State
+  const [scoreboard, setScoreboard] = useState<AdminScoreboardEntry[]>([]);
+  const [editingScoreStudent, setEditingScoreStudent] = useState<AdminScoreboardEntry | null>(null);
+  const [scoreAliasInput, setScoreAliasInput] = useState('');
+  const [scorePointsInput, setScorePointsInput] = useState('0');
+  const [scoreBadgeInput, setScoreBadgeInput] = useState('');
+  const [scoreNoteInput, setScoreNoteInput] = useState('');
+  const [savingScore, setSavingScore] = useState(false);
+
   useEffect(() => {
     setInviteCode(classInfo.invite_code || '');
     setAcademicYear(classInfo.academic_year || '2026-27');
@@ -133,14 +144,16 @@ export function AdminPanelView({
   async function loadAllAdminData() {
     setLoading(true);
     try {
-      const [stRes, tRes, subRes, repRes, logRes] = await Promise.all([
+      const [stRes, tRes, subRes, repRes, logRes, sbRes] = await Promise.all([
         api.listStudents(),
         api.listTasks({ includeMerged: '1' }),
         api.listSubmissions({ includeHidden: '1' }),
         api.listReports(),
         api.listAuditLogs(120),
+        api.listAdminScoreboard().catch(() => ({ scoreboard: [] as AdminScoreboardEntry[] })),
       ]);
       setStudents(stRes.students);
+      setScoreboard(sbRes.scoreboard ?? []);
       setTasks(tRes.tasks);
       setSelectedTaskIds((current) => current.filter((id) => tRes.tasks.some((task) => task.id === id)));
       setSubmissions(subRes.submissions);
@@ -495,6 +508,7 @@ export function AdminPanelView({
         {(
           [
             ['students', `Students (${pendingCount} pending)`],
+            ['scoreboard', `Scoreboard (${scoreboard.length})`],
             ['tasks', `Tasks & Merge (${tasks.length})`],
             ['moderation', `Upload Inbox & Reports (${pendingInboxCount + openReportsCount})`],
             ['class_subjects', 'Class 5 & Subjects'],
@@ -727,6 +741,171 @@ export function AdminPanelView({
                   Cancel
                 </button>
               </div>
+            </form>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* TAB 1B: STUDENT SCOREBOARD MANAGEMENT */}
+      {!loading && tab === 'scoreboard' ? (
+        <section className="space-y-4">
+          <div className="rounded-xl border border-[#E8E0D5] bg-white p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[#603132] flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-[#FF9939]" />
+                <span>Class 5E Student Scoreboard</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Assign scores, public display names, and badges. Emails and personal details stay hidden from other students.
+              </p>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-[#E8E0D5] bg-white">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-[#E8E0D5] bg-[#FBF9F6] text-xs uppercase tracking-wider text-slate-500">
+                  <th className="py-3 px-4 font-semibold">Rank</th>
+                  <th className="py-3 px-4 font-semibold">Student</th>
+                  <th className="py-3 px-4 font-semibold">Public Name</th>
+                  <th className="py-3 px-4 font-semibold">Pages</th>
+                  <th className="py-3 px-4 font-semibold">Points</th>
+                  <th className="py-3 px-4 font-semibold">Badge</th>
+                  <th className="py-3 px-4 font-semibold text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F2ECE3]">
+                {scoreboard.map((entry) => (
+                  <tr key={entry.student_id} className="hover:bg-[#FBF9F6]">
+                    <td className="py-3 px-4 font-bold text-[#603132] tabular-nums">#{entry.rank}</td>
+                    <td className="py-3 px-4">
+                      <p className="font-medium text-slate-800">{entry.display_name}</p>
+                      <p className="text-xs text-slate-500 font-mono">Roll {entry.roll_number}</p>
+                    </td>
+                    <td className="py-3 px-4 text-sm font-medium text-[#603132]">{entry.public_name}</td>
+                    <td className="py-3 px-4 text-xs text-slate-600 tabular-nums">
+                      {entry.approved_pages_count} pages ({entry.approved_submissions_count} uploads)
+                    </td>
+                    <td className="py-3 px-4 font-bold text-[#128807] tabular-nums">{entry.score_points} pts</td>
+                    <td className="py-3 px-4 text-xs">
+                      {entry.badge_title ? (
+                        <span className="inline-flex px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-semibold">
+                          {entry.badge_title}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingScoreStudent(entry);
+                          setScoreAliasInput(entry.display_alias || '');
+                          setScorePointsInput(String(entry.score_points));
+                          setScoreBadgeInput(entry.badge_title || '');
+                          setScoreNoteInput(entry.admin_note || '');
+                        }}
+                        className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#603132] border border-[#E8E0D5] hover:bg-[#FAF8F5] rounded-lg"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>Score / Edit</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {editingScoreStudent ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSavingScore(true);
+                try {
+                  const pts = Math.max(0, Number(scorePointsInput) || 0);
+                  await api.updateStudentScore(editingScoreStudent.student_id, {
+                    display_alias: scoreAliasInput.trim() || null,
+                    score_points: pts,
+                    badge_title: scoreBadgeInput.trim() || null,
+                    admin_note: scoreNoteInput.trim() || null,
+                  });
+                  setEditingScoreStudent(null);
+                  onToast('success', 'Student scoreboard updated.');
+                  await loadAllAdminData();
+                } catch (err) {
+                  onToast('error', err instanceof Error ? err.message : 'Failed to update student score');
+                } finally {
+                  setSavingScore(false);
+                }
+              }}
+              className="rounded-xl border border-[#E8E0D5] bg-white p-5 space-y-4 max-w-lg"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[#603132]">
+                  Scoreboard Settings — {editingScoreStudent.display_name}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setEditingScoreStudent(null)}
+                  className="text-xs text-slate-500 hover:text-slate-700"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Public Display Name (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={scoreAliasInput}
+                    onChange={(e) => setScoreAliasInput(e.target.value)}
+                    placeholder={editingScoreStudent.display_name}
+                    className="w-full min-h-[38px] rounded-lg border border-[#E8E0D5] px-3 py-1.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Score Points</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1000000}
+                    value={scorePointsInput}
+                    onChange={(e) => setScorePointsInput(e.target.value)}
+                    className="w-full min-h-[38px] rounded-lg border border-[#E8E0D5] px-3 py-1.5 text-sm font-mono tabular-nums"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Badge Title (optional)</label>
+                <input
+                  type="text"
+                  value={scoreBadgeInput}
+                  onChange={(e) => setScoreBadgeInput(e.target.value)}
+                  placeholder="e.g. Neat Notebook Star"
+                  className="w-full min-h-[38px] rounded-lg border border-[#E8E0D5] px-3 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Private Admin Note</label>
+                <input
+                  type="text"
+                  value={scoreNoteInput}
+                  onChange={(e) => setScoreNoteInput(e.target.value)}
+                  placeholder="Visible to admin only"
+                  className="w-full min-h-[38px] rounded-lg border border-[#E8E0D5] px-3 py-1.5 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={savingScore}
+                className="min-h-[40px] rounded-lg bg-[#603132] px-4 py-2 text-xs font-semibold text-white hover:bg-[#4A2526] disabled:opacity-50"
+              >
+                {savingScore ? 'Saving…' : 'Save Scoreboard Entry'}
+              </button>
             </form>
           ) : null}
         </section>

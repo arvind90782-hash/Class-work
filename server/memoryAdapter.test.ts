@@ -470,3 +470,99 @@ test('re-engineered hierarchy: chapter deduplication, continuous numbering, rese
   if (previousOwnerPassword === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
   else process.env.OWNER_INITIAL_PASSWORD = previousOwnerPassword;
 });
+
+test('scoreboard privacy, dashboard submission isolation, and chapter deletion work cleanly', async () => {
+  const prevPass = process.env.OWNER_INITIAL_PASSWORD;
+  process.env.OWNER_INITIAL_PASSWORD = 'MemoryTestScorePass1!';
+  const repo = new InMemoryClassworkRepository(new LocalPrivateStorageService(), []);
+  const cls = await repo.getClassRecord();
+  const owner = await repo.authenticateUser('owner@example.invalid', 'MemoryTestScorePass1!');
+  assert.ok(owner);
+  const subjects = await repo.listSubjects();
+  const eng = subjects[0];
+
+  const s1 = await repo.registerStudent({
+    displayName: 'Aarav Sharma',
+    rollNumber: '01',
+    contact: '+919999900001',
+    password: 'StudentPass1!',
+    inviteCode: cls.invite_code,
+  });
+  const s2 = await repo.registerStudent({
+    displayName: 'Riya Verma',
+    rollNumber: '02',
+    contact: '+919999900002',
+    password: 'StudentPass2!',
+    inviteCode: cls.invite_code,
+  });
+  await repo.updateStudentByOwner(owner.id, s1.id, { status: 'approved' });
+  await repo.updateStudentByOwner(owner.id, s2.id, { status: 'approved' });
+
+  const ch = await repo.ensureChapter(owner.id, eng.id, 'Unit 1 Poem');
+  const t = await repo.createTask({
+    classId: cls.id,
+    subjectId: eng.id,
+    academicDate: '2026-06-01',
+    title: 'Unit 1 Poem',
+    chapter: ch.title,
+    chapterId: ch.id,
+    expectedPageCount: 1,
+    createdBy: s1.id,
+  });
+
+  const sub1 = await repo.createSubmission({
+    taskId: t.id,
+    chapterId: ch.id,
+    contributorId: s1.id,
+    academicDate: t.academic_date,
+    confirmationChecked: true,
+    pages: [{
+      pageNumber: 1,
+      notebookPageNumber: 1,
+      storageBucket: 'notebook-pages',
+      storagePath: `${t.id}/s1.jpg`,
+      originalFilename: 's1.jpg',
+      mimeType: 'image/jpeg',
+      fileSizeBytes: 256,
+      width: 1000,
+      height: 1400,
+      rotation: 0,
+    }],
+  });
+  await repo.approveSubmissionByOwner(owner.id, sub1.id, { chapterId: ch.id });
+
+  // Student 2 dashboard must NEVER leak Student 1's recent upload
+  const dashS2 = await repo.getDashboardSummary('2026-06-01', false, s2.id);
+  assert.equal(dashS2.latestSubmissions.length, 0);
+  const dashS1 = await repo.getDashboardSummary('2026-06-01', false, s1.id);
+  assert.equal(dashS1.latestSubmissions.length, 1);
+  assert.equal(dashS1.latestSubmissions[0].contributor_id, s1.id);
+
+  // Admin edits scoreboard points and alias without leaking PII
+  await repo.updateStudentScoreByOwner(owner.id, s1.id, {
+    display_alias: 'Aarav Star',
+    score_points: 95,
+    badge_title: 'Top Neatness',
+    admin_note: 'Private teacher note',
+  });
+  const board = await repo.listScoreboard();
+  const s1Row = board.find((b) => b.student_id === s1.id) as unknown as Record<string, unknown>;
+  assert.ok(s1Row);
+  assert.equal(s1Row.public_name, 'Aarav Star');
+  assert.equal(s1Row.score_points, 95);
+  assert.equal(s1Row.badge_title, 'Top Neatness');
+  assert.equal('email' in s1Row, false);
+  assert.equal('contact' in s1Row, false);
+  assert.equal('roll_number' in s1Row, false);
+  assert.equal('admin_note' in s1Row, false);
+
+  // Delete chapter cleanly while detaching pages
+  const delRes = await repo.deleteChapterByOwner(owner.id, ch.id, 'Cleaning unused chapter');
+  assert.equal(delRes.deletedChapterId, ch.id);
+  assert.equal(delRes.detachedPages, 1);
+  const remainingChapters = await repo.listChapters(eng.id);
+  assert.equal(remainingChapters.length, 0);
+
+  if (prevPass === undefined) delete process.env.OWNER_INITIAL_PASSWORD;
+  else process.env.OWNER_INITIAL_PASSWORD = prevPass;
+});

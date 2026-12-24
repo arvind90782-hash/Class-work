@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import type {
   AccountStatus,
+  AdminScoreboardEntry,
   AuditLogRecord,
   ChapterRecord,
   ClassRecord,
@@ -24,6 +25,7 @@ import type {
   ReportRecord,
   ReportStatus,
   ReservedPageRecord,
+  ScoreboardEntry,
   StudentProfile,
   SubjectNotebookData,
   SubjectNotebookPageItem,
@@ -1178,7 +1180,7 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     };
   }
 
-  async getDashboardSummary(selectedDate: string, isOwner: boolean): Promise<DashboardSummary> {
+  async getDashboardSummary(selectedDate: string, isOwner: boolean, requesterId?: string): Promise<DashboardSummary> {
     const todayIst = getTodayIstDate();
     const subjects = await this.listSubjects();
 
@@ -1253,7 +1255,14 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       .prepare(`SELECT COUNT(*) AS cnt FROM students WHERE status = 'pending'`)
       .get() as { cnt: number };
 
-    const latestSubmissions = (await this.listSubmissions({ includeHidden: isOwner }, isOwner)).slice(0, 6);
+    const allVisibleSubmissions = await this.listSubmissions({ includeHidden: isOwner }, isOwner);
+    const latestSubmissions = (
+      isOwner
+        ? allVisibleSubmissions
+        : requesterId
+          ? allVisibleSubmissions.filter((s) => s.contributor_id === requesterId)
+          : []
+    ).slice(0, 6);
     const recentPdfs = (await this.listPdfArchives(isOwner)).slice(0, 5);
 
     const recentDateRows = this.db
@@ -1778,6 +1787,33 @@ export class SqliteClassworkRepository implements ClassworkRepository {
       created_at: String(cur.created_at),
       updated_at: now,
     };
+  }
+
+  async deleteChapterByOwner(
+    actorId: string,
+    chapterId: string,
+    reason?: string
+  ): Promise<{ deletedChapterId: string; detachedPages: number }> {
+    const cur = this.db.prepare('SELECT * FROM chapters WHERE id = ?').get(chapterId) as Record<string, unknown> | undefined;
+    if (!cur) {
+      const taskRow = this.db.prepare('SELECT id FROM tasks WHERE id = ?').get(chapterId) as { id: string } | undefined;
+      if (!taskRow) throw new Error('Chapter not found');
+      await this.permanentlyDeleteTaskByOwner(actorId, chapterId, reason || 'Chapter deleted by owner');
+      return { deletedChapterId: chapterId, detachedPages: 0 };
+    }
+    const selCountRow = this.db
+      .prepare('SELECT COUNT(*) AS cnt FROM notebook_page_selections WHERE chapter_id = ?')
+      .get(chapterId) as { cnt: number };
+    const detachedPages = Number(selCountRow?.cnt ?? 0);
+    this.db.prepare('UPDATE tasks SET chapter_id = NULL WHERE chapter_id = ?').run(chapterId);
+    this.db.prepare('UPDATE notebook_page_selections SET chapter_id = NULL WHERE chapter_id = ?').run(chapterId);
+    this.db.prepare("DELETE FROM reserved_page_numbers WHERE chapter_id = ? AND status = 'reserved'").run(chapterId);
+    this.db.prepare('DELETE FROM chapters WHERE id = ?').run(chapterId);
+    this.logAudit(actorId, 'chapter_deleted', 'chapters', chapterId, { title: String(cur.title) }, {
+      detachedPages,
+      reason: reason || null,
+    });
+    return { deletedChapterId: chapterId, detachedPages };
   }
 
   async reorderSubjectChaptersByOwner(actorId: string, subjectId: string, orderedChapterIds: string[]): Promise<ChapterRecord[]> {
@@ -3847,6 +3883,174 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     const updated = list.find((f) => f.id === feedbackId);
     if (!updated) throw new Error('Feedback entry not found');
     return updated;
+  }
+
+  private ensureScoreboardTable() {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS student_scores (
+        student_id TEXT PRIMARY KEY,
+        display_alias TEXT,
+        score_points INTEGER NOT NULL DEFAULT 0,
+        badge_title TEXT,
+        admin_note TEXT,
+        updated_by TEXT,
+        updated_at TEXT NOT NULL
+      );
+    `);
+  }
+
+  private async buildScoreboardEntries(): Promise<AdminScoreboardEntry[]> {
+    this.ensureScoreboardTable();
+    const students = this.db
+      .prepare(
+        `SELECT id, display_name, roll_number, profile_photo_path, status, updated_at
+         FROM students
+         WHERE status = 'approved' AND roll_number NOT LIKE 'REMOVED-%'`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const scoreRows = this.db.prepare('SELECT * FROM student_scores').all() as Array<Record<string, unknown>>;
+    const scoreMap = new Map<string, Record<string, unknown>>();
+    for (const r of scoreRows) scoreMap.set(String(r.student_id), r);
+
+    const subStats = this.db
+      .prepare(
+        `SELECT s.contributor_id,
+                COUNT(DISTINCT s.id) AS sub_count,
+                COUNT(DISTINCT CASE WHEN COALESCE(sp.is_excluded, 0) = 0 THEN sp.id END) AS page_count
+         FROM submissions s
+         LEFT JOIN submission_pages sp ON sp.submission_id = s.id
+         WHERE s.is_hidden = 0 AND s.status IN ('approved', 'finalized')
+         GROUP BY s.contributor_id`
+      )
+      .all() as Array<{ contributor_id: string; sub_count: number; page_count: number }>;
+
+    const countMap = new Map<string, { subs: number; pages: number }>();
+    for (const row of subStats) {
+      countMap.set(String(row.contributor_id), {
+        subs: Number(row.sub_count ?? 0),
+        pages: Number(row.page_count ?? 0),
+      });
+    }
+
+    const entries = await Promise.all(
+      students.map(async (st) => {
+        const id = String(st.id);
+        const sRow = scoreMap.get(id);
+        const counts = countMap.get(id) ?? { subs: 0, pages: 0 };
+        const points = sRow ? Number(sRow.score_points ?? 0) : counts.pages * 10;
+        const alias = sRow?.display_alias ? String(sRow.display_alias).trim() : null;
+        const publicName = alias || String(st.display_name);
+        const photoPath = st.profile_photo_path ? String(st.profile_photo_path) : null;
+        const photoUrl = photoPath
+          ? await this.storage.getSignedUrl('student-avatars', photoPath, 3600).catch(() => null)
+          : null;
+        return {
+          rank: 0,
+          student_id: id,
+          public_name: publicName,
+          score_points: points,
+          approved_pages_count: counts.pages,
+          approved_submissions_count: counts.subs,
+          badge_title: sRow?.badge_title ? String(sRow.badge_title) : null,
+          profile_photo_url: photoUrl,
+          updated_at: sRow?.updated_at ? String(sRow.updated_at) : String(st.updated_at),
+          display_name: String(st.display_name),
+          roll_number: String(st.roll_number),
+          display_alias: alias,
+          admin_note: sRow?.admin_note ? String(sRow.admin_note) : null,
+          status: st.status as AccountStatus,
+        } satisfies AdminScoreboardEntry;
+      })
+    );
+
+    entries.sort((a, b) => {
+      if (b.score_points !== a.score_points) return b.score_points - a.score_points;
+      if (b.approved_pages_count !== a.approved_pages_count) return b.approved_pages_count - a.approved_pages_count;
+      return a.public_name.localeCompare(b.public_name);
+    });
+
+    return entries.map((e, idx) => ({ ...e, rank: idx + 1 }));
+  }
+
+  async listScoreboard(): Promise<ScoreboardEntry[]> {
+    const entries = await this.buildScoreboardEntries();
+    return entries.map((e) => ({
+      rank: e.rank,
+      student_id: e.student_id,
+      public_name: e.public_name,
+      score_points: e.score_points,
+      approved_pages_count: e.approved_pages_count,
+      approved_submissions_count: e.approved_submissions_count,
+      badge_title: e.badge_title,
+      profile_photo_url: e.profile_photo_url,
+      updated_at: e.updated_at,
+    }));
+  }
+
+  async listAdminScoreboard(): Promise<AdminScoreboardEntry[]> {
+    return this.buildScoreboardEntries();
+  }
+
+  async updateStudentScoreByOwner(
+    actorId: string,
+    studentId: string,
+    updates: {
+      display_alias?: string | null;
+      score_points?: number;
+      badge_title?: string | null;
+      admin_note?: string | null;
+    }
+  ): Promise<AdminScoreboardEntry> {
+    this.ensureScoreboardTable();
+    const st = await this.getStudentById(studentId);
+    if (!st) throw new Error('Student not found');
+    const prev = this.db.prepare('SELECT * FROM student_scores WHERE student_id = ?').get(studentId) as
+      | Record<string, unknown>
+      | undefined;
+    const now = new Date().toISOString();
+    const nextAlias =
+      updates.display_alias !== undefined
+        ? updates.display_alias?.trim() || null
+        : prev?.display_alias
+          ? String(prev.display_alias)
+          : null;
+    const nextPoints =
+      updates.score_points !== undefined
+        ? Math.max(0, Math.trunc(updates.score_points))
+        : prev
+          ? Number(prev.score_points ?? 0)
+          : 0;
+    const nextBadge =
+      updates.badge_title !== undefined
+        ? updates.badge_title?.trim() || null
+        : prev?.badge_title
+          ? String(prev.badge_title)
+          : null;
+    const nextNote =
+      updates.admin_note !== undefined
+        ? updates.admin_note?.trim() || null
+        : prev?.admin_note
+          ? String(prev.admin_note)
+          : null;
+
+    this.db
+      .prepare(
+        `INSERT INTO student_scores (student_id, display_alias, score_points, badge_title, admin_note, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(student_id) DO UPDATE SET
+           display_alias = excluded.display_alias,
+           score_points = excluded.score_points,
+           badge_title = excluded.badge_title,
+           admin_note = excluded.admin_note,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`
+      )
+      .run(studentId, nextAlias, nextPoints, nextBadge, nextNote, actorId, now);
+
+    this.logAudit(actorId, 'student_score_updated', 'student_scores', studentId, prev ?? null, updates as Record<string, unknown>);
+    const all = await this.listAdminScoreboard();
+    return all.find((e) => e.student_id === studentId)!;
   }
 
   async listAuditLogs(limit: number = 100, offset: number = 0): Promise<AuditLogRecord[]> {

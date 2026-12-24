@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type {
   AccountStatus,
+  AdminScoreboardEntry,
   AuditLogRecord,
   ChapterRecord,
   ClassRecord,
@@ -20,6 +21,7 @@ import type {
   ReportRecord,
   ReportStatus,
   ReservedPageRecord,
+  ScoreboardEntry,
   StudentProfile,
   SubjectNotebookData,
   SubjectNotebookPageItem,
@@ -98,6 +100,17 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
   private pageOrderBySubject = new Map<string, string[]>();
   private chapters = new Map<string, ChapterRecord>();
   private reservedPages = new Map<string, ReservedPageRecord>();
+  private studentScores = new Map<
+    string,
+    {
+      display_alias: string | null;
+      score_points: number;
+      badge_title: string | null;
+      admin_note: string | null;
+      updated_by: string | null;
+      updated_at: string;
+    }
+  >();
   private pdfArchives = new Map<string, PdfArchiveRecord>();
   private auditLogs: AuditLogRecord[] = [];
 
@@ -577,7 +590,7 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     return { ...subj };
   }
 
-  async getDashboardSummary(selectedDate: string, isOwner: boolean): Promise<DashboardSummary> {
+  async getDashboardSummary(selectedDate: string, isOwner: boolean, requesterId?: string): Promise<DashboardSummary> {
     const todayIst = getTodayIstDate();
     const subjects = await this.listSubjects();
     const allTasks = Array.from(this.tasks.values()).filter((t) => !t.merged_into_task_id);
@@ -601,7 +614,14 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     const openReports = Array.from(this.reports.values()).filter((r) => r.status === 'open').length;
     const pendingStudents = Array.from(this.students.values()).filter((s) => s.status === 'pending').length;
 
-    const latestSubmissions = (await this.listSubmissions({ includeHidden: isOwner }, isOwner)).slice(0, 6);
+    const allVisibleSubmissions = await this.listSubmissions({ includeHidden: isOwner }, isOwner);
+    const latestSubmissions = (
+      isOwner
+        ? allVisibleSubmissions
+        : requesterId
+          ? allVisibleSubmissions.filter((s) => s.contributor_id === requesterId)
+          : []
+    ).slice(0, 6);
     const recentPdfs = (await this.listPdfArchives(isOwner)).slice(0, 5);
 
     return {
@@ -730,6 +750,41 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
     ch.updated_at = now;
     this.logAudit(actorId, 'chapter_updated', 'chapters', chapterId, null, updates as Record<string, unknown>);
     return { ...ch };
+  }
+
+  async deleteChapterByOwner(
+    actorId: string,
+    chapterId: string,
+    reason?: string
+  ): Promise<{ deletedChapterId: string; detachedPages: number }> {
+    const ch = this.chapters.get(chapterId);
+    if (!ch) {
+      const task = this.tasks.get(chapterId);
+      if (!task) throw new Error('Chapter not found');
+      await this.permanentlyDeleteTaskByOwner(actorId, chapterId, reason || 'Chapter deleted by owner');
+      return { deletedChapterId: chapterId, detachedPages: 0 };
+    }
+    this.chapters.delete(chapterId);
+    for (const t of this.tasks.values()) {
+      if (t.chapter_id === chapterId) t.chapter_id = null;
+    }
+    let detachedPages = 0;
+    for (const sel of this.notebookSelections.values()) {
+      if (sel.chapter_id === chapterId) {
+        sel.chapter_id = null;
+        detachedPages += 1;
+      }
+    }
+    for (const [resId, res] of this.reservedPages.entries()) {
+      if (res.chapter_id === chapterId && res.status === 'reserved') {
+        this.reservedPages.delete(resId);
+      }
+    }
+    this.logAudit(actorId, 'chapter_deleted', 'chapters', chapterId, { title: ch.title }, {
+      detachedPages,
+      reason: reason || null,
+    });
+    return { deletedChapterId: chapterId, detachedPages };
   }
 
   async reorderSubjectChaptersByOwner(
@@ -2087,6 +2142,117 @@ export class InMemoryClassworkRepository implements ClassworkRepository {
       status: fb.status,
     });
     return { ...fb };
+  }
+
+  private async buildScoreboardEntries(): Promise<AdminScoreboardEntry[]> {
+    const approvedSubs = Array.from(this.submissions.values()).filter(
+      (s) => !s.is_hidden && (s.status === 'approved' || s.status === 'finalized')
+    );
+    const subCounts = new Map<string, number>();
+    const pageCounts = new Map<string, number>();
+    for (const sub of approvedSubs) {
+      subCounts.set(sub.contributor_id, (subCounts.get(sub.contributor_id) ?? 0) + 1);
+      const pgCount = Array.from(this.submissionPages.values()).filter(
+        (p) => p.submission_id === sub.id && !p.is_excluded
+      ).length;
+      pageCounts.set(sub.contributor_id, (pageCounts.get(sub.contributor_id) ?? 0) + pgCount);
+    }
+
+    const students = Array.from(this.students.values()).filter(
+      (s) => s.status === 'approved' && !s.roll_number.startsWith('REMOVED-')
+    );
+
+    const rows = await Promise.all(
+      students.map(async (st) => {
+        const scoreRow = this.studentScores.get(st.id);
+        const approvedPages = pageCounts.get(st.id) ?? 0;
+        const approvedSubmissions = subCounts.get(st.id) ?? 0;
+        const points = scoreRow ? scoreRow.score_points : approvedPages * 10;
+        const publicName = scoreRow?.display_alias?.trim() || st.display_name;
+        const photoUrl = st.profile_photo_path
+          ? await this.storage.getSignedUrl('student-avatars', st.profile_photo_path, 3600).catch(() => null)
+          : null;
+        return {
+          rank: 0,
+          student_id: st.id,
+          public_name: publicName,
+          score_points: points,
+          approved_pages_count: approvedPages,
+          approved_submissions_count: approvedSubmissions,
+          badge_title: scoreRow?.badge_title ?? null,
+          profile_photo_url: photoUrl,
+          updated_at: scoreRow?.updated_at ?? st.updated_at,
+          display_name: st.display_name,
+          roll_number: st.roll_number,
+          display_alias: scoreRow?.display_alias ?? null,
+          admin_note: scoreRow?.admin_note ?? null,
+          status: st.status,
+        } satisfies AdminScoreboardEntry;
+      })
+    );
+
+    rows.sort((a, b) => {
+      if (b.score_points !== a.score_points) return b.score_points - a.score_points;
+      if (b.approved_pages_count !== a.approved_pages_count) return b.approved_pages_count - a.approved_pages_count;
+      return a.public_name.localeCompare(b.public_name);
+    });
+
+    return rows.map((row, idx) => ({ ...row, rank: idx + 1 }));
+  }
+
+  async listScoreboard(): Promise<ScoreboardEntry[]> {
+    const entries = await this.buildScoreboardEntries();
+    return entries.map((e) => ({
+      rank: e.rank,
+      student_id: e.student_id,
+      public_name: e.public_name,
+      score_points: e.score_points,
+      approved_pages_count: e.approved_pages_count,
+      approved_submissions_count: e.approved_submissions_count,
+      badge_title: e.badge_title,
+      profile_photo_url: e.profile_photo_url,
+      updated_at: e.updated_at,
+    }));
+  }
+
+  async listAdminScoreboard(): Promise<AdminScoreboardEntry[]> {
+    return this.buildScoreboardEntries();
+  }
+
+  async updateStudentScoreByOwner(
+    actorId: string,
+    studentId: string,
+    updates: {
+      display_alias?: string | null;
+      score_points?: number;
+      badge_title?: string | null;
+      admin_note?: string | null;
+    }
+  ): Promise<AdminScoreboardEntry> {
+    const st = this.students.get(studentId);
+    if (!st) throw new Error('Student not found');
+    const prev = this.studentScores.get(studentId);
+    const nextPoints =
+      updates.score_points !== undefined
+        ? Math.max(0, Math.trunc(updates.score_points))
+        : prev?.score_points ?? 0;
+    const now = new Date().toISOString();
+    this.studentScores.set(studentId, {
+      display_alias:
+        updates.display_alias !== undefined
+          ? updates.display_alias?.trim() || null
+          : prev?.display_alias ?? null,
+      score_points: nextPoints,
+      badge_title:
+        updates.badge_title !== undefined ? updates.badge_title?.trim() || null : prev?.badge_title ?? null,
+      admin_note:
+        updates.admin_note !== undefined ? updates.admin_note?.trim() || null : prev?.admin_note ?? null,
+      updated_by: actorId,
+      updated_at: now,
+    });
+    this.logAudit(actorId, 'student_score_updated', 'student_scores', studentId, prev ?? null, updates as Record<string, unknown>);
+    const all = await this.listAdminScoreboard();
+    return all.find((e) => e.student_id === studentId)!;
   }
 
   async listAuditLogs(limit: number = 120, offset: number = 0): Promise<AuditLogRecord[]> {

@@ -18,6 +18,8 @@ import type {
   ReportRecord,
   ReportStatus,
   ReservedPageRecord,
+  ScoreboardEntry,
+  AdminScoreboardEntry,
   StudentProfile,
   SubjectNotebookData,
   SubjectRecord,
@@ -160,7 +162,7 @@ export interface ClassworkRepository {
   ): Promise<SubjectRecord>;
 
   // Dashboard
-  getDashboardSummary(selectedDate: string, isOwner: boolean): Promise<DashboardSummary>;
+  getDashboardSummary(selectedDate: string, isOwner: boolean, requesterId?: string): Promise<DashboardSummary>;
 
   // Tasks & Submissions
   listTasks(filters: TaskFilterOptions, isOwner: boolean): Promise<TaskRecord[]>;
@@ -218,6 +220,11 @@ export interface ClassworkRepository {
     chapterId: string,
     updates: { title?: string; display_order?: number; is_archived?: boolean }
   ): Promise<ChapterRecord>;
+  deleteChapterByOwner?(
+    actorId: string,
+    chapterId: string,
+    reason?: string
+  ): Promise<{ deletedChapterId: string; detachedPages: number }>;
   reorderSubjectChaptersByOwner?(actorId: string, subjectId: string, orderedChapterIds: string[]): Promise<ChapterRecord[]>;
   getSubjectNotebookTree?(subjectId: string, isOwner: boolean): Promise<SubjectNotebookData>;
   moveNotebookPageToChapter?(actorId: string, selectionId: string, targetChapterId: string): Promise<NotebookPageSelectionRecord>;
@@ -360,6 +367,20 @@ export interface ClassworkRepository {
     feedbackId: string,
     updates: { status: FeedbackStatus; owner_reply?: string | null }
   ): Promise<FeedbackRecord>;
+
+  // Student Scoreboard
+  listScoreboard?(): Promise<ScoreboardEntry[]>;
+  listAdminScoreboard?(): Promise<AdminScoreboardEntry[]>;
+  updateStudentScoreByOwner?(
+    actorId: string,
+    studentId: string,
+    updates: {
+      display_alias?: string | null;
+      score_points?: number;
+      badge_title?: string | null;
+      admin_note?: string | null;
+    }
+  ): Promise<AdminScoreboardEntry>;
 
   // Audit Logs
   listAuditLogs(limit?: number, offset?: number): Promise<AuditLogRecord[]>;

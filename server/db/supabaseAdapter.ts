@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createClient } from '@supabase/supabase-js';
 import type {
   AccountStatus,
+  AdminScoreboardEntry,
   AuditLogRecord,
   ChapterRecord,
   ClassRecord,
@@ -23,6 +24,7 @@ import type {
   ReportRecord,
   ReportStatus,
   ReservedPageRecord,
+  ScoreboardEntry,
   StudentProfile,
   SubjectNotebookData,
   SubjectNotebookPageItem,
@@ -1080,7 +1082,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     return data as SubjectRecord;
   }
 
-  async getDashboardSummary(selectedDate: string, isOwner: boolean): Promise<DashboardSummary> {
+  async getDashboardSummary(selectedDate: string, isOwner: boolean, requesterId?: string): Promise<DashboardSummary> {
     const todayIst = getTodayIstDate();
     const [subjects, allTasks, allSubmissions, allPdfs, reports, students] = await Promise.all([
       this.listSubjects(),
@@ -1124,7 +1126,13 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       missingNotebookPagesCount: allTasks.reduce((sum, t) => sum + t.missing_pages_count, 0),
       openReportsCount: reports.filter((r) => r.status === 'open').length,
       pendingStudentsCount: students.filter((s) => s.status === 'pending').length,
-      latestSubmissions: allSubmissions.slice(0, 6),
+      latestSubmissions: (
+        isOwner
+          ? allSubmissions
+          : requesterId
+            ? allSubmissions.filter((s) => s.contributor_id === requesterId)
+            : []
+      ).slice(0, 6),
       recentPdfs: allPdfs.slice(0, 5),
       recentDates,
     };
@@ -1688,6 +1696,51 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       created_at: String(data.created_at),
       updated_at: String(data.updated_at),
     };
+  }
+
+  async deleteChapterByOwner(
+    actorId: string,
+    chapterId: string,
+    reason?: string
+  ): Promise<{ deletedChapterId: string; detachedPages: number }> {
+    const legacy = await this.getLegacyCols();
+    if (legacy.chaptersTable) {
+      const { data: chapterRow } = await this.admin
+        .from('chapters')
+        .select('id, title')
+        .eq('id', chapterId)
+        .maybeSingle();
+
+      if (chapterRow) {
+        const { data: linkedSelections } = await this.admin
+          .from('notebook_page_selections')
+          .select('id')
+          .eq('chapter_id', chapterId);
+        const detachedPages = (linkedSelections ?? []).length;
+
+        await this.admin.from('tasks').update({ chapter_id: null }).eq('chapter_id', chapterId);
+        await this.admin.from('notebook_page_selections').update({ chapter_id: null }).eq('chapter_id', chapterId);
+        if (legacy.reservedPagesTable) {
+          await this.admin
+            .from('reserved_page_numbers')
+            .delete()
+            .eq('chapter_id', chapterId)
+            .eq('status', 'reserved');
+        }
+        const { error: delErr } = await this.admin.from('chapters').delete().eq('id', chapterId);
+        if (delErr) throw new Error(delErr.message);
+        await this.logAudit(actorId, 'chapter_deleted', 'chapters', chapterId, { title: String(chapterRow.title) }, {
+          detachedPages,
+          reason: reason || null,
+        });
+        return { deletedChapterId: chapterId, detachedPages };
+      }
+    }
+
+    const { data: taskRow } = await this.admin.from('tasks').select('id').eq('id', chapterId).maybeSingle();
+    if (!taskRow) throw new Error('Chapter not found');
+    await this.permanentlyDeleteTaskByOwner(actorId, chapterId, reason || 'Chapter deleted by owner');
+    return { deletedChapterId: chapterId, detachedPages: 0 };
   }
 
   async reorderSubjectChaptersByOwner(
@@ -4398,6 +4451,166 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     const updated = list.find((f) => f.id === feedbackId);
     if (!updated) throw new Error('Feedback entry not found');
     return updated;
+  }
+
+  private async buildScoreboardEntries(): Promise<AdminScoreboardEntry[]> {
+    const legacy = await this.getLegacyCols();
+    const [studentsRes, scoresRes, subsRes] = await Promise.all([
+      this.admin
+        .from('students')
+        .select('id, display_name, roll_number, profile_photo_path, status, updated_at')
+        .eq('status', 'approved'),
+      this.admin.from('student_scores').select('*'),
+      legacy.submissionLifecycleCols
+        ? this.admin
+            .from('submissions')
+            .select('id, contributor_id, is_hidden, status, submission_pages(id, is_excluded)')
+            .eq('is_hidden', false)
+        : this.admin
+            .from('submissions')
+            .select('id, contributor_id, is_hidden, submission_pages(id)')
+            .eq('is_hidden', false),
+    ]);
+
+    if (studentsRes.error) throw new Error(studentsRes.error.message);
+    if (subsRes.error) throw new Error(subsRes.error.message);
+
+    const scoreMap = new Map<string, Record<string, unknown>>();
+    if (!scoresRes.error) {
+      for (const r of (scoresRes.data ?? []) as Array<Record<string, unknown>>) {
+        scoreMap.set(String(r.student_id), r);
+      }
+    } else if (!/student_scores|PGRST205|does not exist|could not find the table/i.test(scoresRes.error.message)) {
+      throw new Error(scoresRes.error.message);
+    }
+
+    const subCountMap = new Map<string, number>();
+    const pageCountMap = new Map<string, number>();
+    for (const row of (subsRes.data ?? []) as unknown as Array<Record<string, unknown>>) {
+      const status = row.status ? String(row.status) : 'approved';
+      if (legacy.submissionLifecycleCols && status !== 'approved' && status !== 'finalized') continue;
+      const cid = String(row.contributor_id ?? '');
+      if (!cid) continue;
+      subCountMap.set(cid, (subCountMap.get(cid) ?? 0) + 1);
+      const pgs = ((row.submission_pages as Array<Record<string, unknown>>) ?? []).filter((p) => !p.is_excluded);
+      pageCountMap.set(cid, (pageCountMap.get(cid) ?? 0) + pgs.length);
+    }
+
+    const students = ((studentsRes.data ?? []) as Array<Record<string, unknown>>).filter(
+      (s) => !String(s.roll_number ?? '').startsWith('REMOVED-')
+    );
+
+    const entries = await Promise.all(
+      students.map(async (st) => {
+        const id = String(st.id);
+        const sRow = scoreMap.get(id);
+        const subsCount = subCountMap.get(id) ?? 0;
+        const pagesCount = pageCountMap.get(id) ?? 0;
+        const points = sRow ? Number(sRow.score_points ?? 0) : pagesCount * 10;
+        const alias = sRow?.display_alias ? String(sRow.display_alias).trim() : null;
+        const publicName = alias || String(st.display_name ?? 'Student');
+        const photoPath = st.profile_photo_path ? String(st.profile_photo_path) : null;
+        const photoUrl = photoPath
+          ? await this.storage.getSignedUrl('student-avatars', photoPath, 3600).catch(() => null)
+          : null;
+        return {
+          rank: 0,
+          student_id: id,
+          public_name: publicName,
+          score_points: points,
+          approved_pages_count: pagesCount,
+          approved_submissions_count: subsCount,
+          badge_title: sRow?.badge_title ? String(sRow.badge_title) : null,
+          profile_photo_url: photoUrl,
+          updated_at: sRow?.updated_at ? String(sRow.updated_at) : String(st.updated_at),
+          display_name: String(st.display_name ?? 'Student'),
+          roll_number: String(st.roll_number ?? ''),
+          display_alias: alias,
+          admin_note: sRow?.admin_note ? String(sRow.admin_note) : null,
+          status: (st.status as AccountStatus) || 'approved',
+        } satisfies AdminScoreboardEntry;
+      })
+    );
+
+    entries.sort((a, b) => {
+      if (b.score_points !== a.score_points) return b.score_points - a.score_points;
+      if (b.approved_pages_count !== a.approved_pages_count) return b.approved_pages_count - a.approved_pages_count;
+      return a.public_name.localeCompare(b.public_name);
+    });
+
+    return entries.map((e, idx) => ({ ...e, rank: idx + 1 }));
+  }
+
+  async listScoreboard(): Promise<ScoreboardEntry[]> {
+    const entries = await this.buildScoreboardEntries();
+    return entries.map((e) => ({
+      rank: e.rank,
+      student_id: e.student_id,
+      public_name: e.public_name,
+      score_points: e.score_points,
+      approved_pages_count: e.approved_pages_count,
+      approved_submissions_count: e.approved_submissions_count,
+      badge_title: e.badge_title,
+      profile_photo_url: e.profile_photo_url,
+      updated_at: e.updated_at,
+    }));
+  }
+
+  async listAdminScoreboard(): Promise<AdminScoreboardEntry[]> {
+    return this.buildScoreboardEntries();
+  }
+
+  async updateStudentScoreByOwner(
+    actorId: string,
+    studentId: string,
+    updates: {
+      display_alias?: string | null;
+      score_points?: number;
+      badge_title?: string | null;
+      admin_note?: string | null;
+    }
+  ): Promise<AdminScoreboardEntry> {
+    const { data: existing, error: readErr } = await this.admin
+      .from('student_scores')
+      .select('*')
+      .eq('student_id', studentId)
+      .maybeSingle();
+
+    if (readErr && /student_scores|PGRST205|does not exist|could not find the table/i.test(readErr.message)) {
+      throw new Error('Scoreboard table is not initialized yet. Run migration 0015_student_scoreboard.sql in Supabase SQL Editor.');
+    }
+    if (readErr) throw new Error(readErr.message);
+
+    const now = new Date().toISOString();
+    const payload = {
+      student_id: studentId,
+      display_alias:
+        updates.display_alias !== undefined
+          ? updates.display_alias?.trim() || null
+          : existing?.display_alias ?? null,
+      score_points:
+        updates.score_points !== undefined
+          ? Math.max(0, Math.trunc(updates.score_points))
+          : Number(existing?.score_points ?? 0),
+      badge_title:
+        updates.badge_title !== undefined
+          ? updates.badge_title?.trim() || null
+          : existing?.badge_title ?? null,
+      admin_note:
+        updates.admin_note !== undefined
+          ? updates.admin_note?.trim() || null
+          : existing?.admin_note ?? null,
+      updated_by: actorId,
+      updated_at: now,
+    };
+
+    const { error } = await this.admin.from('student_scores').upsert(payload, { onConflict: 'student_id' });
+    if (error) throw new Error(error.message);
+    await this.logAudit(actorId, 'student_score_updated', 'student_scores', studentId, existing ?? null, payload);
+    const all = await this.listAdminScoreboard();
+    const found = all.find((e) => e.student_id === studentId);
+    if (!found) throw new Error('Student not found');
+    return found;
   }
 
   async listAuditLogs(limit: number = 100, offset: number = 0): Promise<AuditLogRecord[]> {

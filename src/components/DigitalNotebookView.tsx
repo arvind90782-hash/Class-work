@@ -161,6 +161,8 @@ export function DigitalNotebookView({
   const [savingTaskDetails, setSavingTaskDetails] = useState(false);
   const [confirmDeleteTask, setConfirmDeleteTask] = useState(false);
   const [deletingTask, setDeletingTask] = useState(false);
+  const [confirmDeleteChapter, setConfirmDeleteChapter] = useState<{ id: string; title: string } | null>(null);
+  const [deletingChapter, setDeletingChapter] = useState(false);
 
   // Inline Quick Uploader (adds pages directly to current task OR creates new chapter)
   const [quickUploadMode, setQuickUploadMode] = useState<'closed' | 'existing' | 'new'>('closed');
@@ -1931,6 +1933,15 @@ export function DigitalNotebookView({
                   </button>
                   <button
                     type="button"
+                    onClick={() => setConfirmDeleteChapter({ id: ch.id, title: ch.title })}
+                    aria-label={`Delete chapter ${ch.title}`}
+                    title="Delete chapter"
+                    className="opacity-65 hover:opacity-100 hover:text-red-500 px-0.5"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
                     disabled={cIdx === tasks.length - 1}
                     onClick={() => void handleMoveChapterOrder(cIdx, 1)}
                     aria-label={`Move ${ch.title} right`}
@@ -2981,6 +2992,36 @@ export function DigitalNotebookView({
         busy={deletingTask}
         onConfirm={handleDeleteCurrentTask}
         onCancel={() => setConfirmDeleteTask(false)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteChapter)}
+        title={`Delete chapter "${confirmDeleteChapter?.title || ''}"?`}
+        message="Removes this chapter cleanly. Existing uploaded pages remain preserved inside the subject notebook."
+        confirmLabel="Delete Chapter"
+        destructive={true}
+        busy={deletingChapter}
+        onConfirm={async () => {
+          if (!confirmDeleteChapter) return;
+          setDeletingChapter(true);
+          try {
+            await api.deleteChapter(confirmDeleteChapter.id, 'Removed by admin in Studio');
+            if (chapterFilterId === confirmDeleteChapter.id) setChapterFilterId('');
+            if (targetChapterId === confirmDeleteChapter.id) setTargetChapterId('');
+            setConfirmDeleteChapter(null);
+            await Promise.all([
+              loadTasksList(),
+              loadSubjectStudioPages(selectedSubjectId),
+              loadReaderNotebook(selectedSubjectId),
+            ]);
+            onToast('success', 'Chapter deleted cleanly.');
+          } catch (err) {
+            onToast('error', err instanceof Error ? err.message : 'Failed to delete chapter');
+          } finally {
+            setDeletingChapter(false);
+          }
+        }}
+        onCancel={() => setConfirmDeleteChapter(null)}
       />
     </div>
   );

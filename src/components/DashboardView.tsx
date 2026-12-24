@@ -34,6 +34,7 @@ export function DashboardView({
   onOpenSubjectNotebook: (subjectId: string) => void;
   onOpenTaskInNotebook: (taskId: string) => void;
 }) {
+  const isOwner = user.role === 'owner';
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -295,14 +296,14 @@ export function DashboardView({
         <section aria-labelledby="latest-submissions-heading" className="lg:col-span-7 space-y-3">
           <div className="flex items-center justify-between">
             <h2 id="latest-submissions-heading" className="text-lg font-bold text-[#603132]">
-              Latest Submissions
+              {isOwner ? 'Latest Submissions' : 'My Recent Uploads'}
             </h2>
             <button
               type="button"
               onClick={() => onNavigate('submissions')}
               className="inline-flex items-center gap-1 text-xs font-semibold text-[#603132] hover:underline whitespace-nowrap"
             >
-              <span>All submissions</span>
+              <span>{isOwner ? 'All submissions' : 'My uploads'}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -312,8 +313,12 @@ export function DashboardView({
               icon={<Upload className="w-5 h-5" />}
               illustrationSrc={emptyArchiveBooks}
               illustrationAlt="Six neat Class 5E subject notebooks ready for daily pages"
-              title="No notebook submissions yet"
-              description="Once Class 5E classmates photograph and upload daily schoolwork, recent submissions will appear here for review."
+              title={isOwner ? 'No notebook submissions yet' : 'No uploads yet'}
+              description={
+                isOwner
+                  ? 'Once Class 5E classmates photograph and upload daily schoolwork, recent submissions will appear here for review.'
+                  : 'Pages you upload from your notebook will appear here for your own reference.'
+              }
               action={
                 <button
                   type="button"
