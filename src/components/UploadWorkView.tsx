@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Camera,
   CheckCircle2,
+  Crop,
   Eye,
   FileText,
   GitMerge,
@@ -34,6 +35,7 @@ import {
   MANDATORY_UPLOAD_CHECKBOX_LABEL,
   MANDATORY_UPLOAD_WARNING,
 } from '../utils/notebookRules';
+import { ImageCropModal } from './ui/ImageCropModal';
 import { ImageLightbox } from './ui/CommonUI';
 
 const DRAFT_STORAGE_KEY = 'classwork_upload_form_draft_v1';
@@ -195,6 +197,7 @@ export function UploadWorkView({
   const [uploadProgress, setUploadProgress] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
   const [previewImg, setPreviewImg] = useState<UploadQueueItem | null>(null);
+  const [croppingImg, setCroppingImg] = useState<UploadQueueItem | null>(null);
 
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
@@ -1407,6 +1410,17 @@ export function UploadWorkView({
                       >
                         <RotateCw className="w-3.5 h-3.5" />
                       </button>
+                      {!img.isPdf ? (
+                        <button
+                          type="button"
+                          onClick={() => setCroppingImg(img)}
+                          aria-label={`Crop page ${idx + 1}`}
+                          title="Crop page"
+                          className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-[#E8E0D5] bg-white text-[#603132] hover:bg-[#F5EFE6]"
+                        >
+                          <Crop className="w-3.5 h-3.5" />
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => setPreviewImg(img)}
@@ -1517,6 +1531,38 @@ export function UploadWorkView({
         title={previewImg ? previewImg.originalName : ''}
         initialRotation={previewImg?.rotation ?? 0}
         onClose={() => setPreviewImg(null)}
+      />
+
+      <ImageCropModal
+        open={Boolean(croppingImg)}
+        imageSrc={croppingImg?.previewUrl ?? null}
+        fileName={croppingImg?.originalName ?? 'page.jpg'}
+        mode="rect"
+        title={croppingImg ? `Crop Page: ${croppingImg.originalName}` : 'Crop Notebook Page'}
+        onCancel={() => setCroppingImg(null)}
+        onConfirm={(res) => {
+          if (!croppingImg) return;
+          const targetId = croppingImg.id;
+          setImages((prev) =>
+            prev.map((item) => {
+              if (item.id !== targetId) return item;
+              if (item.previewUrl && item.previewUrl !== res.previewUrl) {
+                URL.revokeObjectURL(item.previewUrl);
+              }
+              return {
+                ...item,
+                file: res.file,
+                previewUrl: res.previewUrl,
+                compressedSize: res.file.size,
+                width: res.width,
+                height: res.height,
+                rotation: 0,
+              };
+            })
+          );
+          setCroppingImg(null);
+          onToast('success', 'Page cropped! Ready to upload.');
+        }}
       />
     </div>
   );

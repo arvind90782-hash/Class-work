@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Crop,
   Eye,
   EyeOff,
   ImagePlus,
@@ -21,6 +22,7 @@ import { api, invalidateApiCache, resolveApiUrl } from '../services/api';
 import { formatIstTimestamp } from '../utils/academicDate';
 import { prepareNotebookImage } from '../utils/imageCompressor';
 import { SchoolEmblem } from './ui/SchoolEmblem';
+import { ImageCropModal } from './ui/ImageCropModal';
 
 const UI_THEMES: Array<{ id: string; label: string; primary: string; tint: string }> = [
   { id: 'classic', label: 'KVS Maroon', primary: '#603132', tint: '#FBF6EA' },
@@ -63,6 +65,7 @@ export function SettingsView({
   const [profileBusy, setProfileBusy] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
+  const [cropSource, setCropSource] = useState<{ url: string; name: string } | null>(null);
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -150,8 +153,7 @@ export function SettingsView({
     setProfileSuccess(null);
     try {
       const prepared = await prepareNotebookImage(rawFile);
-      setProfilePhoto(prepared.file);
-      setPhotoPreviewUrl(prepared.previewUrl);
+      setCropSource({ url: prepared.previewUrl, name: prepared.originalName });
     } catch (err) {
       setProfileError(err instanceof Error ? err.message : 'Choose a valid JPG, PNG, or WebP photo.');
     }
@@ -346,15 +348,28 @@ export function SettingsView({
                 <span>Choose Photo</span>
               </button>
               {profilePhoto ? (
-                <button
-                  type="button"
-                  disabled={profileBusy}
-                  onClick={handleUploadProfilePhoto}
-                  className="bento-btn min-h-[38px] inline-flex items-center gap-1.5 bg-[#128807] text-white px-4 py-1.5 text-xs disabled:opacity-50"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  <span>{profileBusy ? 'Saving…' : 'Save New Photo'}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      photoPreviewUrl &&
+                      setCropSource({ url: photoPreviewUrl, name: profilePhoto.name })
+                    }
+                    className="bento-btn min-h-[38px] inline-flex items-center gap-1.5 bg-white text-[#603132] px-3.5 py-1.5 text-xs"
+                  >
+                    <Crop className="h-3.5 w-3.5" />
+                    <span>Crop Again</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={profileBusy}
+                    onClick={handleUploadProfilePhoto}
+                    className="bento-btn min-h-[38px] inline-flex items-center gap-1.5 bg-[#128807] text-white px-4 py-1.5 text-xs disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>{profileBusy ? 'Saving…' : 'Save New Photo'}</span>
+                  </button>
+                </>
               ) : null}
             </div>
             <p className="text-[11px] text-[#6B5E58]">
@@ -673,6 +688,19 @@ export function SettingsView({
           </div>
         </div>
       </section>
+      <ImageCropModal
+        open={Boolean(cropSource)}
+        imageSrc={cropSource?.url ?? null}
+        fileName={cropSource?.name ?? 'profile.jpg'}
+        mode="circle"
+        title="Crop & Zoom Profile Photo"
+        onCancel={() => setCropSource(null)}
+        onConfirm={(res) => {
+          setProfilePhoto(res.file);
+          setPhotoPreviewUrl(res.previewUrl);
+          setCropSource(null);
+        }}
+      />
     </div>
   );
 }

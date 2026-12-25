@@ -56,7 +56,7 @@ export function UserAvatar({
 
   return (
     <span
-      className={`${sizeClass} rounded-full overflow-hidden border-[1.5px] border-[#1E1414] bg-[#D7B56D] text-[#1E1414] font-bold inline-flex items-center justify-center shrink-0 select-none ${className}`}
+      className={`${sizeClass} rounded-full overflow-hidden border border-[#D7B56D]/70 bg-[#D7B56D] text-[#3D1C1D] font-bold inline-flex items-center justify-center shrink-0 select-none ${className}`}
     >
       {validSrc ? (
         <img
