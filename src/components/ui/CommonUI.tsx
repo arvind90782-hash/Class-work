@@ -73,6 +73,108 @@ export function UserAvatar({
   );
 }
 
+export function SangrahSpinner({ size = 'md' }: { size?: 'sm' | 'md' | 'lg' }) {
+  const dim = size === 'sm' ? 'w-7 h-7' : size === 'lg' ? 'w-16 h-16' : 'w-10 h-10';
+  const innerInset = size === 'sm' ? 'inset-[3px]' : size === 'lg' ? 'inset-[6px]' : 'inset-[4px]';
+  return (
+    <span className={`relative inline-flex items-center justify-center ${dim} shrink-0`} aria-hidden="true">
+      <span className="absolute inset-0 rounded-full border-[3px] border-[#E8DFD2] border-t-[#603132] border-r-[#D7B56D] sangrah-spinner-outer" />
+      <span className={`absolute ${innerInset} rounded-full border-[2px] border-transparent border-b-[#FF9939]/80 border-l-[#128807]/60 sangrah-spinner-inner`} />
+    </span>
+  );
+}
+
+export function SangrahLoader({ label = 'Loading…' }: { label?: string }) {
+  return (
+    <div className="space-y-4">
+      <div className="bento-card p-6 sm:p-8 flex flex-col items-center justify-center gap-3.5 text-center">
+        <SangrahSpinner size="md" />
+        <div className="space-y-1">
+          <p className="text-sm font-bold text-[#603132]">{label}</p>
+          <p className="text-[11px] font-medium text-[#7C6A64]">Preparing your Class 5E workspace…</p>
+        </div>
+        <div className="w-40 h-1.5 rounded-full bg-[#EFE8DD] overflow-hidden">
+          <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-[#603132] via-[#D7B56D] to-[#FF9939] sangrah-bar-runner" />
+        </div>
+      </div>
+
+      {/* Shining skeleton preview cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3" aria-hidden="true">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="bento-card-soft p-3.5 space-y-2.5 bg-[#FFFDF9]">
+            <div className="h-3 w-1/2 rounded-full skeleton-shine" />
+            <div className="h-7 w-2/3 rounded-lg skeleton-shine" />
+            <div className="h-2.5 w-full rounded-full skeleton-shine-soft" />
+          </div>
+        ))}
+      </div>
+      <div className="bento-card-soft p-5 space-y-3 bg-[#FFFDF9]" aria-hidden="true">
+        <div className="h-4 w-1/3 rounded-full skeleton-shine" />
+        <div className="h-32 w-full rounded-2xl skeleton-shine" />
+      </div>
+    </div>
+  );
+}
+
+export function SangrahFullScreenLoader({
+  logo,
+  subtitle = 'लोड हो रहा है · Opening Class 5E Digital Notebook…',
+}: {
+  logo?: React.ReactNode;
+  subtitle?: string;
+}) {
+  return (
+    <div className="min-h-screen bg-[#FAF8F5] flex flex-col items-center justify-center p-5">
+      <div className="w-full max-w-md space-y-5">
+        <div className="bento-card p-7 sm:p-8 flex flex-col items-center text-center gap-4 bg-[#FFFDF9]">
+          <div className="relative flex items-center justify-center w-24 h-24">
+            <span
+              className="absolute inset-0 rounded-full border-[3.5px] border-[#E8DFD2] border-t-[#603132] border-r-[#D7B56D] sangrah-spinner-outer"
+              aria-hidden="true"
+            />
+            <span
+              className="absolute inset-[7px] rounded-full border-[2px] border-transparent border-b-[#FF9939]/80 border-l-[#128807]/60 sangrah-spinner-inner"
+              aria-hidden="true"
+            />
+            <div className="relative z-10 flex items-center justify-center">
+              {logo}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <p className="font-devanagari text-2xl font-extrabold text-[#603132] tracking-tight">संग्रह</p>
+            <p className="text-xs font-semibold text-[#6B5E58]">{subtitle}</p>
+          </div>
+
+          <div className="w-full max-w-[220px] h-2 rounded-full bg-[#EFE8DD] overflow-hidden border border-[#1E1414]/10">
+            <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-[#603132] via-[#D7B56D] to-[#FF9939] sangrah-bar-runner" />
+          </div>
+        </div>
+
+        {/* Shining Bento skeleton preview so loading feels fast and alive */}
+        <div className="grid grid-cols-3 gap-2.5" aria-hidden="true">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="bento-card-soft p-3 space-y-2 bg-[#FFFDF9]">
+              <div className="h-3 w-2/3 rounded-full skeleton-shine" />
+              <div className="h-6 w-full rounded-lg skeleton-shine-soft" />
+            </div>
+          ))}
+        </div>
+        <div className="bento-card-soft p-4 space-y-2.5 bg-[#FFFDF9]" aria-hidden="true">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full skeleton-shine shrink-0" />
+            <div className="flex-1 space-y-2">
+              <div className="h-3 w-2/3 rounded-full skeleton-shine" />
+              <div className="h-2.5 w-1/2 rounded-full skeleton-shine-soft" />
+            </div>
+          </div>
+          <div className="h-14 w-full rounded-xl skeleton-shine" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ToastContainer({
   toasts,
   onDismiss,

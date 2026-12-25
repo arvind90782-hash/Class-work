@@ -20,7 +20,7 @@ import { getTodayIstDate, isValidAcademicDate } from './utils/academicDate';
 import { DEFAULT_LIVE_APP_CONFIG, mergeLiveAppConfig, type LiveAppConfig } from './utils/appConfig';
 import { AuthGate } from './components/AuthGate';
 import { DashboardView } from './components/DashboardView';
-import { ToastContainer, UserAvatar, type ToastMessage } from './components/ui/CommonUI';
+import { SangrahFullScreenLoader, SangrahLoader, ToastContainer, UserAvatar, type ToastMessage } from './components/ui/CommonUI';
 import { MobileBottomNav } from './components/ui/MobileBottomNav';
 import { SchoolEmblem } from './components/ui/SchoolEmblem';
 import { UpdateBanner } from './components/ui/UpdateBanner';
@@ -337,15 +337,10 @@ export default function App() {
 
   if (loadingSession) {
     return (
-      <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6">
-        <div className="text-center space-y-3">
-          <div className="mx-auto flex justify-center">
-            <SchoolEmblem size="md" />
-          </div>
-          <p className="font-devanagari text-lg font-bold text-[#603132]">संग्रह</p>
-          <p className="text-xs font-medium text-[#6B5E58]">लोड हो रहा है · Opening Class 5E Digital Notebook…</p>
-        </div>
-      </div>
+      <SangrahFullScreenLoader
+        logo={<SchoolEmblem size="md" />}
+        subtitle="लोड हो रहा है · Opening Class 5E Digital Notebook…"
+      />
     );
   }
 
@@ -651,12 +646,7 @@ export default function App() {
             />
           ) : (
             <Suspense
-              fallback={
-                <div className="rounded-xl border border-[#E8E0D5] bg-white p-8 animate-pulse space-y-4">
-                  <div className="h-6 w-1/3 bg-slate-200 rounded" />
-                  <div className="h-64 w-full bg-slate-100 rounded-xl" />
-                </div>
-              }
+              fallback={<SangrahLoader label="Loading section…" />}
             >
               {activeTab === 'daily' ? (
                 <DailyWorkView
