@@ -3,7 +3,7 @@ import { Bell, Download, ExternalLink, Sparkles, X } from 'lucide-react';
 import { resolveApiUrl } from '../../services/api';
 import { isNewerSemver, type LiveAppConfig, type NoticeBanner } from '../../utils/appConfig';
 
-export const APP_CURRENT_VERSION = '1.0.21';
+export const APP_CURRENT_VERSION = '1.0.22';
 
 const DISMISSED_VERSION_KEY = 'sangrah_dismissed_update_ver_v1';
 const DISMISSED_NOTICES_KEY = 'sangrah_dismissed_notices_v1';
