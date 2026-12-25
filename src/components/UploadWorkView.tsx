@@ -477,15 +477,55 @@ export function UploadWorkView({
     );
   }
 
+  function getOccupiedPageSet(): Set<number> {
+    const taken = new Set<number>();
+    reservedPages.forEach((r) => taken.add(r.notebook_page_number));
+    archivedNumbers.forEach((n) => taken.add(n));
+    return taken;
+  }
+
+  function findNextFreePage(from: number, extraUsed?: Set<number>): number {
+    const taken = getOccupiedPageSet();
+    let candidate = Math.max(1, from);
+    while (taken.has(candidate) || extraUsed?.has(candidate)) {
+      candidate += 1;
+    }
+    return candidate;
+  }
+
   function autoFillPageNumbersFromFirst() {
     if (images.length === 0) return;
-    const nextAvailable = reservedPages.reduce((m, r) => Math.max(m, r.notebook_page_number), 0) + 1;
+    const taken = getOccupiedPageSet();
     const startAt =
       images[0]?.notebookPageNumber && images[0].notebookPageNumber >= 1
         ? images[0].notebookPageNumber
-        : nextAvailable;
-    setImages((prev) => prev.map((img, idx) => ({ ...img, notebookPageNumber: startAt + idx })));
-    onToast('success', `Auto-filled Page Nos. ${startAt} to ${startAt + images.length - 1}.`);
+        : nextPageNumber;
+    const used = new Set<number>();
+    let skipped = 0;
+    let cursor = startAt;
+    const nextAssigned: number[] = [];
+
+    for (let i = 0; i < images.length; i++) {
+      while (taken.has(cursor) || used.has(cursor)) {
+        if (taken.has(cursor)) skipped += 1;
+        cursor += 1;
+      }
+      nextAssigned.push(cursor);
+      used.add(cursor);
+      cursor += 1;
+    }
+
+    setImages((prev) => prev.map((img, idx) => ({ ...img, notebookPageNumber: nextAssigned[idx] ?? null })));
+    const summaryRange =
+      nextAssigned.length > 0
+        ? `Page Nos. ${nextAssigned[0]}–${nextAssigned[nextAssigned.length - 1]}`
+        : '';
+    onToast(
+      'success',
+      skipped > 0
+        ? `Auto-filled free ${summaryRange} (skipped ${skipped} reserved/archived page${skipped === 1 ? '' : 's'}).`
+        : `Auto-filled free ${summaryRange}.`
+    );
   }
 
   async function submitWithMode(targetStatus: 'draft' | 'submitted') {
@@ -1374,10 +1414,57 @@ export function UploadWorkView({
                     }
                     const existing = reservedPages.find((r) => r.notebook_page_number === num);
                     if (!existing) return null;
+                    const replaceTag = `[REPLACE #${existing.notebook_page_number}]`;
+                    const isMarkedReplace = (img.pageLabel || '').includes(replaceTag);
+                    const nextFree = findNextFreePage(num + 1);
                     return (
-                      <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900 leading-snug">
-                        <strong>Page #{existing.notebook_page_number}</strong> already exists in{' '}
-                        <strong>&ldquo;{existing.task_title}&rdquo;</strong>. Admin will be alerted to review or shift on approval.
+                      <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-950 leading-snug space-y-1.5">
+                        <p>
+                          <strong>Page #{existing.notebook_page_number} is reserved</strong> — already uploaded in{' '}
+                          <strong>&ldquo;{existing.task_title}&rdquo;</strong>.
+                        </p>
+                        <p className="text-[10px] text-amber-800">
+                          Stays pending for admin approval (never added to the live notebook or Studio automatically).
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setImages((prev) =>
+                                prev.map((it) => {
+                                  if (it.id !== img.id) return it;
+                                  const clean = (it.pageLabel || '').replace(replaceTag, '').trim();
+                                  return {
+                                    ...it,
+                                    pageLabel: isMarkedReplace
+                                      ? clean
+                                      : `${replaceTag}${clean ? ` ${clean}` : ''}`,
+                                  };
+                                })
+                              )
+                            }
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-bold transition-colors ${
+                              isMarkedReplace
+                                ? 'bg-[#603132] text-white border-[#603132]'
+                                : 'bg-white text-[#603132] border-amber-400 hover:bg-amber-100'
+                            }`}
+                          >
+                            {isMarkedReplace ? '✓ Marked to Replace (pending admin)' : `Replace #${existing.notebook_page_number} with this`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setImages((prev) =>
+                                prev.map((it) =>
+                                  it.id === img.id ? { ...it, notebookPageNumber: nextFree } : it
+                                )
+                              )
+                            }
+                            className="px-2 py-0.5 rounded-md border border-[#E8E0D5] bg-white text-[#1E1414] text-[10px] font-semibold hover:bg-[#FAF8F5]"
+                          >
+                            Use next free (#{nextFree})
+                          </button>
+                        </div>
                       </div>
                     );
                   })()}
