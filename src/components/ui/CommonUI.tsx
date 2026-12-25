@@ -73,6 +73,34 @@ export function UserAvatar({
   );
 }
 
+export function AnimatedWords({
+  text,
+  className = '',
+  stepMs = 45,
+}: {
+  text: string;
+  className?: string;
+  stepMs?: number;
+}) {
+  const words = (text || '').trim().split(/\s+/).filter(Boolean);
+  return (
+    <span className={className}>
+      {words.map((word, idx) => (
+        <span
+          key={`${word}-${idx}`}
+          className="sangrah-word-rise"
+          style={{
+            animationDelay: `${idx * stepMs}ms`,
+            marginRight: idx < words.length - 1 ? '0.26em' : undefined,
+          }}
+        >
+          {word}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export function SangrahSpinner({ size = 'md' }: { size?: 'sm' | 'md' | 'lg' }) {
   const dim = size === 'sm' ? 'w-7 h-7' : size === 'lg' ? 'w-16 h-16' : 'w-10 h-10';
   const innerInset = size === 'sm' ? 'inset-[3px]' : size === 'lg' ? 'inset-[6px]' : 'inset-[4px]';

@@ -25,7 +25,7 @@ import coverCmp from '../assets/subjects/cmp.jpg';
 import { api, resolveApiUrl } from '../services/api';
 import { formatAcademicDate, formatIstTimestamp } from '../utils/academicDate';
 import { formatBytes } from '../utils/notebookRules';
-import { DateNavigator, EmptyState, UserAvatar } from './ui/CommonUI';
+import { AnimatedWords, DateNavigator, EmptyState, UserAvatar } from './ui/CommonUI';
 import { NotebookCarousel, type CarouselCardItem } from './ui/NotebookCarousel';
 import { SchoolEmblem } from './ui/SchoolEmblem';
 import { DEFAULT_LIVE_APP_CONFIG, type LiveAppConfig } from '../utils/appConfig';
@@ -162,7 +162,7 @@ export function DashboardView({
                   {cfg.brand_subtitle}
                 </p>
                 <h1 className="font-display text-lg sm:text-xl font-bold text-white truncate">
-                  {cfg.hero_greeting_prefix} {firstName}
+                  <AnimatedWords text={`${cfg.hero_greeting_prefix} ${firstName}`} stepMs={55} />
                 </h1>
                 <p className="font-devanagari text-[11px] text-[#F5EAE6]/85">
                   {cfg.hero_tagline}
@@ -237,106 +237,14 @@ export function DashboardView({
         </div>
       ) : null}
 
-      {/* Bento 2x2 / 4-col Stat Grid */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {loading || !summary ? (
-          Array.from({ length: 4 }).map((_, i) => (
-            <div key={i} className="bento-card p-3.5 animate-pulse">
-              <div className="h-3 w-16 bg-[#EFE8DD] rounded" />
-              <div className="mt-2.5 h-5 w-8 bg-[#EFE8DD] rounded" />
-            </div>
-          ))
-        ) : (
-          <>
-            <button
-              type="button"
-              onClick={() => onNavigate('daily')}
-              className="bento-card text-left p-3.5 bg-[#FBF6EA] active:translate-x-[2px] active:translate-y-[2px]"
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[11px] font-bold text-[#4A3634] truncate">Today&apos;s Lessons</span>
-                <span className="w-7 h-7 rounded-xl bg-[#FFFDF9] border-[1.5px] border-[#1E1414] text-[#603132] inline-flex items-center justify-center shrink-0">
-                  <CalendarDays className="w-3.5 h-3.5" />
-                </span>
-              </div>
-              <p className="mt-1.5 font-display text-2xl font-bold text-[#1E1414] tabular-nums">
-                {summary.todayTaskCount}
-              </p>
-              <p className="mt-0.5 text-[10px] font-semibold text-[#6B5E58] truncate">{formatAcademicDate(selectedDate)}</p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('notebook')}
-              className="bento-card text-left p-3.5 bg-[#E6E0F8] active:translate-x-[2px] active:translate-y-[2px]"
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[11px] font-bold text-[#2D2246] truncate">Waiting Check</span>
-                <span className="w-7 h-7 rounded-xl bg-[#FFFDF9] border-[1.5px] border-[#1E1414] text-[#523A78] inline-flex items-center justify-center shrink-0">
-                  <Clock className="w-3.5 h-3.5" />
-                </span>
-              </div>
-              <p className="mt-1.5 font-display text-2xl font-bold text-[#1E1414] tabular-nums">
-                {summary.pendingReviewCount}
-              </p>
-              <p className="mt-0.5 text-[10px] font-semibold text-[#473869]">Being reviewed</p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('notebook')}
-              className="bento-card text-left p-3.5 bg-[#FFFDF9] active:translate-x-[2px] active:translate-y-[2px]"
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[11px] font-bold text-[#4A3634] truncate">Pages Needed</span>
-                <span className="w-7 h-7 rounded-xl bg-[#FFE6C9] border-[1.5px] border-[#1E1414] text-[#9A3412] inline-flex items-center justify-center shrink-0">
-                  <Sparkles className="w-3.5 h-3.5" />
-                </span>
-              </div>
-              <p className="mt-1.5 font-display text-2xl font-bold text-[#1E1414] tabular-nums">
-                {summary.missingNotebookPagesCount}
-              </p>
-              <p className="mt-0.5 text-[10px] font-semibold text-[#6B5E58]">Not uploaded yet</p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                isOwner && (summary.pendingStudentsCount > 0 || summary.openReportsCount > 0)
-                  ? onNavigate('admin')
-                  : onNavigate('notebook')
-              }
-              className="bento-card text-left p-3.5 bg-[#D9F2D0] active:translate-x-[2px] active:translate-y-[2px]"
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[11px] font-bold text-[#123E10] truncate">
-                  {isOwner ? 'Pending Requests' : 'Ready PDFs'}
-                </span>
-                <span className="w-7 h-7 rounded-xl bg-[#FFFDF9] border-[1.5px] border-[#1E1414] text-[#128807] inline-flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                </span>
-              </div>
-              <p className="mt-1.5 font-display text-2xl font-bold text-[#123E10] tabular-nums">
-                {isOwner
-                  ? summary.pendingStudentsCount + summary.openReportsCount
-                  : summary.recentPdfs.length}
-              </p>
-              <p className="mt-0.5 text-[10px] font-semibold text-[#1E5619] truncate">
-                {isOwner
-                  ? `${summary.pendingStudentsCount} join · ${summary.openReportsCount} reports`
-                  : 'Download & revise'}
-              </p>
-            </button>
-          </>
-        )}
-      </div>
+      {/* Top 4 data/stat cards intentionally hidden for a cleaner Home screen */}
 
       {/* Dribbble 21820967 Animated Horizontal Subject Carousel — Class 5E Notebooks */}
       <section aria-labelledby="subjects-heading" className="bento-card bg-[#FFFDF9] p-4 space-y-3 overflow-hidden">
         <div className="flex items-center justify-between px-0.5">
           <div>
             <h2 id="subjects-heading" className="font-display text-base font-bold text-[#1E1414]">
-              Class 5E Notebooks
+              <AnimatedWords text={cfg.labels.notebooks_heading || 'Class 5E Notebooks'} stepMs={45} />
             </h2>
             <p className="text-[11px] font-medium text-[#6B5E58]">Swipe and tap any notebook to open pages</p>
           </div>
