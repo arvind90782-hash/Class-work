@@ -2950,6 +2950,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
     }
 
     const { error: rpcErr } = await this.admin.rpc('reorder_submission_pages', {
+      p_actor_id: actorId,
       p_submission_id: submissionId,
       p_ordered_page_ids: orderedPageIds,
       p_expected_version: expectedVersion ?? null,
@@ -3596,6 +3597,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   ): Promise<NotebookPageSelectionRecord[]> {
     const legacy = await this.getLegacyCols();
     const { error: rpcErr } = await this.admin.rpc('reorder_notebook_slots_v2', {
+      p_actor_id: actorId,
       p_task_id: taskId,
       p_ordered_selection_ids: orderedSelectionIds,
     });

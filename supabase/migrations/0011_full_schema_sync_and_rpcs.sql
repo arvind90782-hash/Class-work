@@ -45,6 +45,8 @@ BEGIN
     v_slot_status := CASE COALESCE(v_row ->> 'slot_status', v_row ->> 'status')
       WHEN 'finalised' THEN 'finalised'
       WHEN 'selected' THEN 'selected'
+      WHEN 'available_alternatives' THEN 'available_alternatives'
+      WHEN 'needs_replacement' THEN 'needs_replacement'
       WHEN 'missing' THEN 'missing'
       ELSE 'awaiting_review'
     END;
