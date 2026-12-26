@@ -912,16 +912,33 @@ export function DigitalNotebookView({
     if (!selectedSubjectId) return;
     setClearingSubject(true);
     try {
-      await api.clearSubjectNotebook(selectedSubjectId);
+      const scopedChapterId = chapterFilterId || '';
+      const scopePayload = scopedChapterId ? { chapterId: scopedChapterId } : undefined;
+      const result = await api.clearSubjectNotebook(selectedSubjectId, scopePayload);
       setConfirmClearSubject(false);
-      setSubjectPages([]);
-      setTasks([]);
+      if (scopedChapterId) {
+        setSubjectPages((prev) =>
+          prev.filter((p) => p.task.chapter_id !== scopedChapterId && p.task.id !== scopedChapterId)
+        );
+      } else {
+        setSubjectPages([]);
+      }
       setSelectedDeleteIds([]);
       setActiveStudioSlotId('');
-      onToast('success', `Cleared all works & pages in ${selectedSubject?.name || 'subject'}.`);
+      const targetLabel = scopedChapterId
+        ? (notebookTree?.chapters ?? []).find((c) => c.id === scopedChapterId)?.title || 'chapter'
+        : selectedSubject?.name || 'subject';
+      onToast(
+        'success',
+        `Cleared ${result.deletedPagesCount} notebook ${result.deletedPagesCount === 1 ? 'page' : 'pages'} in ${targetLabel}. Uploads & other subjects are untouched.`
+      );
       await loadReaderNotebook(selectedSubjectId);
+      await loadSubjectStudioPages(selectedSubjectId);
+      if (selectedTaskId) {
+        await loadTaskDetail(selectedTaskId);
+      }
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to clear subject notebook');
+      onToast('error', err instanceof Error ? err.message : 'Failed to clear notebook pages');
     } finally {
       setClearingSubject(false);
     }
@@ -2381,7 +2398,7 @@ export function DigitalNotebookView({
                         <span>{bulkDeleting ? 'Deleting…' : `Delete (${selectedDeleteIds.length})`}</span>
                       </button>
                     ) : null}
-                    {(subjectPages.length > 0 || tasks.length > 0) ? (
+                    {subjectPages.length > 0 ? (
                       <button
                         type="button"
                         disabled={clearingSubject}
@@ -2389,7 +2406,7 @@ export function DigitalNotebookView({
                         className="h-7 px-2 text-[11px] font-medium border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 rounded-lg inline-flex items-center gap-1"
                       >
                         <Trash2 className="w-3 h-3" />
-                        <span>Clear All</span>
+                        <span>{chapterFilterId ? 'Clear Chapter' : 'Clear Subject'}</span>
                       </button>
                     ) : null}
                     <button
@@ -3154,9 +3171,17 @@ export function DigitalNotebookView({
 
       <ConfirmDialog
         open={confirmClearSubject}
-        title={`Clear entire ${selectedSubject?.name || 'Subject'} notebook?`}
-        message="This permanently deletes ALL chapters, uploaded pages, and PDFs in this subject so you can start completely blank."
-        confirmLabel="Clear Everything Permanently"
+        title={
+          chapterFilterId
+            ? `Clear pages in "${(notebookTree?.chapters ?? []).find((c) => c.id === chapterFilterId)?.title || 'this chapter'}"?`
+            : `Clear pages in ${selectedSubject?.name || 'this subject'} notebook?`
+        }
+        message={
+          chapterFilterId
+            ? 'Removes only the arranged notebook pages inside this chapter. Student uploads in the Submissions Inbox, other chapters, and all other subjects remain untouched.'
+            : 'Removes only the arranged notebook pages inside this subject. Student uploads in the Submissions Inbox and all other subjects remain untouched.'
+        }
+        confirmLabel={chapterFilterId ? 'Clear Chapter Pages' : 'Clear Subject Pages'}
         destructive={true}
         busy={clearingSubject}
         onConfirm={handleClearFullSubject}

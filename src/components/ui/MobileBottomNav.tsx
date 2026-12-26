@@ -1,7 +1,7 @@
 import React from 'react';
-import { BookOpen, CalendarDays, FileStack, Home, Upload } from 'lucide-react';
+import { BookOpen, FileStack, Home, Upload, User } from 'lucide-react';
 
-export type MobileNavTabId = 'dashboard' | 'daily' | 'upload' | 'notebook' | 'submissions';
+export type MobileNavTabId = 'dashboard' | 'notebook' | 'upload' | 'submissions' | 'settings';
 
 export interface MobileNavItemConfig {
   id: MobileNavTabId;
@@ -11,17 +11,17 @@ export interface MobileNavItemConfig {
 
 const NAV_CONFIG: MobileNavItemConfig[] = [
   { id: 'dashboard', label: 'Home' },
-  { id: 'daily', label: 'Daily' },
-  { id: 'upload', label: 'Upload', isPrimaryCenter: true },
   { id: 'notebook', label: 'Notebook' },
+  { id: 'upload', label: 'Upload', isPrimaryCenter: true },
   { id: 'submissions', label: 'Uploads' },
+  { id: 'settings', label: 'Profile' },
 ];
 
 const SIDE_TAB_POSITIONS: Record<Exclude<MobileNavTabId, 'upload'>, number> = {
   dashboard: 0,
-  daily: 1,
-  notebook: 3,
-  submissions: 4,
+  notebook: 1,
+  submissions: 3,
+  settings: 4,
 };
 
 function NavIcon({ id, active }: { id: MobileNavTabId; active: boolean }) {
@@ -29,14 +29,14 @@ function NavIcon({ id, active }: { id: MobileNavTabId; active: boolean }) {
   switch (id) {
     case 'dashboard':
       return <Home className="w-[18px] h-[18px]" strokeWidth={strokeWidth} />;
-    case 'daily':
-      return <CalendarDays className="w-[18px] h-[18px]" strokeWidth={strokeWidth} />;
-    case 'upload':
-      return <Upload className="w-5 h-5" strokeWidth={2.4} />;
     case 'notebook':
       return <BookOpen className="w-[18px] h-[18px]" strokeWidth={strokeWidth} />;
+    case 'upload':
+      return <Upload className="w-5 h-5" strokeWidth={2.4} />;
     case 'submissions':
       return <FileStack className="w-[18px] h-[18px]" strokeWidth={strokeWidth} />;
+    case 'settings':
+      return <User className="w-[18px] h-[18px]" strokeWidth={strokeWidth} />;
   }
 }
 

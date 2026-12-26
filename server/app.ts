@@ -1895,21 +1895,50 @@ export function createApiApp(): express.Express {
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         const subjectId = String(req.params.subjectId);
+        const bodySchema = z
+          .object({
+            taskId: z.string().min(1).optional(),
+            chapterId: z.string().min(1).optional(),
+          })
+          .optional();
+        const parsed = bodySchema.safeParse(req.body ?? {});
+        const filterTaskId = parsed.success ? parsed.data?.taskId : undefined;
+        const filterChapterId = parsed.success ? parsed.data?.chapterId : undefined;
+
         const { repo } = getBackendServices();
-        const tasks = await repo.listTasks({ subjectId, includeMerged: true }, true);
-        const taskIds = tasks.map((t) => t.id);
-        let deletedTasksCount = 0;
-        if (taskIds.length > 0) {
-          deletedTasksCount = await repo.permanentlyDeleteTasksByOwner(
-            req.authUser!.id,
-            taskIds,
-            'Owner cleared full subject notebook'
-          );
+        const allSubjectTasks = await repo.listTasks({ subjectId, includeMerged: true }, true);
+        const scopedTasks = filterTaskId
+          ? allSubjectTasks.filter((t) => t.id === filterTaskId)
+          : filterChapterId
+            ? allSubjectTasks.filter((t) => t.chapter_id === filterChapterId || t.id === filterChapterId)
+            : allSubjectTasks;
+
+        // Clear ONLY notebook page slots belonging strictly to the opened subject/chapter.
+        // Never deletes student uploads/submissions in the Upload Inbox or pages from other subjects!
+        const selectionIds: string[] = [];
+        for (const t of scopedTasks) {
+          const detail = await repo.getTaskDetail(t.id, true);
+          for (const sel of detail?.selections ?? []) {
+            if (sel?.id) selectionIds.push(sel.id);
+          }
         }
-        await repo.reorderSubjectPages(req.authUser!.id, subjectId, []);
-        res.json({ deletedTasksCount });
+
+        const deletedPagesCount =
+          selectionIds.length > 0
+            ? await repo.deleteNotebookSlots(req.authUser!.id, selectionIds)
+            : 0;
+
+        if (!filterTaskId && !filterChapterId) {
+          await repo.reorderSubjectPages(req.authUser!.id, subjectId, []);
+        }
+
+        res.json({
+          deletedPagesCount,
+          deletedTasksCount: 0,
+          scope: filterTaskId || filterChapterId ? 'chapter' : 'subject',
+        });
       } catch (err) {
-        res.status(400).json({ error: safeApiError(err, 'Failed to clear subject notebook') });
+        res.status(400).json({ error: safeApiError(err, 'Failed to clear notebook pages') });
       }
     }
   );

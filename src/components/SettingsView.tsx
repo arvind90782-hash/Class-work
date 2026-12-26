@@ -288,7 +288,7 @@ export function SettingsView({
             </p>
           </div>
           {myScoreEntry ? (
-            <div className="inline-flex items-center gap-2 rounded-full border-[1.5px] border-[#1E1414] bg-[#D9F2D0] px-3 py-1 text-xs font-bold text-[#1E1414] shadow-[2px_2px_0px_#1E1414]">
+            <div className="inline-flex items-center gap-2 rounded-full border border-[#128807]/30 bg-[#ECF7EC] px-3 py-1 text-xs font-semibold text-[#14532D] shadow-xs">
               <Trophy className="w-3.5 h-3.5 text-[#9A3412]" />
               <span>Rank #{myScoreEntry.rank} · {myScoreEntry.score_points} pts</span>
               {myScoreEntry.badge_title ? (
@@ -303,7 +303,7 @@ export function SettingsView({
         {profileSuccess ? <div role="status" className="rounded-xl border-[1.5px] border-[#128807] bg-[#D9F2D0] px-3 py-2 text-xs font-semibold text-[#123E10]">{profileSuccess}</div> : null}
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-          <div className="h-22 w-22 overflow-hidden rounded-full border-[1.5px] border-[#1E1414] bg-[#E6E0F8] shadow-[2.5px_2.5px_0px_#1E1414] flex items-center justify-center text-2xl font-bold text-[#1E1414] shrink-0">
+          <div className="h-22 w-22 overflow-hidden rounded-full border border-[#D7B56D] bg-[#FBF6EA] shadow-sm flex items-center justify-center text-2xl font-bold text-[#603132] shrink-0">
             {photoPreviewUrl || profile.profile_photo_url ? (
               <img
                 src={photoPreviewUrl || resolveApiUrl(profile.profile_photo_url!)}

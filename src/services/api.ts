@@ -886,9 +886,13 @@ export const api = {
     });
   },
 
-  clearSubjectNotebook(subjectId: string): Promise<{ deletedTasksCount: number }> {
+  clearSubjectNotebook(
+    subjectId: string,
+    scope?: { taskId?: string; chapterId?: string }
+  ): Promise<{ deletedPagesCount: number; deletedTasksCount: number; scope?: string }> {
     return requestJson(`/api/notebook/subjects/${encodeURIComponent(subjectId)}/clear-all`, {
       method: 'POST',
+      body: JSON.stringify(scope ?? {}),
     });
   },
 

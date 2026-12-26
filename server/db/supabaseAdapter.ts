@@ -2420,12 +2420,9 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       p_reason: reason ?? null,
     });
     if (error) {
-      const legacyRpcIssue =
-        error.code === 'PGRST202' ||
-        /function .*admin_permanently_delete_task.*not found|could not find the function|null value in column "class_id" of relation "audit_logs"/i.test(error.message);
-      if (!legacyRpcIssue) throw new Error(error.message);
+      if (/owner authorization required/i.test(error.message)) throw new Error(error.message);
 
-      // Fallback when remote RPC is missing or predates migration 0010 (audit_logs.class_id).
+      // Safe owner-verified direct cleanup fallback whenever remote RPC is missing or outdated.
       const { data: actor, error: actorErr } = await this.admin
         .from('students')
         .select('id, class_id, role, status')
@@ -2444,11 +2441,13 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       const { data: subs } = await this.admin.from('submissions').select('id').eq('task_id', taskId);
       const subIds = (subs ?? []).map((s) => String(s.id));
       let pageObjects: Array<{ bucket?: string; path?: string }> = [];
+      let pageIds: string[] = [];
       if (subIds.length > 0) {
         const { data: pages } = await this.admin
           .from('submission_pages')
-          .select('storage_bucket, storage_path')
+          .select('id, storage_bucket, storage_path')
           .in('submission_id', subIds);
+        pageIds = (pages ?? []).map((p) => String(p.id));
         pageObjects = (pages ?? []).map((p) => ({ bucket: p.storage_bucket, path: p.storage_path }));
       }
 
@@ -2465,6 +2464,25 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       const pdfObjects = stalePdfs.map((a) => ({ bucket: a.storage_bucket, path: a.storage_path }));
 
       const legacy = await this.getLegacyCols();
+      // Detach cross-task notebook slots referencing this task's submission pages so deletes never hit FK errors
+      if (pageIds.length > 0) {
+        const detachSlot: Record<string, unknown> = {
+          selected_submission_page_id: null,
+          slot_status: 'missing',
+          updated_at: new Date().toISOString(),
+        };
+        if (legacy.selectionLegacyCols) {
+          detachSlot.submission_page_id = null;
+          detachSlot.status = 'missing';
+        }
+        await this.admin.from('notebook_page_selections').update(detachSlot).in('selected_submission_page_id', pageIds);
+        if (legacy.selectionLegacyCols) {
+          await this.admin.from('notebook_page_selections').update(detachSlot).in('submission_page_id', pageIds);
+        }
+        await this.admin.from('page_version_history').update({ previous_submission_page_id: null }).in('previous_submission_page_id', pageIds);
+        await this.admin.from('page_version_history').update({ new_submission_page_id: null }).in('new_submission_page_id', pageIds);
+      }
+
       const unmergeUpdate: Record<string, unknown> = { merged_into_task_id: null };
       if (legacy.taskMergedInto) unmergeUpdate.merged_into = null;
       await Promise.all([
@@ -2508,10 +2526,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       p_reason: reason ?? null,
     });
     if (error) {
-      const legacyRpcIssue =
-        error.code === 'PGRST202' ||
-        /function .*admin_permanently_delete_tasks.*not found|could not find the function|null value in column "class_id" of relation "audit_logs"/i.test(error.message);
-      if (!legacyRpcIssue) throw new Error(error.message);
+      if (/owner authorization required/i.test(error.message)) throw new Error(error.message);
       for (const taskId of uniqueIds) {
         await this.permanentlyDeleteTaskByOwner(actorId, taskId, reason);
       }
@@ -3340,11 +3355,9 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       p_reason: reason ?? null,
     });
     if (error) {
-      const functionUnavailable = error.code === 'PGRST202' || /function .*admin_delete_submission.*not found|could not find the function/i.test(error.message);
-      if (!functionUnavailable) throw new Error(error.message);
+      if (/owner authorization required/i.test(error.message)) throw new Error(error.message);
 
-      // Keep already-deployed instances functional until migration 0009 reaches
-      // their database; the migration RPC makes this path transactional.
+      // Safe owner-verified direct cleanup fallback whenever remote RPC is missing or outdated.
       const { data: submission, error: submissionError } = await this.admin
         .from('submissions')
         .select('task_id')
@@ -3425,10 +3438,7 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       p_reason: reason ?? null,
     });
     if (error) {
-      const functionUnavailable =
-        error.code === 'PGRST202' ||
-        /function .*admin_permanently_delete_submissions.*not found|could not find the function/i.test(error.message);
-      if (!functionUnavailable) throw new Error(error.message);
+      if (/owner authorization required/i.test(error.message)) throw new Error(error.message);
       for (const submissionId of uniqueIds) {
         await this.deleteSubmissionByOwner(actorId, submissionId, reason);
       }
@@ -3742,10 +3752,66 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
   async deleteNotebookSlots(actorId: string, selectionIds: string[]): Promise<number> {
     const unique = [...new Set(selectionIds)].filter(Boolean);
     if (unique.length === 0) return 0;
-    await this.checkedWrite(
-      () => this.admin.from('notebook_page_selections').delete().in('id', unique),
-      'Unable to delete selected notebook pages'
-    );
+
+    // Delete in safe batches so large clears never hit PostgREST URL length limits
+    const CHUNK = 40;
+    for (let i = 0; i < unique.length; i += CHUNK) {
+      const batch = unique.slice(i, i + CHUNK);
+      // Clear version history rows referencing these selections first in case remote FK lacks ON DELETE CASCADE
+      await this.admin.from('page_version_history').delete().in('selection_id', batch);
+      await this.checkedWrite(
+        () => this.admin.from('notebook_page_selections').delete().in('id', batch),
+        'Unable to delete selected notebook pages'
+      );
+    }
+
+    // Prune deleted IDs from classes.settings order & manual page-number maps (leaves every other subject & submission untouched!)
+    const { data: clsRow } = await this.admin
+      .from('classes')
+      .select('id, settings')
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    if (clsRow) {
+      const idSet = new Set(unique);
+      const prevSettings = (clsRow.settings as Record<string, unknown>) || {};
+      let dirty = false;
+      const nextSettings: Record<string, unknown> = { ...prevSettings };
+
+      if (prevSettings.page_order_by_subject && typeof prevSettings.page_order_by_subject === 'object') {
+        const prevMap = prevSettings.page_order_by_subject as Record<string, string[]>;
+        const nextMap: Record<string, string[]> = {};
+        for (const [subjKey, arr] of Object.entries(prevMap)) {
+          if (Array.isArray(arr)) {
+            const filtered = arr.filter((id) => !idSet.has(id));
+            if (filtered.length !== arr.length) dirty = true;
+            nextMap[subjKey] = filtered;
+          }
+        }
+        nextSettings.page_order_by_subject = nextMap;
+      }
+
+      if (prevSettings.page_numbers_by_selection && typeof prevSettings.page_numbers_by_selection === 'object') {
+        const prevNums = prevSettings.page_numbers_by_selection as Record<string, number | null>;
+        const nextNums: Record<string, number | null> = {};
+        for (const [selKey, val] of Object.entries(prevNums)) {
+          if (idSet.has(selKey)) {
+            dirty = true;
+            continue;
+          }
+          nextNums[selKey] = val;
+        }
+        nextSettings.page_numbers_by_selection = nextNums;
+      }
+
+      if (dirty) {
+        await this.admin
+          .from('classes')
+          .update({ settings: nextSettings, updated_at: new Date().toISOString() })
+          .eq('id', clsRow.id);
+      }
+    }
+
     await this.logAudit(actorId, 'notebook_slots_bulk_deleted', 'notebook_page_selections', null, null, {
       selection_ids: unique,
     });
