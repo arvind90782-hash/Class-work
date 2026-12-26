@@ -488,9 +488,9 @@ export function AdminPanelView({
   const allSubmissionsSelected = submissions.length > 0 && selectedSubmissionIds.length === submissions.length;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
-        <div>
+    <div className="space-y-6 min-w-0 w-full max-w-full">
+      <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4 min-w-0">
+        <div className="min-w-0">
           <p className="text-xs font-medium text-slate-500">
             Sole Platform Owner Controls · All Actions Recorded in Audit History
           </p>
@@ -502,7 +502,7 @@ export function AdminPanelView({
         <button
           type="button"
           onClick={() => setPdfStudioOpen(true)}
-          className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-[#603132] px-4 py-2 text-sm font-medium text-white hover:bg-[#4A2526] whitespace-nowrap self-start md:self-auto"
+          className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-[#603132] px-4 py-2 text-sm font-medium text-white hover:bg-[#4A2526] whitespace-nowrap self-start md:self-auto shrink-0"
         >
           <FileDown className="w-4 h-4" />
           <span>Manage &amp; Publish PDFs</span>
@@ -510,7 +510,7 @@ export function AdminPanelView({
       </div>
 
       {/* Admin Sub-Navigation */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-[#E8E0D5]">
+      <div className="w-full max-w-full min-w-0 flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-[#E8E0D5]">
         {(
           [
             ['students', `Students (${pendingCount} pending)`],

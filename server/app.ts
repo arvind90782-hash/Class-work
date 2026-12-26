@@ -5,7 +5,6 @@ import { z } from 'zod';
 import type { StudentProfile, SubmissionLifecycleStatus } from '../src/types/classwork.ts';
 import { getTodayIstDate, isValidAcademicDate } from '../src/utils/academicDate.ts';
 import { normalizeRotation } from '../src/utils/notebookRules.ts';
-import { computeNonDestructiveShift } from '../src/utils/pageNumberingEngine.ts';
 import { findSimilarTasks } from '../src/utils/taskIntelligence.ts';
 import { mergeLiveAppConfig } from '../src/utils/appConfig.ts';
 import { ensureBackendServices, getBackendServices } from './db/index.ts';
@@ -1276,64 +1275,16 @@ export function createApiApp(): express.Express {
         }
 
         const requestedStatus = req.body.status === 'draft' ? 'draft' : 'submitted';
-        const incomingNumbers = uploadedPages
-          .map((p) => p.notebookPageNumber)
-          .filter((n): n is number => typeof n === 'number' && n >= 1);
-
-        if (requestedStatus === 'submitted' && incomingNumbers.length > 0) {
-          try {
-            const fastRepo = repo as {
-              getTaskSubjectId?: (tid: string) => Promise<string | null>;
-              getSubjectSelectionNumbers?: (sid: string) => Promise<Array<{ id: string; taskId: string; notebook_page_number: number | null }>>;
-            };
-            let existingNumbered: Array<{ id: string; taskId: string; notebook_page_number: number | null }> = [];
-            if (fastRepo.getTaskSubjectId && fastRepo.getSubjectSelectionNumbers) {
-              const sid = await fastRepo.getTaskSubjectId(taskId);
-              if (sid) existingNumbered = await fastRepo.getSubjectSelectionNumbers(sid);
-            } else {
-              const targetTask = await repo.getTaskDetail(taskId, true);
-              if (targetTask) {
-                const subjectTasks = await repo.listTasks({ subjectId: targetTask.subject_id }, true);
-                const details = await Promise.all(
-                  subjectTasks.map((t) => repo.getTaskDetail(t.id, true).catch(() => null))
-                );
-                for (const d of details) {
-                  if (!d) continue;
-                  for (const sel of d.selections ?? []) {
-                    if (sel.selected_page && sel.notebook_page_number != null) {
-                      existingNumbered.push({
-                        id: sel.id,
-                        taskId: d.id,
-                        notebook_page_number: sel.notebook_page_number,
-                      });
-                    }
-                  }
-                }
-              }
-            }
-            if (existingNumbered.length > 0) {
-              const shifts = computeNonDestructiveShift(existingNumbered, incomingNumbers);
-              if (shifts.length > 0) {
-                const taskBySel = new Map(existingNumbered.map((e) => [e.id, e.taskId]));
-                await Promise.all(
-                  shifts.map((sh) =>
-                    repo.updateNotebookSlotNumber(
-                      req.authUser!.id,
-                      taskBySel.get(sh.id) || taskId,
-                      sh.id,
-                      sh.notebook_page_number
-                    )
-                  )
-                );
-              }
-            }
-          } catch (shiftErr) {
-            console.warn('[non-destructive shift] Skipped auto-shift:', shiftErr);
-          }
-        }
+        // Never mutate or auto-shift existing approved notebook pages during student upload.
+        // Page conflicts are handled atomically on admin approval via approve_and_publish_submission.
+        const chapterId =
+          typeof req.body.chapterId === 'string' && req.body.chapterId.trim()
+            ? req.body.chapterId.trim()
+            : null;
 
         const submission = await repo.createSubmission({
           taskId,
+          chapterId,
           contributorId: req.authUser!.id,
           academicDate,
           notes: req.body.notes ? String(req.body.notes).slice(0, 500) : null,
@@ -1906,22 +1857,35 @@ export function createApiApp(): express.Express {
         const filterChapterId = parsed.success ? parsed.data?.chapterId : undefined;
 
         const { repo } = getBackendServices();
+        const selectionIdSet = new Set<string>();
+        if (repo.getSubjectNotebookTree) {
+          const tree = await repo.getSubjectNotebookTree(subjectId, true);
+          for (const page of tree.pages ?? []) {
+            if (!page.selection_id) continue;
+            if (filterTaskId && page.task_id !== filterTaskId) continue;
+            if (filterChapterId && page.chapter_id !== filterChapterId && page.task_id !== filterChapterId) continue;
+            selectionIdSet.add(page.selection_id);
+          }
+        }
+        // Also collect any empty/draft placeholder slots attached to matching tasks in this scope
         const allSubjectTasks = await repo.listTasks({ subjectId, includeMerged: true }, true);
         const scopedTasks = filterTaskId
           ? allSubjectTasks.filter((t) => t.id === filterTaskId)
           : filterChapterId
             ? allSubjectTasks.filter((t) => t.chapter_id === filterChapterId || t.id === filterChapterId)
             : allSubjectTasks;
-
-        // Clear ONLY notebook page slots belonging strictly to the opened subject/chapter.
-        // Never deletes student uploads/submissions in the Upload Inbox or pages from other subjects!
-        const selectionIds: string[] = [];
         for (const t of scopedTasks) {
           const detail = await repo.getTaskDetail(t.id, true);
           for (const sel of detail?.selections ?? []) {
-            if (sel?.id) selectionIds.push(sel.id);
+            if (!sel?.id) continue;
+            // If filtering by chapter and this slot was explicitly moved to another chapter, skip it
+            if (filterChapterId && sel.chapter_id && sel.chapter_id !== filterChapterId && sel.task_id !== filterChapterId) {
+              continue;
+            }
+            selectionIdSet.add(sel.id);
           }
         }
+        const selectionIds = [...selectionIdSet];
 
         const deletedPagesCount =
           selectionIds.length > 0

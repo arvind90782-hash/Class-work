@@ -290,6 +290,10 @@ export function AuthGate({
             </div>
 
             <div className="mt-7">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-[#D7B56D]/50 bg-[#4A2526]/70 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-[#F7E4B5] mb-3">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#D7B56D]" aria-hidden="true" />
+                <span>Beta · Testing Preview</span>
+              </div>
               <p className="font-devanagari text-lg sm:text-xl font-bold text-[#D7B56D]">
                 क्लास का काम, संग्रह के नाम!
               </p>
@@ -316,7 +320,7 @@ export function AuthGate({
                 <span className="font-devanagari text-[#D7B56D]">तत् त्वं पूषन् अपावृणु</span>
               </div>
               <p className="text-[#F5EAE6]/75 leading-relaxed">
-                English · EVS / TWAU · Hindi · Mathematics · Computer · Music — organised by academic date with owner-curated pages and A4 study PDFs.
+                English · EVS / TWAU · Hindi · Mathematics · Computer · Music — organised by chapter and notebook page with verified class pages and A4 study PDFs.
               </p>
             </div>
           </div>
@@ -637,7 +641,7 @@ export function AuthGate({
                           required
                           value={identifier}
                           onChange={(e) => setIdentifier(e.target.value)}
-                          placeholder="e.g. 14 or your owner email"
+                          placeholder="e.g. 14 or admin email"
                           className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
                         />
                       </div>
@@ -799,7 +803,7 @@ export function AuthGate({
                             minLength={6}
                             value={studentPassword}
                             onChange={(e) => setStudentPassword(e.target.value)}
-                            placeholder="Choose a password you will remember"
+                            placeholder="Min. 6 characters"
                             className="w-full min-h-[44px] rounded-lg border border-[#E8E0D5] px-3 pr-11 py-2 text-sm text-[#2C1B1B] focus:border-[#603132] focus:outline-none"
                           />
                           <button

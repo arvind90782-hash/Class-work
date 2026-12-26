@@ -1841,7 +1841,12 @@ export class SupabaseClassworkRepository implements ClassworkRepository {
       })
       .select('*')
       .single();
-    if (error || !data) throw new Error(error?.message || `Page #${num} could not be reserved.`);
+    if (error || !data) {
+      if (error && /uq_reserved_subject_page_active|duplicate key/i.test(error.message)) {
+        throw new Error(`Page #${num} is already reserved in this subject notebook.`);
+      }
+      throw new Error(error?.message || `Page #${num} could not be reserved.`);
+    }
     await this.logAudit(actorId, 'notebook_page_reserved', 'reserved_page_numbers', String(data.id), null, {
       subject_id: input.subjectId,
       notebook_page_number: num,

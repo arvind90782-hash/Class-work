@@ -1166,8 +1166,8 @@ export class SqliteClassworkRepository implements ClassworkRepository {
     const code = `${baseCode}${existing.length + 1}`.slice(0, 12);
     const id = crypto.randomUUID();
     this.db
-      .prepare('INSERT INTO subjects (id, class_id, name, short_name, code, sort_order, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)')
-      .run(id, cls.id, name, shortName, code, maxOrder + 1);
+      .prepare('INSERT INTO subjects (id, class_id, name, short_name, code, sort_order, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)')
+      .run(id, cls.id, name, shortName, code, maxOrder + 1, new Date().toISOString());
     this.logAudit(actorId, 'subject_created', 'subjects', id, null, { name, short_name: shortName, code });
     return {
       id,
@@ -2370,7 +2370,8 @@ export class SqliteClassworkRepository implements ClassworkRepository {
        )`
     ).all(task.class_id, task.academic_date, task.subject_id) as Array<{ id: string; storage_bucket: string; storage_path: string }>;
 
-    const removeRecords = this.db.transaction(() => {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
       this.db.prepare('DELETE FROM reports WHERE task_id = ?').run(taskId);
       this.db.prepare('DELETE FROM page_version_history WHERE task_id = ?').run(taskId);
       this.db.prepare('DELETE FROM notebook_page_selections WHERE task_id = ?').run(taskId);
@@ -2384,8 +2385,11 @@ export class SqliteClassworkRepository implements ClassworkRepository {
         { title: task.title, academic_date: task.academic_date, subject_id: task.subject_id },
         { submissions_deleted: subs.length, pages_deleted: pages.length, pdf_archives_deleted: pdfs.length },
         reason?.trim() || 'Task and all related records permanently deleted by owner');
-    });
-    removeRecords();
+      this.db.exec('COMMIT');
+    } catch (txErr) {
+      this.db.exec('ROLLBACK');
+      throw txErr;
+    }
 
     const failures: string[] = [];
     for (const object of [...pages, ...pdfs]) {

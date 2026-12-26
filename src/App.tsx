@@ -590,7 +590,7 @@ export default function App() {
       ) : null}
 
       {/* Main Content Canvas */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-h-screen">
+      <div className="flex-1 min-w-0 max-w-full overflow-x-clip lg:pl-64 flex flex-col min-h-screen">
         {/* Desktop Top Contextual Bar */}
         <header className="hidden lg:flex items-center justify-between gap-8 px-8 py-3.5 bg-white border-b border-[#E8E0D5]">
           <div className="flex items-center gap-2.5 text-sm text-[#6B5E58] min-w-0">
@@ -635,8 +635,8 @@ export default function App() {
 
         <UpdateBanner config={appConfig} isNativeApp={false} />
 
-        <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
-          <div key={activeTab} className="section-enter" data-section={activeTab} data-direction={sectionDirection}>
+        <main className="flex-1 min-w-0 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-28 lg:pb-10 overflow-x-clip">
+          <div key={activeTab} className="section-enter min-w-0 w-full max-w-full" data-section={activeTab} data-direction={sectionDirection}>
           {activeTab === 'dashboard' ? (
             <DashboardView
               user={user}

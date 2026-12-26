@@ -523,11 +523,13 @@ export function DigitalNotebookView({
       return;
     }
     const safeTitle = (title || 'notebook').replace(/[^a-z0-9_-]+/gi, '_').slice(0, 40);
-    const filename = `${safeTitle}_Page_${pageNum}.jpg`;
     try {
       const res = await fetch(signedUrl);
       if (!res.ok) throw new Error('Download failed');
       const blob = await res.blob();
+      const mime = (blob.type || '').toLowerCase();
+      const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : mime.includes('pdf') ? 'pdf' : 'jpg';
+      const filename = `${safeTitle}_Page_${pageNum}.${ext}`;
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objUrl;
@@ -926,7 +928,9 @@ export function DigitalNotebookView({
       setSelectedDeleteIds([]);
       setActiveStudioSlotId('');
       const targetLabel = scopedChapterId
-        ? (notebookTree?.chapters ?? []).find((c) => c.id === scopedChapterId)?.title || 'chapter'
+        ? (notebookTree?.chapters ?? []).find((c) => c.id === scopedChapterId)?.title ||
+          tasks.find((t) => t.id === scopedChapterId)?.title ||
+          'chapter'
         : selectedSubject?.name || 'subject';
       onToast(
         'success',
@@ -1639,35 +1643,62 @@ export function DigitalNotebookView({
             <div className="h-[460px] w-full bg-zinc-100 rounded-xl" />
           </div>
         ) : readerPages.length === 0 ? (
-          <EmptyState
-            icon={<BookOpen className="w-5 h-5" />}
-            title={`No pages in ${selectedSubject?.name || 'this subject'} yet`}
-            description="Pages will appear here automatically once uploaded and selected."
-            action={
-              isOwner ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setViewMode('studio');
-                    setQuickUploadMode('new');
-                  }}
-                  className="h-9 inline-flex items-center gap-1.5 px-4 text-xs font-semibold text-white bg-zinc-900 rounded-lg hover:bg-zinc-800"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Upload Pages</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onUploadForTask(selectedSubjectId, '', '')}
-                  className="h-9 inline-flex items-center gap-1.5 px-4 text-xs font-semibold text-white bg-zinc-900 rounded-lg hover:bg-zinc-800"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Upload Work</span>
-                </button>
-              )
-            }
-          />
+          <div className="space-y-4">
+            {(notebookTree?.reservedPages ?? []).length > 0 ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2.5">
+                <p className="text-xs font-bold uppercase tracking-wider text-amber-800">
+                  Reserved / Page Not Uploaded ({notebookTree!.reservedPages.length})
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {notebookTree!.reservedPages.map((r) => (
+                    <div
+                      key={r.id}
+                      className="inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs text-amber-950"
+                    >
+                      <span className="font-mono font-semibold">Pg #{r.notebook_page_number}</span>
+                      {r.label ? <span className="text-amber-800">· {r.label}</span> : null}
+                      <button
+                        type="button"
+                        onClick={() => onUploadForTask(selectedSubjectId, '', getTodayIstDate())}
+                        className="ml-1 px-2 py-0.5 rounded bg-amber-700 text-white text-[10px] font-semibold hover:bg-amber-800"
+                      >
+                        Upload
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            <EmptyState
+              icon={<BookOpen className="w-5 h-5" />}
+              title={`No pages in ${selectedSubject?.name || 'this subject'} yet`}
+              description="Pages will appear here automatically once uploaded and selected."
+              action={
+                isOwner ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewMode('studio');
+                      setQuickUploadMode('new');
+                    }}
+                    className="h-9 inline-flex items-center gap-1.5 px-4 text-xs font-semibold text-white bg-zinc-900 rounded-lg hover:bg-zinc-800"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Upload Pages</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onUploadForTask(selectedSubjectId, '', '')}
+                    className="h-9 inline-flex items-center gap-1.5 px-4 text-xs font-semibold text-white bg-zinc-900 rounded-lg hover:bg-zinc-800"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Upload Work</span>
+                  </button>
+                )
+              }
+            />
+          </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Left Expandable Hierarchy Sidebar: Class -> Subject -> Chapter -> Notebook Pages */}
@@ -2092,12 +2123,26 @@ export function DigitalNotebookView({
                     onClick={async () => {
                       const nextTitle = window.prompt('Rename chapter:', ch.title);
                       if (!nextTitle || nextTitle.trim().length < 2 || nextTitle.trim() === ch.title) return;
-                      await api.updateTask(ch.id, { title: nextTitle.trim() });
-                      setTasks((prev) => prev.map((x) => (x.id === ch.id ? { ...x, title: nextTitle.trim() } : x)));
-                      setSubjectPages((prev) =>
-                        prev.map((p) => (p.task.id === ch.id ? { ...p, task: { ...p.task, title: nextTitle.trim() } } : p))
-                      );
-                      onToast('success', 'Chapter renamed.');
+                      const trimmed = nextTitle.trim();
+                      try {
+                        await api.updateTask(ch.id, { title: trimmed, chapter: trimmed });
+                        const linkedCh =
+                          (ch.chapter_id && (notebookTree?.chapters ?? []).find((c) => c.id === ch.chapter_id)) ||
+                          (notebookTree?.chapters ?? []).find(
+                            (c) => c.normalized_title === (ch.chapter || ch.title).trim().toLowerCase()
+                          );
+                        if (linkedCh) {
+                          await api.updateChapter(linkedCh.id, { title: trimmed }).catch(() => undefined);
+                        }
+                        setTasks((prev) => prev.map((x) => (x.id === ch.id ? { ...x, title: trimmed, chapter: trimmed } : x)));
+                        setSubjectPages((prev) =>
+                          prev.map((p) => (p.task.id === ch.id ? { ...p, task: { ...p.task, title: trimmed, chapter: trimmed } } : p))
+                        );
+                        await loadReaderNotebook(selectedSubjectId);
+                        onToast('success', 'Chapter renamed.');
+                      } catch (err) {
+                        onToast('error', err instanceof Error ? err.message : 'Rename failed');
+                      }
                     }}
                     aria-label={`Rename ${ch.title}`}
                     className="opacity-65 hover:opacity-100 px-0.5"
@@ -2785,18 +2830,27 @@ export function DigitalNotebookView({
                           onClick={async () => {
                             const nextTitle = window.prompt('Rename chapter / folder title:', task.title);
                             if (!nextTitle || nextTitle.trim().length < 2 || nextTitle.trim() === task.title) return;
+                            const trimmed = nextTitle.trim();
                             try {
-                              await api.updateTask(task.id, { title: nextTitle.trim() });
-                              setTasks((prev) => prev.map((x) => (x.id === task.id ? { ...x, title: nextTitle.trim() } : x)));
+                              await api.updateTask(task.id, { title: trimmed, chapter: trimmed });
+                              const linkedCh =
+                                (task.chapter_id && (notebookTree?.chapters ?? []).find((c) => c.id === task.chapter_id)) ||
+                                (notebookTree?.chapters ?? []).find(
+                                  (c) => c.normalized_title === (task.chapter || task.title).trim().toLowerCase()
+                                );
+                              if (linkedCh) {
+                                await api.updateChapter(linkedCh.id, { title: trimmed }).catch(() => undefined);
+                              }
+                              setTasks((prev) => prev.map((x) => (x.id === task.id ? { ...x, title: trimmed, chapter: trimmed } : x)));
                               setSubjectPages((prev) =>
                                 prev.map((p) =>
                                   p.task.id === task.id
-                                    ? { ...p, task: { ...p.task, title: nextTitle.trim() } }
+                                    ? { ...p, task: { ...p.task, title: trimmed, chapter: trimmed } }
                                     : p
                                 )
                               );
                               onToast('success', 'Chapter renamed.');
-                              void loadReaderNotebook(selectedSubjectId);
+                              await loadReaderNotebook(selectedSubjectId);
                             } catch (err) {
                               onToast('error', err instanceof Error ? err.message : 'Rename failed');
                             }
@@ -3173,7 +3227,11 @@ export function DigitalNotebookView({
         open={confirmClearSubject}
         title={
           chapterFilterId
-            ? `Clear pages in "${(notebookTree?.chapters ?? []).find((c) => c.id === chapterFilterId)?.title || 'this chapter'}"?`
+            ? `Clear pages in "${
+                (notebookTree?.chapters ?? []).find((c) => c.id === chapterFilterId)?.title ||
+                tasks.find((t) => t.id === chapterFilterId)?.title ||
+                'this chapter'
+              }"?`
             : `Clear pages in ${selectedSubject?.name || 'this subject'} notebook?`
         }
         message={
